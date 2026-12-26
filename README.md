@@ -6,6 +6,7 @@ This repository ([ephb/WinRust](https://github.com/ephb/WinRust)) is a hardened 
 - **Auto-update is disabled.** No `WinRust-update` scheduled task is registered (one left by an older install is removed), nothing checks for or downloads releases, and the `autoupdate` commands answer "Updates are disabled in this build." To update, build a newer commit and run it.
 - **Standing elevation is removed.** The taskbar starts with normal rights at sign-in, and there is no prompt-free elevated task for the task manager: it asks through a normal UAC prompt when you want it elevated. A few features that relied on an always-elevated taskbar are reduced.
 - **The mod store and app store are disabled** until their catalogs are signed. Mods that are already installed locally keep working.
+- **The View Bar Spotify widget is opt-in.** It is a separate component in the installer and is neither installed nor started with the taskbar unless you pick it.
 - The rest of this page is upstream's README, corrected where it describes updates. [CODE_SIGNING.md](CODE_SIGNING.md) lists what this build sends over the network.
 
 ---

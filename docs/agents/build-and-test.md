@@ -45,7 +45,8 @@ All of them in light and dark at once, into `target\shots`: `scripts\shot-all.ps
 powershell -ExecutionPolicy Bypass -File scripts\update-plugin.ps1 <rust-search|rtaskmgr-win32|topbar|rust-explorer|wiztree|photoview|rust-settings|debloat>
 ```
 
-It rebuilds the plugins, refreshes `payload\` and runs `plugin-launcher update <plugin>` through `explorer.exe`. A UAC window opens:
+It rebuilds the plugins, refreshes `payload\`, builds the launcher again (a release launcher installs only what it was built
+with; only a debug build reads `payload\` from disk) and runs `plugin-launcher update <plugin>` through `explorer.exe`. A UAC window opens:
 the person presses Yes. Do not bypass UAC or change its settings. Afterwards:
 
 1. Read the end of `%ProgramData%\plugin-launcher\install.log` (UTF-8). Success is `<plugin>: updated`; warnings follow `|`; failure is `ERROR`.
