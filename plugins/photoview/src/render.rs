@@ -152,10 +152,7 @@ fn scale_worker() {
         if job.scale_gen != SCALE_GEN.load(Relaxed) {
             continue;
         }
-        let ptr = Box::into_raw(Box::new((job.scale_gen, job.key, px)));
-        if unsafe { PostMessageW(job.hwnd as HWND, WM_SCALED, 0, ptr as isize) } == 0 {
-            drop(unsafe { Box::from_raw(ptr) });
-        }
+        crate::SCALED.send((job.scale_gen, job.key, px), |lp| unsafe { PostMessageW(job.hwnd as HWND, WM_SCALED, 0, lp) != 0 });
     }
 }
 

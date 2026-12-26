@@ -1,5 +1,5 @@
-use crate::layout::{APP, App, OTHER, Tree, color, other, page, rgb, squarify};
-use crate::scan::{ScanReq, ScanResult, post_or_drop};
+use crate::layout::{APP, App, OTHER, color, other, page, rgb, squarify};
+use crate::scan::{DONE, ScanReq, ScanResult};
 use crate::wide;
 use std::ptr::null;
 use windows_sys::Win32::{
@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 use winrust_common::mft::*;
 use winrust_common::{t, tf};
 
-const WM_DONE: u32 = WM_APP + 1; // lparam = Box<Result<(Tree, Vec<ScanIssue>), String>>, wparam = the scan it answers
+const WM_DONE: u32 = WM_APP + 1; // lparam = a result sent through `scan::DONE`, wparam = the scan it answers
 const DRIVE_FIXED: u32 = 3;
 
 pub(crate) fn fixed_drives() -> Vec<char> {
@@ -40,7 +40,7 @@ pub(crate) fn is_key_repeat(lp: LPARAM) -> bool {
 }
 
 fn post_done(req: ScanReq, r: ScanResult) {
-    post_or_drop(r, |ptr| unsafe { PostMessageW(req.hwnd as HWND, WM_DONE, req.id, ptr as isize) != 0 });
+    DONE.send(r, |lp| unsafe { PostMessageW(req.hwnd as HWND, WM_DONE, req.id, lp) != 0 });
 }
 
 pub(crate) fn rescan(hwnd: HWND, drive: char) {
@@ -195,7 +195,8 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
             }
             WM_ERASEBKGND => 1,
             WM_DONE => {
-                let r = *Box::from_raw(lp as *mut Result<(Tree, Vec<ScanIssue>), String>);
+                // only a result a scan of this program sent: another program can post this message with any number
+                let Some(r) = DONE.take(lp) else { return 0 };
                 if wp != APP.with_borrow(|a| a.scan) {
                     return 0;
                 }
@@ -291,8 +292,8 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{ScanQueue, ScanReq, post_or_drop, run_loop};
-    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+    use crate::scan::{ScanQueue, ScanReq, run_loop};
+    use std::sync::Mutex;
 
     #[test]
     fn key_repeat_detects_previous_key_state_bit() {
@@ -369,29 +370,5 @@ mod tests {
         assert_eq!(scanned, vec![(1, 'C'), (3, 'E')]);
         assert_eq!(delivered, vec![(3, 'E', 30)]);
         assert!(!queue.lock().unwrap().is_active());
-    }
-
-    #[test]
-    fn post_or_drop_reclaims_box_on_failed_post() {
-        struct Flag(Arc<AtomicBool>);
-        impl Drop for Flag {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
-        }
-
-        let dropped_fail = Arc::new(AtomicBool::new(false));
-        assert!(!post_or_drop(Flag(Arc::clone(&dropped_fail)), |_| false));
-        assert!(dropped_fail.load(Ordering::SeqCst));
-
-        let dropped_ok = Arc::new(AtomicBool::new(false));
-        let mut sent = std::ptr::null_mut();
-        assert!(post_or_drop(Flag(Arc::clone(&dropped_ok)), |ptr| {
-            sent = ptr;
-            true
-        }));
-        assert!(!dropped_ok.load(Ordering::SeqCst));
-        drop(unsafe { Box::from_raw(sent) });
-        assert!(dropped_ok.load(Ordering::SeqCst));
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     APP, DECODING, GEN, SCALE_GEN, TIMER_HQ, WM_IMG, WM_SCALED, start_decode,
-    buttons, cache, decode, frame, full, go, menu, open, title, view, wide, zoom_by,
+    buttons, decode, frame, full, go, menu, open, title, view, wide, zoom_by,
 };
 use crate::render::{cancel_hq, paint, spawn_hq_scale, wanted_scale, wheel_zoom_factor};
 use std::{
@@ -54,8 +54,9 @@ pub(crate) fn run(hwnd: HWND, act: KeyAction) {
             // R: a quarter turn right (Shift: left); the view fits again
             cancel_hq(hwnd);
             APP.with_borrow_mut(|a| {
-                if let Some(i) = a.img.as_ref() {
-                    a.img = Some(Arc::new(decode::turned(i, cw)));
+                // no memory for the second copy: the picture stays as it is
+                if let Some(turned) = a.img.as_ref().and_then(|i| decode::turned(i, cw)) {
+                    a.img = Some(Arc::new(turned));
                     a.img_gen = a.img_gen.wrapping_add(1);
                     (a.zoom, a.off) = (None, (0.0, 0.0));
                     a.small.clear();
@@ -119,7 +120,8 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_IMG => {
-                let (g, r) = *Box::from_raw(lp as *mut (u32, Result<decode::Img, String>));
+                // only what a decoder of this program sent: another program can post this message with any number
+                let Some((g, r)) = crate::DECODED.take(lp) else { return 0 };
                 DECODING.fetch_sub(1, Relaxed);
                 if g != GEN.load(Relaxed) {
                     start_decode(hwnd); // skipped while the decoders were busy
@@ -140,7 +142,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 0
             }
             WM_SCALED => {
-                let (g, key, px) = *Box::from_raw(lp as *mut (u32, cache::ScaleKey, Vec<u8>));
+                let Some((g, key, px)) = crate::SCALED.take(lp) else { return 0 };
                 if g == SCALE_GEN.load(Relaxed) {
                     let applied = APP.with_borrow_mut(|a| {
                         if a.img_gen == key.shot {
@@ -293,9 +295,11 @@ pub(crate) fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32
     (mods == MOD_CONTROL && vk == b'C' as u32 && !taken(mods, vk)).then_some(KeyAction::Copy)
 }
 
-/// Skips Windows key auto-repeat (bit 30 of `lParam`) for full-bitmap rotations, keeping repeat for navigation and zoom.
+/// Skips Windows key auto-repeat (bit 30 of `lParam`) for full-bitmap rotations and for Delete, keeping repeat for
+/// navigation and zoom. A held Delete key would send one picture after another to the Recycle Bin: Windows asks
+/// nothing before that by default.
 pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool {
-    !((lp & (1 << 30)) != 0 && matches!(act, KeyAction::Rotate(_)))
+    !((lp & (1 << 30)) != 0 && matches!(act, KeyAction::Rotate(_) | KeyAction::Delete))
 }
 
 #[cfg(test)]
@@ -303,7 +307,7 @@ mod tests {
     use super::{KeyAction, allow_key_event};
 
     #[test]
-    fn rotate_skips_key_auto_repeat_while_other_actions_keep_repeating() {
+    fn rotate_and_delete_skip_key_auto_repeat_while_other_actions_keep_repeating() {
         const FIRST: isize = 0x0013_0001; // scan code + repeat count 1, previous state up
         const REPEAT: isize = (1 << 30) | 0x0013_0001;
 
@@ -315,6 +319,9 @@ mod tests {
         assert!(!allow_key_event(KeyAction::Rotate(false), 1 << 30));
         assert!(!allow_key_event(KeyAction::Rotate(true), REPEAT));
         assert!(!allow_key_event(KeyAction::Rotate(false), REPEAT));
+        // one press deletes one picture, however long the key is held
+        assert!(allow_key_event(KeyAction::Delete, FIRST));
+        assert!(!allow_key_event(KeyAction::Delete, REPEAT));
 
         for act in [
             KeyAction::Close,
@@ -322,7 +329,6 @@ mod tests {
             KeyAction::Prev,
             KeyAction::First,
             KeyAction::Last,
-            KeyAction::Delete,
             KeyAction::Copy,
             KeyAction::Reveal,
             KeyAction::ActualSize,
