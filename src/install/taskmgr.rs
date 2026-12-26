@@ -70,6 +70,11 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
     if r.is_ok() {
         let _ = fs::remove_file(tm_dir().join("debloat.exe"));
         let _ = fs::remove_file(&exe);
+        // the priority rules of the elevated instance (`%ProgramData%\WinRust\rtaskmgr-rules.txt`): nothing reads them
+        // any more. Through the folder's handle, so that a link under that name goes as the link it is.
+        if let Ok(shared) = winrust_common::secure::Dir::open_trusted(&program_data()).and_then(|d| d.dir("WinRust", false)) {
+            let _ = shared.remove_file("rtaskmgr-rules.txt");
+        }
         cleaner_release(bar_dir().join("topbar.exe").is_file());
     }
     r
