@@ -16,12 +16,14 @@
 
 mod donor;
 mod job;
+mod known;
 mod lnk;
 mod paths;
 mod session;
 
 pub use job::leave_job;
-pub use paths::{file_command_lines, is_program, known_dir, local_app_data_dir, program_data_dir, program_files_dir, program_files_x86_dir, roaming_app_data_dir, system32_dir, system_program, system_tool, syswow64_dir, windows_dir};
+pub use known::known_dir;
+pub use paths::{file_command_lines, is_program, local_app_data_dir, program_data_dir, program_files_dir, program_files_x86_dir, roaming_app_data_dir, system32_dir, system_program, system_tool, syswow64_dir, windows_dir};
 pub use donor::{has_session_user_token, session_user_sid};
 pub use session::profile_dir;
 
