@@ -270,12 +270,10 @@ pub(super) fn remember_view(from: HWND, dir: &Path, view: (bool, i32)) {
     edit_entry(from, dir, today(), |v, i| v[i].view = Some(view));
 }
 
-/// Whether opening `dir` is remembered. Not when Windows is told to keep no recent items (its privacy switch, File
-/// Explorer's own, the policy): the list is a dated record of where the user was. And never for places that are not
-/// the user's own disks: a server, a removable drive (their names outlive the drive) or the inside of an archive.
+/// Whether opening `dir` is remembered. Not when Windows is told to keep no recent items (its privacy switches, the
+/// policy): the list is a dated record of where the user was. And never for a server, a removable drive or an archive.
 fn may_score(dir: &Path) -> bool {
-    let root: PathBuf = dir.components().take(2).collect();
-    let removable = || unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) } == 2; // DRIVE_REMOVABLE
+    let removable = || unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&dir.components().take(2).collect::<PathBuf>().to_string_lossy()).as_ptr()) } == 2; // DRIVE_REMOVABLE
     !remote(dir) && !removable() && zipx::split_zip(dir).is_none() && recent_allowed()
 }
 

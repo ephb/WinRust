@@ -51,18 +51,36 @@ fn more_than_the_allowance_takes_everything_back() {
     let d = dir("budget");
     let z = zip_of(&d, &[("one.bin", &[1u8; 600]), ("two.bin", &[2u8; 600])]);
     let out = d.join("out");
-    let e = extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1000)).unwrap_err();
+    let e = extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1000, 9)).unwrap_err();
     assert!(e.starts_with("two.bin: "), "{e}");
     assert!(!out.exists(), "what was unpacked before the limit stayed");
     // within the allowance it is an ordinary extraction
-    extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1200)).unwrap();
+    extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1200, 9)).unwrap();
     assert_eq!(fs::read(out.join("two.bin")).unwrap(), [2u8; 600]);
     // and someone else's file in the folder survives the taking back
     fs::write(out.join("mine.txt"), "mine").unwrap();
     fs::remove_file(out.join("two.bin")).unwrap();
     fs::remove_file(out.join("one.bin")).unwrap();
-    assert!(extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(700)).is_err());
+    assert!(extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(700, 9)).is_err());
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
+}
+
+#[test]
+fn many_small_entries_are_not_taken_out_without_a_cancel_button() {
+    let d = dir("many");
+    let z = zip_of(&d, &[("dir/a.txt", b"a"), ("dir/b.txt", b"b"), ("dir/c.txt", b""), ("top.txt", b"t")]);
+    // what decides the route counts files as well as bytes
+    assert_eq!(pick::size_of(&z, &["dir".into()]), (2, 3));
+    assert_eq!(pick::size_of(&z, &["dir".into(), "top.txt".into()]), (3, 4));
+    assert!(fits_sync(&z, &["dir".into()]));
+    // and the extraction itself stops at the allowance and takes everything back, whatever was decided before
+    let out = d.join("out");
+    let e = extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1000, 2)).unwrap_err();
+    assert!(e.starts_with("dir/c.txt: "), "{e}");
+    assert!(!out.exists(), "what was unpacked before the limit stayed");
+    extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(1000, 4)).unwrap();
+    assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"t");
     let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 

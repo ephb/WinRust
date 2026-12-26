@@ -187,6 +187,37 @@ mod tests {
     }
 
     #[test]
+    fn another_spelling_of_the_way_there_is_the_same_place() {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let d = dir("spelling");
+        let long = d.join("A Folder With A Long Name");
+        let put = |name: &str| {
+            fs::create_dir_all(long.join("top")).unwrap();
+            fs::write(long.join("top").join(name), "x").unwrap();
+        };
+        // other letter case, as typed into the address bar
+        put("f.txt");
+        let top = PathBuf::from(long.to_string_lossy().to_uppercase()).join("top");
+        let below = Below::of([top.as_path()]).unwrap();
+        below.remove(&top.join("f.txt")).unwrap();
+        below.remove(&top).unwrap();
+        assert!(!long.join("top").exists());
+        // the short (8.3) name of a folder on the way, where the volume keeps such names
+        put("g.txt");
+        let mut buf = [0u16; 600];
+        let n = unsafe { GetShortPathNameW(long_path(&long).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let short = PathBuf::from(String::from_utf16_lossy(&buf[..n.min(buf.len())]).trim_start_matches(r"\\?\").to_string());
+        if n > 0 && n < buf.len() && short.file_name() != long.file_name() {
+            let top = short.join("top");
+            let below = Below::of([top.as_path()]).unwrap();
+            below.remove(&top.join("g.txt")).unwrap();
+            below.remove(&top).unwrap();
+            assert!(!long.join("top").exists());
+        }
+        let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
+    }
+
+    #[test]
     fn items_reached_through_a_link_the_user_chose_are_removed() {
         let d = dir("through");
         fs::create_dir_all(d.join("real").join("top")).unwrap();

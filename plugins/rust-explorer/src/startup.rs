@@ -16,18 +16,28 @@ pub(super) enum Forward {
     Refused,
 }
 
-/// `marked`: this process is itself the copy that was handed to. That only happens where the whole desktop runs
-/// with these rights (UAC turned off), and there it is the window.
-pub(super) fn forward_step(elevated: bool, marked: bool, start_copy: impl FnOnce() -> bool) -> Forward {
-    if !elevated || marked { Forward::Stay } else if start_copy() { Forward::Handed } else { Forward::Refused }
+/// `marked`: this process says it is itself the copy that was handed to. A real one only has these rights where the
+/// whole desktop runs with them (UAC turned off), and there it is the window. Where the session has a token with
+/// normal rights (`plain_session`), a handed-over copy would have got that one: the mark is then only something
+/// written on a command line, and keeps no window elevated.
+pub(super) fn forward_step(elevated: bool, marked: bool, plain_session: impl FnOnce() -> bool, start_copy: impl FnOnce() -> bool) -> Forward {
+    if !elevated {
+        Forward::Stay
+    } else if marked {
+        if plain_session() { Forward::Refused } else { Forward::Stay }
+    } else if start_copy() {
+        Forward::Handed
+    } else {
+        Forward::Refused
+    }
 }
 
 /// Keep folder windows and the Recycle Bin at the session user's integrity level. A process launched from an elevated
 /// shell would otherwise start everything the user opens with elevated rights as well, load the user's shell
 /// extensions into an elevated process and unpack archives where the user's other programs can write.
-pub(super) fn forward_file_window() -> Forward {
+fn forward_file_window() -> Forward {
     let args: Vec<_> = winrust_common::launch::args().skip(1).collect();
-    forward_step(winrust_common::proc::elevated(), args.last().is_some_and(|a| a == FORWARDED), || {
+    forward_step(winrust_common::proc::elevated(), args.last().is_some_and(|a| a == FORWARDED), winrust_common::launch::has_session_user_token, || {
         let Ok(exe) = env::current_exe() else { return false };
         let mut refs: Vec<_> = args.iter().map(String::as_str).collect();
         refs.push(FORWARDED);
@@ -35,19 +45,36 @@ pub(super) fn forward_file_window() -> Forward {
     })
 }
 
+/// What `main` asks before it opens a folder window or the Recycle Bin (which restores, deletes and drags out files
+/// just as a folder window does). True: this process opens none and ends, the user was told when nothing else does.
+pub(super) fn left_to_session_copy() -> bool {
+    match forward_file_window() {
+        Forward::Stay => false,
+        Forward::Handed => true,
+        Forward::Refused => {
+            unsafe { MessageBoxW(ptr::null_mut(), w(not_elevated_text()).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
+            true
+        }
+    }
+}
+
 /// Said when an elevated start could not be handed to a window with normal rights.
-pub(super) fn not_elevated_text() -> &'static str {
+fn not_elevated_text() -> &'static str {
     t!("Проводник не открывает окна с правами администратора, а открыть окно с обычными правами не удалось.", "Explorer does not open windows with administrator rights, and a window with normal rights could not be opened.", ja: "エクスプローラーは管理者権限ではウィンドウを開きません。通常の権限でウィンドウを開くこともできませんでした。", pt: "O Explorer não abre janelas com direitos de administrador, e não foi possível abrir uma janela com direitos normais.", zh: "资源管理器不会以管理员权限打开窗口，也无法以普通权限打开窗口。", cs: "Průzkumník neotevírá okna s právy správce a okno s běžnými právy se nepodařilo otevřít.", es: "El Explorador no abre ventanas con derechos de administrador, y no se pudo abrir una ventana con derechos normales.", de: "Der Explorer öffnet keine Fenster mit Administratorrechten, und ein Fenster mit normalen Rechten konnte nicht geöffnet werden.", fr: "L’Explorateur n’ouvre pas de fenêtre avec des droits d’administrateur, et une fenêtre avec des droits normaux n’a pas pu être ouverte.", tr: "Gezgin yönetici haklarıyla pencere açmaz; normal haklarla da bir pencere açılamadı.", tw: "檔案總管不會以系統管理員權限開啟視窗，也無法以一般權限開啟視窗。", ko: "탐색기는 관리자 권한으로 창을 열지 않으며, 일반 권한으로도 창을 열 수 없었습니다.", uk: "Провідник не відкриває вікна з правами адміністратора, а відкрити вікно зі звичайними правами не вдалося.")
 }
 
 #[cfg(test)]
 #[test]
 fn an_elevated_start_is_handed_over_or_refused_never_kept() {
-    assert_eq!(forward_step(false, false, || panic!("nothing to hand over")), Forward::Stay);
-    assert_eq!(forward_step(true, false, || true), Forward::Handed);
-    assert_eq!(forward_step(true, false, || false), Forward::Refused);
+    let unasked = || -> bool { panic!("not asked") };
+    assert_eq!(forward_step(false, false, unasked, || panic!("nothing to hand over")), Forward::Stay);
+    assert_eq!(forward_step(false, true, unasked, || panic!("nothing to hand over")), Forward::Stay);
+    assert_eq!(forward_step(true, false, unasked, || true), Forward::Handed);
+    assert_eq!(forward_step(true, false, unasked, || false), Forward::Refused);
     // the copy itself (UAC off: the desktop has these rights too) does not hand over again
-    assert_eq!(forward_step(true, true, || panic!("would loop")), Forward::Stay);
+    assert_eq!(forward_step(true, true, || false, || panic!("would loop")), Forward::Stay);
+    // the mark alone, where a copy with normal rights could have been had, keeps no elevated window
+    assert_eq!(forward_step(true, true, || true, || panic!("would loop")), Forward::Refused);
 }
 
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other

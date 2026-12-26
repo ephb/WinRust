@@ -3,10 +3,12 @@
 #![allow(unsafe_op_in_unsafe_fn)] // the arms sat inside an unsafe block
 
 mod keys;
+mod no_files;
 mod notify;
 
 use super::*;
 pub(super) use keys::{allow_close_tab_globally, allow_fullscreen_key, handle_list_key};
+pub(crate) use no_files::no_files_in;
 pub(super) use notify::{keyboard_menu, on_notify, under_selected};
 
 thread_local! { static LOOKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; } // a WM_LOOK is on its way
@@ -32,21 +34,6 @@ pub(super) unsafe fn look(row: usize) {
         let State { dir, rows, .. } = st;
         for i in thumbq::neighbours(first, last, n) { ask_picture(dir, &mut rows[i], i); }
     });
-}
-
-thread_local! { static NO_FILES: std::cell::RefCell<(PathBuf, bool)> = const { std::cell::RefCell::new((PathBuf::new(), false)) }; }
-
-/// The rows of `dir` are no files on disk: entries of an archive, things on a phone, the shares of a server. Nothing is
-/// read by path for them (pictures, previews): the names come from the archive or the other side. Asked for every row,
-/// so the answer for the folder shown is kept.
-pub(crate) fn no_files_in(dir: &Path) -> bool {
-    NO_FILES.with_borrow_mut(|(known, no_files)| {
-        if known != dir {
-            *no_files = zipx::split_zip(dir).is_some() || sh::is_portable(&dir.to_path_buf()) || unc_server(dir).is_some();
-            *known = dir.to_path_buf();
-        }
-        *no_files
-    })
 }
 
 /// Has the picture of row `i` made, unless it was asked for already.

@@ -3,6 +3,7 @@
 //! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
 
+mod origin;
 mod paint;
 mod ui;
 mod window;
@@ -219,27 +220,9 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Whether `orig`, the place an `$I` file names, is one an item can have been deleted from: a full path without `..`
-/// on the drive its `$R` data is on. The bin of a drive someone else prepared could name any place.
-pub(crate) fn restorable(orig: &Path, data: &Path) -> bool {
-    use std::path::Component;
-    let drive = |p: &Path| match p.components().next() { Some(Component::Prefix(d)) => Some(d.as_os_str().to_ascii_lowercase()), _ => None };
-    orig.is_absolute() && drive(orig).is_some() && drive(orig) == drive(data) && orig.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir))
-}
-
-#[cfg(test)]
-#[test]
-fn an_item_is_only_put_back_on_its_own_drive_by_a_full_path() {
-    let data = Path::new(r"D:\$Recycle.Bin\S-1-5-21-1\$RABC.txt");
-    assert!(restorable(Path::new(r"D:\docs\a.txt"), data) && restorable(Path::new(r"d:\a.txt"), data));
-    for bad in [r"C:\Users\v\Startup\a.lnk", r"docs\a.txt", r"D:a.txt", r"\a.txt", r"D:\docs\..\..\a.txt", r"\\server\share\a.txt"] {
-        assert!(!restorable(Path::new(bad), data), "{bad}");
-    }
-}
-
 /// Puts an item back where it was deleted from (the $R file is on the same drive: a rename).
 pub fn restore(it: &Item) -> io::Result<PathBuf> {
-    if !restorable(&it.orig, &it.data) { return Err(io::ErrorKind::InvalidInput.into()); }
+    if !origin::restorable(&it.orig, &it.data) { return Err(io::ErrorKind::InvalidInput.into()); }
     let mut to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
     for _ in 0..100 {
         if let Some(d) = to.parent() { fs::create_dir_all(d)?; }

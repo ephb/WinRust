@@ -108,14 +108,14 @@ pub use budget::{Budget, Metered};
 mod made;
 pub use made::Made;
 mod pick;
-pub use pick::size_of;
+pub use pick::fits_sync;
 mod read;
 mod write;
 #[cfg(test)]
 use deflate::{deflate, CHUNK};
 #[cfg(test)]
 use inflate::{copy_match, inflate};
-pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with, SYNC_MAX};
+pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with, SYNC_ENTRIES, SYNC_MAX};
 pub(crate) use write::set_mtime;
 pub use write::{Prepared, prepare, Writer, dos_time};
 #[cfg(test)]

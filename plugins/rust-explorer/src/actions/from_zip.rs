@@ -97,7 +97,7 @@ pub(crate) fn taken_out(out: &Path, names: &[String]) -> Vec<PathBuf> {
 /// Much to take out of an archive: a job with its progress and Cancel does it, then opens the file or fills the clipboard.
 /// False: not in an archive, or small enough to do at once.
 pub(super) fn taken_by_job(h: HWND, paths: &[PathBuf], open: bool) -> bool {
-    let Some((arc, names)) = zip_names(paths).filter(|(arc, names)| zipx::size_of(arc, names) > zipx::SYNC_MAX) else { return false };
+    let Some((arc, names)) = zip_names(paths).filter(|(arc, names)| !zipx::fits_sync(arc, names)) else { return false };
     match temp_out() {
         Ok(out) => { jobs::take_out(h as isize, arc, names, out, open); }
         Err(e) => warn(h, &format!("{}: {e}", env::temp_dir().display())),
@@ -137,7 +137,7 @@ pub(crate) fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 pub(crate) fn dragged_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     let Some((arc, names)) = zip_names(paths) else { return Ok(paths.to_vec()) };
-    if zipx::size_of(&arc, &names) <= zipx::SYNC_MAX { return materialize(&arc, &names); }
+    if zipx::fits_sync(&arc, &names) { return materialize(&arc, &names); }
     let held = || unsafe { GetAsyncKeyState(VK_ESCAPE as i32) >= 0 && (GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0) };
     materialize_with(&arc, &names, |out| zipx::extract_some_with(&arc, &names, out, |_| {}, |_| held()))
 }

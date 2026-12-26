@@ -12,12 +12,12 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// The folders a command is looked for in: `system` (Windows' own) first, then those of `path` that are full paths
-/// and are not the folder shown (a `.` or an empty entry of the PATH is that folder too).
+/// The folders a command is looked for in: `system` (Windows' own, which only an administrator can write to: they
+/// are searched even while one of them is the folder shown) first, then those of `path` that are full paths and are
+/// not the folder shown (a `.` or an empty entry of the PATH is that folder too).
 pub(super) fn search_dirs(system: &[PathBuf], path: Option<&std::ffi::OsStr>, shown: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = system.to_vec();
     dirs.extend(path.into_iter().flat_map(std::env::split_paths).filter(|d| d.is_absolute() && !same_dir(d, shown)));
-    dirs.retain(|d| !same_dir(d, shown));
     dirs
 }
 
@@ -60,8 +60,8 @@ mod tests {
         let path = std::ffi::OsString::from(r"C:\Tools;.;;D:\downloads\REPO\;relative\bin;D:\Downloads\repo\bin");
         let dirs = search_dirs(&[PathBuf::from(r"C:\Windows\System32")], Some(&path), shown);
         assert_eq!(dirs, [PathBuf::from(r"C:\Windows\System32"), PathBuf::from(r"C:\Tools"), PathBuf::from(r"D:\Downloads\repo\bin")]);
-        // even a Windows folder is not, while it is the one shown
-        assert!(search_dirs(&[PathBuf::from(r"C:\Windows")], None, Path::new(r"c:\windows\")).is_empty());
+        // Windows' own folders are not a place someone could have put a program: `notepad` typed while System32 is shown runs
+        assert_eq!(search_dirs(&[PathBuf::from(r"C:\Windows")], None, Path::new(r"c:\windows\")), [PathBuf::from(r"C:\Windows")]);
     }
 
     #[test]
@@ -82,5 +82,6 @@ mod tests {
         let cmd = resolve("cmd", &shown).expect("cmd.exe");
         assert!(cmd.is_absolute() && cmd.to_string_lossy().to_lowercase().ends_with(r"system32\cmd.exe"));
         assert_eq!(resolve(&format!("no-such-command-{}", std::process::id()), &shown), None);
+        assert_eq!(resolve("cmd", Path::new(&winrust_common::launch::system32_dir())), Some(cmd), "also while System32 itself is shown");
     }
 }

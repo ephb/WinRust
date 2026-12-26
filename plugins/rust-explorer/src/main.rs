@@ -27,8 +27,7 @@ use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{ClientToScreen, GetStock
 mod everything;
 mod handlers;
 use handlers::*;
-mod zipx; // our own ZIP engine (deflate, inflate, container)
-mod zone; // the mark of a downloaded archive goes onto every file that comes out of it
+mod zipx; mod zone; // our own ZIP engine (deflate, inflate, container); zone: files from a downloaded archive keep its mark
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod in_use; mod exact; // exact: files whose name an ordinary path cannot say
 mod progress; // the Windows 11 style file-operation dialog: percentage, speed, remaining time, Pause / Resume and Cancel
@@ -129,17 +128,7 @@ fn main() {
         return;
     }
     let desktop = winrust_common::launch::args().nth(1).as_deref() == Some("--desktop");
-    // the Recycle Bin too: it restores, deletes and drags out files just as a folder window does
-    if !desktop {
-        match startup::forward_file_window() {
-            startup::Forward::Stay => {}
-            startup::Forward::Handed => return,
-            startup::Forward::Refused => {
-                unsafe { MessageBoxW(ptr::null_mut(), w(startup::not_elevated_text()).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
-                return;
-            }
-        }
-    }
+    if !desktop && startup::left_to_session_copy() { return; }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {
             Some(g) => Some(g),

@@ -65,8 +65,7 @@ fn run_address_cmd(h: HWND, raw: &str, dir: &Path) -> bool {
             return true;
         }
     }
-    // by its full path, found anywhere but in the folder shown: a program of that name lying there is not what was meant
-    let Some(program) = command::resolve(exe, dir) else { return false };
+    let Some(program) = command::resolve(exe, dir) else { return false }; // by its full path, never one lying in the folder shown
     let (verb, file, params) = (w("open"), w(&program.to_string_lossy()), w(args));
     let cwd_w = cwd.as_deref().map(|d| w(&d.to_string_lossy()));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };

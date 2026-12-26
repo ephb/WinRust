@@ -223,12 +223,15 @@ pub fn extract(archive: &Path, out: &Path, total: impl FnOnce(u64), step: impl F
 
 /// What is taken out of an archive at once, with no progress window and no Cancel, is at most this big in all.
 pub const SYNC_MAX: u64 = 32 << 20;
+/// And at most so many files and folders: a hundred thousand empty files would hold the window as long as gigabytes.
+pub const SYNC_ENTRIES: u64 = 2000;
 
 /// Only the entries under the given archive paths (files or folders, '/' separated): each lands in `out` under its own name,
 /// with the path above it cut off. Used to take a few things out of an archive that is browsed like a folder. Nobody can
-/// stop this one, so it writes `SYNC_MAX` bytes at most, whatever sizes the archive declares.
+/// stop this one, so it writes `SYNC_MAX` bytes and makes `SYNC_ENTRIES` files and folders at most, whatever the
+/// archive declares.
 pub fn extract_some(archive: &Path, names: &[String], out: &Path) -> Result<(), String> {
-    extract_where(archive, out, chosen(names), |_| {}, |_| true, Budget::fixed(SYNC_MAX))
+    extract_where(archive, out, chosen(names), |_| {}, |_| true, Budget::fixed(SYNC_MAX, SYNC_ENTRIES))
 }
 
 /// `extract_some` with progress: `total` gets the unpacked size once, `step` every chunk (false cancels).
@@ -255,6 +258,7 @@ fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, tot
     for (name, e) in entries {
         let Some(rel) = pick(&name) else { continue };
         let Some(path) = safe_path(out, &rel)? else { continue };
+        budget.take_entry().map_err(|x| format!("{name}: {x}"))?;
         if name.ends_with('/') || name.ends_with('\\') {
             made.add(&path);
             fs::create_dir_all(&path).map_err(|x| format!("{name}: {x}"))?;
@@ -293,37 +297,4 @@ fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, tot
     Ok(())
 }
 
-/// The data of the entry `e` (the archive `f` stands at its start) into its new, still empty `file` at `path`. No more
-/// is written than the entry declares and `budget` allows; the mark goes on first, so that no moment has the data without it.
-fn write_entry<F: Read + Seek>(f: &mut F, e: &Entry, file: fs::File, path: &Path, zone: Option<&crate::zone::Zone>, budget: &mut Budget, step: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
-    crate::zone::mark(zone, path)?;
-    let mut w = Metered::new(BufWriter::with_capacity(1 << 20, file), e.usize, budget);
-    let mut src = io::BufReader::with_capacity(1 << 16, f.take(e.csize));
-    let (crc, size) = if e.method == 0 {
-        let (mut crc, mut n, mut buf) = (0u32, 0u64, vec![0u8; 1 << 16]);
-        loop {
-            let k = src.read(&mut buf)?;
-            if k == 0 {
-                break;
-            }
-            crc = crc32(crc, &buf[..k]);
-            n += k as u64;
-            w.write_all(&buf[..k])?;
-            if !step(k as u64) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
-            }
-        }
-        (crc, n)
-    } else {
-        inflate(src, &mut w, step)?
-    };
-    let file = w.into_inner().into_inner().map_err(|x| x.into_error())?;
-    if let Some(t) = from_dos(e.time) {
-        let _ = file.set_modified(t);
-    }
-    drop(file);
-    if crc != e.crc || size != e.usize {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, damaged()));
-    }
-    Ok(())
-}
+mod write_entry; use write_entry::write_entry;
