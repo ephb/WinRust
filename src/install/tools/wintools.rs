@@ -14,12 +14,36 @@ fn wt_redirected(key: &str) -> bool {
     reg_str(key, "Debugger").is_some_and(|d| d.to_lowercase().contains("wintools.exe"))
 }
 
+/// A way back that needs neither wintools.exe nor this installer: a command file next to the exe that takes the
+/// redirects out again. While they stand, Notepad, regedit and every management console (services, event viewer, disk
+/// management) start only if wintools.exe does; with that exe quarantined or damaged the usual repair tools are the
+/// very ones that are gone, and cmd.exe is what is left. Run it as administrator.
+fn repair_file() -> PathBuf {
+    wt_dir().join("restore-windows-programs.cmd")
+}
+
+fn repair_text(redirected: &[&str], reg: &str) -> String {
+    let mut s = String::from("@echo off\r\nrem Puts the Windows programs back that WinRust's wintools.exe stands in for. Run as administrator.\r\n");
+    for name in redirected {
+        let key = ifeo(name);
+        s += &format!("\"{reg}\" delete \"{key}\" /v Debugger /f\r\n");
+        s += &format!("\"{reg}\" query \"{key}\" /v WinRustUseFilter >nul 2>&1 && \"{reg}\" add \"{key}\" /v UseFilter /t REG_DWORD /d 1 /f && \"{reg}\" delete \"{key}\" /v WinRustUseFilter /f\r\n");
+    }
+    s
+}
+
 /// IFEO Debugger, as for Task Manager: the system files stay untouched. Another program's Debugger is left alone.
 fn wt_redirect() -> Result<(), String> {
     let exe = format!("\"{}\"", wt_dir().join("wintools.exe").display());
+    // which names are (about to be) ours: the way back is written before the first redirect
+    let ours: Vec<&str> = WT_REPLACES.into_iter().filter(|name| {
+        let key = ifeo(name);
+        reg_str(&key, "Debugger").is_none() || wt_redirected(&key)
+    }).collect();
+    fs::write(repair_file(), repair_text(&ours, &winrust_common::launch::system_program("reg"))).map_err(|e| format!("{}: {e}", repair_file().display()))?;
     for name in WT_REPLACES {
         let key = ifeo(name);
-        if reg_str(&key, "Debugger").is_some() && !wt_redirected(&key) {
+        if !ours.contains(&name) {
             soft(name, Err(tf!("уже заменён другой программой, не трогаю", "already replaced by another program, left alone", es: "ya reemplazado por otro programa, se deja como está", tw: "已由其他程式取代，保持不變", uk: "уже замінено іншою програмою, не чіпаю")));
             continue;
         }
@@ -33,18 +57,24 @@ fn wt_redirect() -> Result<(), String> {
     Ok(())
 }
 
+/// Takes every redirect out again. One name that fails does not keep the others redirected: all are tried, and what
+/// failed is reported together.
 fn wt_restore() -> Result<(), String> {
+    let mut errs = Vec::new();
     for name in WT_REPLACES {
         let key = ifeo(name);
         if wt_redirected(&key) {
-            run("reg", &["delete", &key, "/v", "Debugger", "/f"])?;
+            if let Err(e) = run("reg", &["delete", &key, "/v", "Debugger", "/f"]) {
+                errs.push(e);
+            }
         }
         if reg_dword(&key, "WinRustUseFilter") == Some(1) {
-            run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "1", "/f"])?;
-            run("reg", &["delete", &key, "/v", "WinRustUseFilter", "/f"])?;
+            if let Err(e) = run("reg", &["add", &key, "/v", "UseFilter", "/t", "REG_DWORD", "/d", "1", "/f"]).and_then(|_| run("reg", &["delete", &key, "/v", "WinRustUseFilter", "/f"])) {
+                errs.push(e);
+            }
         }
     }
-    Ok(())
+    if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
 }
 
 fn wt_links(remove: bool) {
@@ -55,7 +85,7 @@ fn wt_links(remove: bool) {
         let names = wintools_links::names(ru, en).into_iter().map(|n| quote(&start_lnk(n))).collect::<Vec<_>>().join(",");
         let script = format!("& {{\n{}\n}} {} '{tool}' {i} {} @({names}) ${remove}",
             include_str!("../wintools-link.ps1"), quote(&exe), quote(&preferred));
-        soft(en, run("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script]));
+        soft(en, powershell(&script));
     }
 }
 
@@ -106,7 +136,9 @@ fn wt_open_without() {
 }
 
 pub(crate) fn wt_uninstall() -> Result<(), String> {
-    wt_restore()?; // first: with the exe gone, Notepad and the rest would not start at all
+    // first: with the exe gone, Notepad and the rest would not start at all. While one of them is still redirected
+    // the exe stays for it, and removing again tries again.
+    wt_restore()?;
     wt_links(true);
     wt_open_without();
     tool_remove("wintools.exe", &wt_dir(), None);

@@ -1,5 +1,5 @@
 // WinRust installer (plugin-launcher.exe): a small dark Win32 window and a command line that install / remove the plugins.
-// The plugin exes are embedded (payload.txt, build.rs); a cargo target\release build reads payload\ two levels up in the repository. Needs admin (see app.manifest).
+// The plugin exes are embedded (payload.txt, build.rs); only a debug build also reads payload\ two levels up in the repository. Needs admin (see app.manifest).
 //   main.rs     the plugin table (PLUGINS) and shared state
 //   install/    what each plugin changes in the system and how it is undone
 //   cli.rs      the command line;  ui.rs  the window
@@ -232,6 +232,18 @@ const PLUGINS: &[Plugin] = &[
         bulk: false, // destructive and permanent: only on request, never as part of "install everything"
         glyph: "\u{E74D}", // delete
     },
+    Plugin {
+        name: "view-bar-spotify",
+        title: Tr("Виджет Spotify", "Spotify widget", "Spotify ウィジェット", "Widget do Spotify", "Spotify 小组件"),
+        group: APPS,
+        desc: Tr("View Bar Spotify: виджет «сейчас играет» для панели WinRust с управлением, прогрессом, громкостью и обложкой. Сторонняя программа (автор jefimdev). Ставится только по вашему выбору, не вместе с панелью.", "View Bar Spotify: a now-playing widget for the WinRust taskbar, with controls, progress, volume and album art. A third-party program (by jefimdev). Installed only when you pick it, not together with the taskbar.", "View Bar Spotify: WinRust タスクバー用の「再生中」ウィジェット。操作、進行状況、音量、アルバム アート付き。サードパーティ製プログラム (作者 jefimdev) です。タスクバーと一緒には入らず、選んだときだけインストールされます。", "View Bar Spotify: um widget de reprodução para a barra de tarefas da WinRust, com controles, progresso, volume e capa do álbum. Programa de terceiros (de jefimdev). Só é instalado quando você o escolhe, não junto com a barra.", "View Bar Spotify：WinRust 任务栏上的“正在播放”小组件，带播放控制、进度、音量和专辑封面。第三方程序（作者 jefimdev）。只有你选择它时才会安装，不会随任务栏一起安装。"),
+        warn: Tr("Сторонняя программа ставится в ваш профиль (%LOCALAPPDATA%\\WinRust\\spotify-widget) и запускается сразу. Вместе с ней: мод поиска WinRust, который запускает её при каждом входе в систему, и команда «viewbar». Виджет управляет окном Spotify, занимает глобальные горячие клавиши и может выходить в сеть. Удаление компонента убирает всё это.", "A third-party program is installed into your profile (%LOCALAPPDATA%\\WinRust\\spotify-widget) and started right away. With it come a WinRust search mod that starts it at every sign-in and the 'viewbar' command. The widget controls the Spotify window, takes global hotkeys and may go online. Uninstalling the component removes all of it.", "サードパーティ製プログラムがあなたのプロファイル (%LOCALAPPDATA%\\WinRust\\spotify-widget) にインストールされ、すぐに起動します。あわせて、サインインのたびにこれを起動する WinRust 検索の mod と「viewbar」コマンドが入ります。ウィジェットは Spotify のウィンドウを操作し、グローバル ホットキーを登録し、ネットワークに接続することがあります。コンポーネントをアンインストールすると、これらはすべて削除されます。", "Um programa de terceiros é instalado no seu perfil (%LOCALAPPDATA%\\WinRust\\spotify-widget) e iniciado na hora. Junto vêm um mod da pesquisa da WinRust, que o inicia a cada logon, e o comando 'viewbar'. O widget controla a janela do Spotify, registra atalhos globais e pode acessar a internet. Desinstalar o componente remove tudo isso.", "第三方程序会安装到你的用户配置文件（%LOCALAPPDATA%\\WinRust\\spotify-widget）并立即启动。同时安装的还有：一个在每次登录时启动它的 WinRust 搜索 mod，以及“viewbar”命令。该小组件会控制 Spotify 窗口、注册全局快捷键，并可能联网。卸载此组件会将这些全部移除。"),
+        installed: vbs_installed,
+        actions: Some((vbs_install, vbs_uninstall)),
+        settings: false,
+        bulk: false, // third-party and autostarting: only on request, never as part of "install everything"
+        glyph: "\u{E8D6}", // audio
+    },
 ];
 
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -254,24 +266,9 @@ thread_local! { static SETTINGS: Cell<Option<usize>> = const { Cell::new(None) }
 thread_local! { static HOVER: Cell<Option<usize>> = const { Cell::new(None) }; }
 
 fn main() {
+    install::secure_start();
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--apply-uri") {
-        let raw = args.get(1).map(String::as_str).unwrap_or("");
-        if let Some(ver) = notify_ui::parse_apply_uri(raw) {
-            notify_ui::launch_update(&ver);
-        }
-        return;
-    }
-    if args.first().map(String::as_str) == Some("--notify") {
-        let ver = args.get(1).map(String::as_str).unwrap_or("latest");
-        let force = cfg!(debug_assertions) && args.iter().any(|a| a == "--force");
-        if !notify_ui::show(ver, force) { std::process::exit(NOTIFY_SUPPRESSED as i32); }
-        return;
-    }
-    if args.first().map(String::as_str) == Some("--updater") {
-        let demo = cfg!(debug_assertions) && args.iter().any(|a| a == "--demo-update");
-        let apply = args.iter().position(|a| a == "--apply").and_then(|i| args.get(i + 1)).cloned();
-        updater_ui::run(demo, apply);
+    if side_entry(&args) {
         return;
     }
     if !args.is_empty() {
@@ -296,7 +293,7 @@ fn main() {
         winrust_common::icons::apply(hwnd, 1);
         let h = hwnd as isize;
         thread::spawn(move || {
-            if update::look_for_update().is_some() {
+            if i18n::install::UPDATES_ENABLED && update::look_for_update().is_some() {
                 InvalidateRect(h as HWND, null(), 0);
             }
         });

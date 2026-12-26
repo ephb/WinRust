@@ -28,9 +28,40 @@ pub(crate) fn reg_get(key: &str, name: &str) -> Result<Option<(String, String)>,
 }
 
 impl Journal {
+    fn at(plugin: &str) -> Journal {
+        Journal(program_files().join(r"WinRust\journal").join(format!("{plugin}.txt")))
+    }
+
+    /// `plugin`'s journal for an uninstall, whatever state the file is in: `open` refuses a damaged one, and an
+    /// uninstall is the one thing that must not be refused. Only `undo_readable` and `discard` make sense on it.
+    pub(crate) fn for_undo(plugin: &str) -> Journal {
+        Journal::at(plugin)
+    }
+
+    /// Puts everything back for an uninstall, and goes on past damage: every entry that can be read is restored. Returns
+    /// those entries and the lines that could not be read (see `ops::play_back_readable`). With none of the latter the
+    /// journal is deleted; otherwise it stays until the caller has put Windows' defaults in their place and calls `discard`.
+    /// Err when an entry could not be restored: the journal stays for a retry.
+    pub(crate) fn undo_readable(&self) -> Result<(Vec<Entry>, Vec<usize>), String> {
+        let (restored, unread) = ops::play_back_readable(&self.0, restore)?;
+        if unread.is_empty() {
+            self.discard();
+        }
+        Ok((restored, unread))
+    }
+
+    pub(crate) fn discard(&self) {
+        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_dir(self.0.parent().unwrap()); // only when empty
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
     /// Opens `plugin`'s journal. A missing one starts with `legacy()`: what a launcher from before the journal changed.
     pub(crate) fn open(plugin: &str, legacy: impl FnOnce() -> Vec<Entry>) -> Result<Journal, String> {
-        let j = Journal(program_files().join(r"WinRust\journal").join(format!("{plugin}.txt")));
+        let j = Journal::at(plugin);
         match fs::metadata(&j.0) {
             Ok(_) => {
                 ops::entries_at(&j.0)?;
@@ -66,13 +97,6 @@ impl Journal {
         fs::write(&self.0, "").map_err(|e| format!("{}: {e}", self.0.display()))
     }
 
-    /// Puts everything back for an uninstall. The journal is deleted only when every entry was restored.
-    pub(crate) fn undo(&self) -> Result<(), String> {
-        ops::play_back_with(&self.0, restore)?;
-        let _ = fs::remove_file(&self.0);
-        let _ = fs::remove_dir(self.0.parent().unwrap()); // only when empty
-        Ok(())
-    }
 }
 
 fn restore(e: &Entry) -> Result<(), String> {

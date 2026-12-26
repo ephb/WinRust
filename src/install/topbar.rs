@@ -5,28 +5,13 @@ pub(crate) fn bar_dir() -> PathBuf {
     program_files().join("topbar")
 }
 
-/// Where the View Bar Spotify widget lives: the signed-in user's profile, so its settings.ini is writable even though the
-/// installer runs elevated. None when the session user cannot be determined.
-pub(crate) fn vbs_dir() -> Option<PathBuf> {
-    user_local_appdata().map(|d| d.join(r"WinRust\spotify-widget"))
-}
-
+/// Asked by the update code (`src/update/release_targets.rs`) for the folder of the one program that lives in a user's
+/// profile, the Spotify widget. The answer is "nowhere": a file in a profile is not replaced by an elevated or SYSTEM
+/// updater, which would follow whatever link its owner put on the way. The widget is refreshed by installing its
+/// component again (`spotify.rs`).
+#[allow(dead_code)]
 pub(crate) fn user_local_appdata() -> Option<PathBuf> {
-    let sid = crate::install::session::task_sid();
-    if sid.is_empty() {
-        return None;
-    }
-    let key = format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
-    reg_str(&key, "ProfileImagePath").map(PathBuf::from).map(|p| p.join("AppData").join("Local"))
-}
-
-pub(crate) fn user_roaming_appdata() -> Option<PathBuf> {
-    let sid = crate::install::session::task_sid();
-    if sid.is_empty() {
-        return None;
-    }
-    let key = format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
-    reg_str(&key, "ProfileImagePath").map(PathBuf::from).map(|p| p.join("AppData").join("Roaming"))
+    None
 }
 
 pub(crate) const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -46,11 +31,16 @@ pub(crate) fn set_od_hidden(v: bool) -> Result<(), String> {
 
 // PowerShell profile block (profile.ps1 next to this file: zoxide, grep->rg, ll->eza, cat->bat) that lives exactly as long as topbar is installed.
 // Written to Windows PowerShell 5.1 and, if installed, pwsh 7 (each has its own $PROFILE).
-// The profile is the signed-in user's (session.rs), also when UAC was answered with another administrator.
+//
+// The profile is a file in the signed-in user's own folders, at a path their own registry decides. It is never read
+// or written with the installer's rights: the edit runs in a PowerShell started with that user's token
+// (`launch::executable_args`), where `$PROFILE` is the right file and a link on the way leads nowhere the user could
+// not write anyway. When no such process can be started the profile is left as it is.
+//
 // $o = the profile as it is, $t = without our block, $c = the encoding to write it back with. PowerShell 5.1's Get-Content takes
 // UTF-8 without a BOM for ANSI, so the file is read through .NET: UTF-8 or a BOM; anything else byte for byte as Latin-1.
 pub(crate) fn ps_strip() -> String {
-    format!(r"$ErrorActionPreference='Stop'; {} $c=New-Object Text.UTF8Encoding($true,$true); $o=''; if(Test-Path -LiteralPath $p){{try{{$r=New-Object IO.StreamReader($p,$c,$true); try{{$o=$r.ReadToEnd(); $c=$r.CurrentEncoding}}finally{{$r.Close()}}}}catch{{$c=[Text.Encoding]::GetEncoding(28591); $o=[IO.File]::ReadAllText($p,$c)}}}}; $t=[regex]::Replace($o,'(?s)# >>> topbar >>>.*?# <<< topbar <<<\r?\n?','');", profile_path())
+    r"$ErrorActionPreference='Stop'; $p=$PROFILE; $c=New-Object Text.UTF8Encoding($true,$true); $o=''; if(Test-Path -LiteralPath $p){try{$r=New-Object IO.StreamReader($p,$c,$true); try{$o=$r.ReadToEnd(); $c=$r.CurrentEncoding}finally{$r.Close()}}catch{$c=[Text.Encoding]::GetEncoding(28591); $o=[IO.File]::ReadAllText($p,$c)}}; $t=[regex]::Replace($o,'(?s)# >>> topbar >>>.*?# <<< topbar <<<\r?\n?','');".into()
 }
 pub(crate) const PS_BLOCK: &str = include_str!("profile.ps1");
 pub(crate) const SHELLS: [&str; 2] = ["powershell", "pwsh"];
@@ -60,7 +50,8 @@ pub(crate) const SHELLS: [&str; 2] = ["powershell", "pwsh"];
 pub(crate) fn profile_install() -> Result<(), String> {
     let add = "New-Item -Force -ItemType Directory (Split-Path $p) | Out-Null; [IO.File]::WriteAllText($p, $t.TrimEnd() + [Environment]::NewLine + $b + [Environment]::NewLine, $c)";
     let remove = "if($t.Trim()){[IO.File]::WriteAllText($p, $t, $c)}else{Remove-Item -LiteralPath $p}";
-    shells_run(&format!("{}$b=@'\n{PS_BLOCK}'@; $e=Get-ExecutionPolicy -List | Where-Object {{$_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined'}} | Select-Object -First 1; if([string]$e.ExecutionPolicy -match '^(RemoteSigned|Unrestricted|Bypass)$'){{{add}}}elseif($o.Contains('# >>> topbar >>>')){{{remove}}}", ps_strip()))
+    // the block as one expression: the script travels in a command line, which has no place for a here-string's line ends
+    shells_run(&format!("{} $b={}; $e=Get-ExecutionPolicy -List | Where-Object {{$_.Scope -ne 'Process' -and $_.ExecutionPolicy -ne 'Undefined'}} | Select-Object -First 1; if([string]$e.ExecutionPolicy -match '^(RemoteSigned|Unrestricted|Bypass)$'){{{add}}}elseif($o.Contains('# >>> topbar >>>')){{{remove}}}", ps_strip(), super::checks::ps_lines(PS_BLOCK)))
 }
 
 pub(crate) fn profile_uninstall() -> Result<(), String> {
@@ -68,33 +59,24 @@ pub(crate) fn profile_uninstall() -> Result<(), String> {
     shells_run(&format!("{} if($t -ne $o){{if($t.Trim()){{[IO.File]::WriteAllText($p, $t, $c)}}else{{Remove-Item -LiteralPath $p}}}}", ps_strip()))
 }
 
-/// Runs `script` in every shell. Only the first (always present) can fail the call: a missing pwsh is not an error.
+/// Runs `script` in every shell, as the desktop user and never as the installer. Only the first (always present) can
+/// fail the call: a missing pwsh is not an error. It is started and not waited for; what it does to the profile is the
+/// user's own business from then on.
 pub(crate) fn shells_run(script: &str) -> Result<(), String> {
-    let r = run(&winrust_common::launch::system_program(SHELLS[0]), &["-NoProfile", "-Command", script]);
-    let _ = run(&winrust_common::launch::system_program(SHELLS[1]), &["-NoProfile", "-Command", script]);
-    r
+    let start = |shell: &str| {
+        let exe = PathBuf::from(winrust_common::launch::system_program(shell));
+        exe.is_file() && winrust_common::launch::executable_args(&exe, &["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
+    };
+    let first = start(SHELLS[0]);
+    let _ = start(SHELLS[1]);
+    if first { Ok(()) } else { Err(no_user()) }
 }
 
 pub(crate) fn bar_install() -> Result<(), String> {
-    with_payload(&["topbar.exe", "rs-du.exe", "reshell.exe", "oxid-settings.exe", "view-bar-spotify.exe"], |d| {
+    with_payload(&["topbar.exe", "rs-du.exe", "reshell.exe", "oxid-settings.exe"], |d| {
         fs::create_dir_all(bar_dir()).map_err(|e| e.to_string())?;
         let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
         put(&d.join("oxid-settings.exe"), &bar_dir().join("oxid-settings.exe"))?;
-        // View Bar Spotify: installed into the signed-in user's profile (its settings.ini lives next to the exe).
-        if let Some(vbs) = vbs_dir() {
-            let _ = fs::create_dir_all(&vbs);
-            let _ = run("taskkill", &["/f", "/im", "view-bar-spotify.exe"]);
-            soft("view-bar-spotify", put(&d.join("view-bar-spotify.exe"), &vbs.join("view-bar-spotify.exe")));
-            if let Some(ra) = user_roaming_appdata() {
-                let mods = ra.join(r"WinRust\mods");
-                let _ = fs::create_dir_all(&mods);
-                let _ = fs::write(mods.join("view-bar-spotify.txt"), include_str!("../../mods/view-bar-spotify.txt"));
-            }
-            let wa = user_local_appdata().unwrap().join(r"Microsoft\WindowsApps");
-            let _ = fs::create_dir_all(&wa);
-            let _ = fs::write(wa.join("viewbar.cmd"), format!("@echo off\r\nrem View Bar Spotify\r\nset \"how=\"\r\nif /i \"%~1\"==\"off\" set \"how=--close\"\r\nstart \"\" \"{}\" %how%\r\n", vbs.join("view-bar-spotify.exe").display()));
-            let _ = winrust_common::launch::program(&vbs.join("view-bar-spotify.exe").to_string_lossy());
-        }
         let dst = bar_dir().join("topbar.exe");
         let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
         put(&d.join("topbar.exe"), &dst)?;
@@ -109,11 +91,14 @@ pub(crate) fn bar_install() -> Result<(), String> {
             run("reg", &["add", RUN_KEY, "/v", "reshell", "/t", "REG_SZ", "/d", &format!("\"{}\"", rsh.display()), "/f"])?; // fallback
         }
         let _ = winrust_common::launch::program(&rsh.to_string_lossy());
-        run(dst.to_str().unwrap(), &["--restore"])?; // clean state in case a killed instance left the taskbar hidden
-        // The bar runs elevated (a task with the highest run level starts it at logon without a UAC prompt): that lets it close
-        // elevated windows and click elevated apps' tray icons. It starts everything else through explorer, i.e. unelevated.
-        // Fallback when the task cannot be made: the plain Run key and a normal-rights bar.
-        if user_task("topbar", &dst, "", true, crate::task::When::Logon).is_ok() && crate::task::run("topbar").is_ok() {
+        run(&dst.to_string_lossy(), &["--restore"])?; // clean state in case a killed instance left the taskbar hidden
+        // The bar runs with the user's normal rights, like every other program on the desktop: a logon task with the
+        // least run level starts it. (It used to be registered with the highest one, which kept a process with full
+        // administrator rights in the session for anything of the user's to talk to, with no UAC prompt ever asked.
+        // Registering again replaces such a task.) What the bar cannot do without those rights, closing an elevated
+        // window or clicking an elevated program's tray icon, it does not do.
+        // Fallback when the task cannot be made: the plain Run key.
+        if user_task("topbar", &dst, "", crate::task::When::Logon).is_ok() && crate::task::run("topbar").is_ok() {
             let _ = run("reg", &["delete", RUN_KEY, "/v", "topbar", "/f"]);
         } else {
             WARN.lock().unwrap().push(t!("задача topbar не создана: запуск через Run, без прав администратора", "topbar task was not created: it starts via Run, without administrator rights", ja: "topbar タスクを作成できませんでした: 管理者権限なしで Run 経由で起動します", pt: "a tarefa topbar não foi criada: ela inicia pelo Run, sem direitos de administrador", zh: "topbar 计划任务未创建：它将通过 Run 启动，没有管理员权限", es: "no se creó la tarea topbar: se inicia mediante Run, sin permisos de administrador", de: "Aufgabe topbar wurde nicht erstellt: Sie startet über Run, ohne Administratorrechte", fr: "la tâche topbar n’a pas été créée : elle démarre via Run, sans droits d’administrateur", tr: "topbar görevi oluşturulamadı: yönetici izni olmadan Çalıştır üzerinden başlayacak", tw: "未建立 topbar 排程工作：它將透過 Run 機碼啟動，且不具系統管理員權限", uk: "завдання topbar не створено: запуск через Run, без прав адміністратора").into());
@@ -145,27 +130,27 @@ pub(crate) fn bar_uninstall() -> Result<(), String> {
     let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
     let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
     let _ = run("taskkill", &["/f", "/im", "oxid-settings.exe"]);
-    let _ = run("taskkill", &["/f", "/im", "view-bar-spotify.exe"]);
-    if let Some(vbs) = vbs_dir() {
-        let _ = fs::remove_dir_all(&vbs);
-        if let Some(ra) = user_roaming_appdata() {
-            let _ = fs::remove_file(ra.join(r"WinRust\mods\view-bar-spotify.txt"));
-        }
-        if let Some(la) = user_local_appdata() {
-            let _ = fs::remove_file(la.join(r"Microsoft\WindowsApps\viewbar.cmd"));
-        }
-    }
-    let _ = profile_uninstall();
+    soft(t!("профиль PowerShell не записан", "PowerShell profile was not written", ja: "PowerShell プロファイルを書き込めませんでした", pt: "o perfil do PowerShell não foi gravado", zh: "PowerShell 配置文件未写入", es: "no se escribió el perfil de PowerShell", de: "Das PowerShell-Profil wurde nicht geschrieben", fr: "le profil PowerShell n’a pas été écrit", tr: "PowerShell profili yazılamadı", tw: "未寫入 PowerShell 設定檔", uk: "профіль PowerShell не записано"), profile_uninstall());
     // Claude Code must not keep calling an exe that is about to go. The copy runs as the user (their settings.json).
     let exe = bar_dir().join("topbar.exe");
     if exe.is_file() && winrust_common::launch::executable_args(&exe, &["--claude-hooks", "off"]) {
         std::thread::sleep(std::time::Duration::from_millis(1500)); // shortcut: not awaited, see that it ran if hooks stay behind
     }
-    let exe = bar_dir().join("topbar.exe"); // a killed bar cannot restore the taskbar itself
-    let r = if exe.is_file() { run(exe.to_str().unwrap(), &["--restore"]) } else { Ok(()) };
+    // a killed bar cannot restore the taskbar itself; when the installed exe is gone or damaged, the copy in this installer does it
+    let r = helper_or_payload(&exe, "topbar.exe", &[], &["--restore"]);
     if !rx_dir().join("rust-explorer.exe").is_file() {
         winrust_common::settings::ensure_explorer_shell(); // with rust-explorer still there, rs-shell keeps the session
     }
+    let r = match r {
+        Helper::Done => Ok(()),
+        // neither copy can even start (an antivirus stops them): a second try would not restore anything either. The
+        // rest goes, and the shell that was just made sure of draws its own taskbar
+        Helper::Broken(e) => {
+            soft("topbar --restore", Err(e));
+            Ok(())
+        }
+        Helper::Failed(e) => Err(e),
+    };
     if r.is_ok() {
         let _ = fs::remove_dir_all(bar_dir()); // a failed restore keeps the exe, so the uninstall can be repeated
     }

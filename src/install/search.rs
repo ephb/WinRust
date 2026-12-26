@@ -78,7 +78,8 @@ fn block_windows_search(j: &Journal) -> Result<(), String> {
         WARN.lock().unwrap().push(t!("службы Windows Search (WSearch) нет в этой системе: шаг пропущен", "the Windows Search service (WSearch) does not exist on this system: step skipped", ja: "Windows Search サービス (WSearch) がこのシステムに存在しません: 手順をスキップしました", pt: "o serviço Pesquisa do Windows (WSearch) não existe neste sistema: etapa ignorada", zh: "此系统上不存在 Windows Search 服务（WSearch）：已跳过该步骤", es: "el servicio Búsqueda de Windows (WSearch) no existe en este sistema: paso omitido", de: "Der Windows-Suchdienst (WSearch) existiert auf diesem System nicht: Schritt übersprungen", fr: "le service Windows Search (WSearch) n’existe pas sur ce système : étape ignorée", tr: "Bu sistemde Windows Arama hizmeti (WSearch) mevcut değil: adım atlandı", tw: "此系統上不存在 Windows Search 服務（WSearch）：已略過此步驟", uk: "служби Windows Search (WSearch) немає в цій системі: крок пропущено").into());
     }
     // SearchHost.exe (the Start/Win+S search UI) is not a service, so it gets the same IFEO trick as taskmgr: Windows runs `cmd /c exit` instead.
-    j.set_reg(SH_KEY, "Debugger", "REG_SZ", "cmd.exe /c exit")?;
+    // The full path: a bare name is looked up by whoever starts SearchHost, in its own folder first.
+    j.set_reg(SH_KEY, "Debugger", "REG_SZ", &format!("\"{}\" /c exit", winrust_common::launch::system_program("cmd.exe")))?;
     let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
     // cosmetic, and UCPD may deny it (#299)
     soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
@@ -106,14 +107,14 @@ pub(crate) fn install() -> Result<(), String> {
         give_back_windows_search(&j)?; // an update; before the launcher starts, which ends SearchHost while the block is there
     }
     with_payload(&["rs.exe", "rs-launcher.exe"], |src| {
-        run(src.join("rs.exe").to_str().unwrap(), &["--install"])?; // copies itself to Program Files, registers boot tasks
+        run(&src.join("rs.exe").to_string_lossy(), &["--install"])?; // copies itself to Program Files, registers boot tasks
         let dst = prog_dir().join("rs-launcher.exe"); // must live somewhere stable: --autostart registers its own path
         let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
         put(&src.join("rs-launcher.exe"), &dst)?;
         if logon_task("rs-launcher", &dst) {
             let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
         } else {
-            run(dst.to_str().unwrap(), &["--autostart"])?; // fallback: Run key
+            run(&dst.to_string_lossy(), &["--autostart"])?; // fallback: Run key
         }
         // Before the launcher starts: it looks for the SearchHost block only then. Started first, a first install left it
         // without its guard, and Windows' search ran on until the next sign-in.
@@ -125,19 +126,66 @@ pub(crate) fn install() -> Result<(), String> {
     })
 }
 
+/// What blocking Windows Search changed, put back without the journal's help: for the lines of a damaged journal that
+/// can no longer be read. `restored` is what the journal did put back; those values hold the user's own originals and
+/// are left alone. Only what is still ours is touched: the SearchHost block this plugin writes, and a WSearch service
+/// that is still switched off (Windows' own start type for it is delayed automatic).
+fn windows_search_defaults(restored: &[Entry]) -> Result<(), String> {
+    let mut errs = Vec::new();
+    let block_restored = restored.iter().any(|e| matches!(e, Entry::Reg { key, name, .. } if key.eq_ignore_ascii_case(SH_KEY) && name.eq_ignore_ascii_case("Debugger")));
+    if !block_restored && i18n::reg::get_text(SH_KEY, "Debugger").is_some_and(|d| super::checks::searchhost_block(&d)) {
+        if let Err(e) = run("reg", &["delete", SH_KEY, "/v", "Debugger", "/f"]) {
+            errs.push(e);
+        }
+    }
+    let service_restored = restored.iter().any(|e| matches!(e, Entry::Svc { name, .. } if name.eq_ignore_ascii_case("WSearch")));
+    let k = svc_key("WSearch");
+    if !service_restored && has_wsearch() && svc_mode(reg_dword(&k, "Start"), reg_dword(&k, "DelayedAutostart")) == Some("disabled") {
+        if let Err(e) = run("sc.exe", &["config", "WSearch", "start=", "delayed-auto"]) {
+            errs.push(e);
+        }
+    }
+    if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
+}
+
+/// What the text search remembered about the user's files (the registry backups next to it stay). The file is in the
+/// desktop user's profile, where every folder on the way is theirs to swap for a link: deleted through `secure`,
+/// which refuses to cross one, and never by a path taken from the environment.
+fn forget_content() {
+    let mut dirs: Vec<PathBuf> = user_profile().map(|p| p.join(r"AppData\Local")).into_iter().collect();
+    if let Some(own) = winrust_common::launch::local_app_data_dir().filter(|d| !dirs.contains(d)) {
+        dirs.push(own);
+    }
+    for d in dirs {
+        let file = d.join(r"rs-search\content.bin");
+        match winrust_common::secure::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => soft(&file.display().to_string(), Err(e.to_string())),
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn uninstall() -> Result<(), String> {
-    // Restore Windows Search before removing the launcher. An error leaves the plugin available for a retry.
-    journal()?.undo()?;
+    // Restore Windows Search before removing the launcher. An entry that cannot be put back leaves the plugin available
+    // for a retry. A damaged journal does not stop the uninstall: what it still says is restored, Windows' defaults
+    // stand in for the rest, and SearchHost is never left blocked with nothing left to unblock it.
+    let j = journal().unwrap_or_else(|e| {
+        soft("journal", Err(e));
+        Journal::for_undo("rust-search")
+    });
+    let (restored, unread) = j.undo_readable()?;
+    if !unread.is_empty() {
+        windows_search_defaults(&restored)?;
+        soft("journal", Err(format!("{}: lines {unread:?} could not be read, Windows' own settings were put in their place", j.path().display())));
+        j.discard();
+    }
     let _ = run("taskkill", &["/f", "/im", "rs-launcher.exe"]);
     let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "rs-launcher", "/f"]);
     let _ = crate::task::delete("rs-launcher");
     start_wsearch();
     // run the unpacked copy: an exe cannot delete itself, so the installed one would leave its folder behind
-    let files = with_payload(&["rs.exe"], |src| run(src.join("rs.exe").to_str().unwrap(), &["--uninstall"]));
+    let files = with_payload(&["rs.exe"], |src| run(&src.join("rs.exe").to_string_lossy(), &["--uninstall"]));
     let _ = fs::remove_dir_all(prog_dir());
-    // what the text search remembered about the user's files (the registry backups next to it stay)
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let _ = fs::remove_file(std::path::Path::new(&local).join(r"rs-search\content.bin"));
-    }
+    forget_content();
     files
 }

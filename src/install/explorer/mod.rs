@@ -7,9 +7,12 @@ use windows_sys::Win32::System::Registry::{
 
 mod dword_snapshot;
 mod guests;
+mod overlay;
 mod service_control;
 mod service_state;
-use dword_snapshot::{Dword, backup_and_set, restore, restore_once};
+use dword_snapshot::{Dword, Restored, backup_and_set, restore, restore_once};
+pub(crate) use overlay::rx_lnk;
+use overlay::{start_overlay_link, write_overlay_link};
 use service_control::{change_start, current_state, ensure_state, is_stopped};
 
 pub(crate) fn rx_dir() -> PathBuf {
@@ -52,9 +55,6 @@ use service_trim::{
     trim_write,
 };
 
-pub(crate) fn rx_lnk() -> PathBuf {
-    program_data().join(r"plugin-launcher\rs-overlay.lnk")
-}
 
 fn remove_dword((key, name): Dword<'_>) -> Result<(), String> {
     let subkey = trim_subkey(key);
@@ -196,25 +196,30 @@ pub(crate) fn rx_install() -> Result<(), String> {
         // Start it now, with the user's normal token. The logon task does exactly that (the user's limited token, --overlay);
         // `explorer.exe <shortcut>` is only the fallback: with Explorer not the shell it shows "File system error
         // (-2147219195)" instead of opening the shortcut.
-        let lnk = rx_lnk();
-        let _ = fs::create_dir_all(lnk.parent().unwrap());
-        soft(t!("overlay не запущен сейчас: он стартует при следующем входе", "overlay is not running now: it starts at the next logon", ja: "オーバーレイは現在動作していません: 次回のログオン時に起動します", pt: "o overlay não está em execução agora: ele inicia no próximo logon", zh: "rs-overlay 当前未运行：它会在下次登录时启动", es: "el overlay no está en marcha ahora: se iniciará en el próximo inicio de sesión", de: "overlay läuft derzeit nicht: Es startet bei der nächsten Anmeldung", fr: "la surcouche n’est pas active pour le moment : elle démarrera à la prochaine ouverture de session", tr: "Arayüz şuan çalışmıyor:bir sonraki açışında belki gözükür", tw: "overlay 目前未執行：它將在下次登入時啟動", uk: "overlay зараз не запущено: він стартує під час наступного входу"), shortcut(&lnk, &sh, "--overlay"));
+        soft(t!("overlay не запущен сейчас: он стартует при следующем входе", "overlay is not running now: it starts at the next logon", ja: "オーバーレイは現在動作していません: 次回のログオン時に起動します", pt: "o overlay não está em execução agora: ele inicia no próximo logon", zh: "rs-overlay 当前未运行：它会在下次登录时启动", es: "el overlay no está en marcha ahora: se iniciará en el próximo inicio de sesión", de: "overlay läuft derzeit nicht: Es startet bei der nächsten Anmeldung", fr: "la surcouche n’est pas active pour le moment : elle démarrera à la prochaine ouverture de session", tr: "Arayüz şuan çalışmıyor:bir sonraki açışında belki gözükür", tw: "overlay 目前未執行：它將在下次登入時啟動", uk: "overlay зараз не запущено: він стартує під час наступного входу"), write_overlay_link(&sh));
         if !(task_ok && crate::task::run("rs-overlay").is_ok()) {
-            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(&lnk).spawn();
+            start_overlay_link();
         }
         Ok(())
     });
     // An update that failed after the overlay was stopped (the antivirus took the new rs-shell.exe, a registry write was
     // denied): start the installed one again instead of leaving the session without its desktop until the next sign-in.
     if r.is_err() && stopped && !first_setup && rx_dir().join("rs-shell.exe").is_file() && crate::task::run("rs-overlay").is_err() {
-        let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(rx_lnk()).spawn();
+        start_overlay_link();
     }
     r
 }
 
 pub(crate) fn rx_uninstall() -> Result<(), String> {
-    let has_snapshot = AUTO_RESTART_SHELL.load(trim_read)?.is_some();
-    if !has_snapshot && trim_read(RX_SETUP_PENDING)? == Some(1) {
+    // Nothing below returns before Explorer is the shell again. A saved value that cannot be read (two that contradict
+    // each other, a registry error) counts as "something was saved": the uninstall goes on, and that value gets
+    // Windows' own default further down.
+    let has_snapshot = AUTO_RESTART_SHELL.load(trim_read).map_or(true, |s| s.is_some());
+    let setup_pending = trim_read(RX_SETUP_PENDING).unwrap_or_else(|e| {
+        soft(RX_SETUP_PENDING.1, Err(e));
+        None
+    });
+    if !has_snapshot && setup_pending == Some(1) {
         // The installer writes the shell associations only after it captures the baseline.
         let dir = rx_dir();
         match fs::remove_dir_all(&dir) {
@@ -229,15 +234,19 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     }
     let service_restore = restore_service_trim();
     // Windows may restart its shell again; our hooks off; then the shell back, unelevated, only if none is running
-    if !AUTO_RESTART_SHELL.restore(trim_read, trim_write, remove_dword)? && rx_dir().join("rust-explorer.exe").is_file() {
-        WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into());
-    }
+    // A saved original that is unusable or cannot be put back gets Windows' own default (1: a shell that ends is
+    // started again), the safe state to leave behind for every account of the machine; the reason goes to the log.
+    let auto_restart = AUTO_RESTART_SHELL.restore_or(1, trim_read, trim_write, remove_dword).map(|done| match done {
+        Restored::NoBackup if rx_dir().join("rust-explorer.exe").is_file() => WARN.lock().unwrap().push(MISSING_AUTO_RESTART_BACKUP.get().into()),
+        Restored::Default(why) => soft(AUTO_RESTART_SHELL.target.1, Err(why)),
+        _ => {}
+    });
     let saved_sid = winrust_common::reg::get_text(RX_STATE, RX_USER_SID);
     let exports = export_sids();
     let mut has_backup = false;
     for i in 0..RX_FOLDERS.len() {
         let bak = rx_folders_bak(i);
-        has_backup |= bak.try_exists().map_err(|e| format!("{}: {e}", bak.display()))?;
+        has_backup |= bak.try_exists().unwrap_or(true); // cannot tell: as if there were one, nothing of it is thrown away
     }
     let session_sid = init().ok().map(|s| s.sid.as_str());
     let target_sid = folder_backup::resolve_target_sid(saved_sid.as_deref(), &exports, session_sid);
@@ -274,8 +283,9 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
         clear_user_switches(sid);
     }
     let _ = fs::remove_file(rx_lnk());
-    // Complete the shell hand-off even if a service failed to return to its saved state.
+    // Complete the shell hand-off even if a service or the shell-restart switch failed to return to its saved state.
     service_restore?;
+    auto_restart?;
     let _ = fs::remove_file(start_lnk("Rust Explorer"));
     let remove_snapshot = run("reg", &["delete", RX_STATE, "/f"]);
     if has_snapshot || saved_sid.is_some() {

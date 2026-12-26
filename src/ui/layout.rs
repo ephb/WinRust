@@ -17,6 +17,7 @@ pub(crate) fn place(name: &str) -> Option<[f32; 4]> {
         "wintools" => (20.0, 304.0, 190.0, 140.0),
         "rust-explorer" => (226.0, 20.0, 262.0, 190.0),
         "rust-explorer-app" => (226.0, 224.0, 172.0, 140.0),
+        "view-bar-spotify" => (226.0, 376.0, 172.0, 76.0),
         "rust-search" => (414.0, 224.0, 200.0, 156.0),
         "rtaskmgr-win32" => (504.0, 20.0, 210.0, 190.0),
         "photoview" => (730.0, 20.0, 230.0, 160.0),

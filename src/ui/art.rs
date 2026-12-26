@@ -116,6 +116,15 @@ pub(crate) unsafe fn art(ui: &Ui, plugin: &Plugin, b: Box4, on: bool) {
                 }
             }
         }
+        "view-bar-spotify" => {
+            // a cover, two lines of title and the progress line, as the widget shows them on the bar
+            p.round(14.0, 22.0, 56.0, 56.0, 6.0, c, 255);
+            p.poly(&[(36.0, 38.0), (36.0, 62.0), (54.0, 50.0)], white, 255);
+            p.rect(82.0, 30.0, 64.0, 7.0, n, 204);
+            p.rect(82.0, 46.0, 44.0, 6.0, n, 128);
+            p.rect(82.0, 66.0, 64.0, 4.0, n, 90);
+            p.rect(82.0, 66.0, 30.0, 4.0, c, 255);
+        }
         // a component without its own picture yet
         _ => ui.text_in(plugin.glyph, b, 40.0, 400, c, DT_CENTER | DT_VCENTER | DT_SINGLELINE, winrust_common::style::icon_face()),
     }
