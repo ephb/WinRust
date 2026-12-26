@@ -63,6 +63,7 @@ fn install_preview(args: Result<Vec<&str>, ()>) -> i32 {
 /// After an update that only replaced a tool's exe: the tasks with standing rights of an older install go, as they
 /// do after every install (`drop_standing_rights`), whether or not the exe could be replaced.
 fn refreshed(r: Result<String, String>) -> Result<String, String> {
+    init_soft(); // whose tasks they are, as before an uninstall
     drop_standing_rights();
     r
 }
