@@ -11,7 +11,7 @@ use crate::shell::{bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, w
 use crate::{NO_WINDOW, quiet};
 use std::{
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -54,24 +54,79 @@ fn kill_shell_explorer() -> bool {
 /// registered" or a hidden window (#242). ShellAppRuntime provides them without an Explorer shell.
 pub(crate) fn start_app_runtime() {
     if winrust_common::settings::explorer_shell() { return; } // any other shell window (the topbar's, our desktop's) hosts no Store apps
-    let Some(root) = std::env::var_os("SystemRoot") else { return };
-    let runtime = PathBuf::from(root).join(r"System32\ShellAppRuntime.exe");
+    // System32 of this Windows, as Windows itself reports it: not what an environment variable says
+    let runtime = PathBuf::from(winrust_common::launch::system32_dir()).join("ShellAppRuntime.exe");
     if !runtime.exists() || winrust_common::proc::list().iter().any(|(_, n)| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) { return; }
     mark_autostart_done(); // whoever calls this has run the autostart
-    log(&format!("ShellAppRuntime spawn -> {:?}", quiet(runtime).spawn().map(|p| p.id())));
+    log(&format!("ShellAppRuntime spawn -> {}", crate::start(&runtime, &[])));
 }
 
-/// Gives the user Explorer back (with a normal, not elevated, token: the shell must never run elevated).
+/// Whether `image` (a lower-case path) is the program whose desktop window we found: rust-explorer.exe and nothing else.
+pub(crate) fn is_our_desktop(image: &str) -> bool {
+    Path::new(image).file_name().is_some_and(|n| n == "rust-explorer.exe")
+}
+
+/// Ends our desktop (the `rs-desktop` window's process), if it is up.
+fn end_our_desktop() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let h = unsafe { FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()) };
+    if h.is_null() { return; }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    if pid != 0 { log(&format!("our desktop ended -> {}", winrust_common::proc::kill_if(pid, |image, _| is_our_desktop(image)))); }
+}
+
+/// Gives the user Explorer back (with a normal, not elevated, token: the shell must never run elevated). Our desktop
+/// goes first: an Explorer started while a Progman window of ours is up stays a plain folder host, without a taskbar.
 pub(crate) fn start_shell_explorer() {
+    end_our_desktop();
     let r = winrust_common::proc::start_shell_explorer();
     log(&format!("explorer shell started -> {:?}", r.map(|_| ())));
+}
+
+/// `topbar --restore`: the system's taskbar is shown again. Waited for, but not for ever: Explorer must still come.
+pub(crate) fn restore_taskbar() {
+    let topbar = find_exe("topbar.exe");
+    if winrust_common::secure::elevated() {
+        log(&format!("taskbar restore (user token) -> {}", winrust_common::launch::executable_args(&topbar, &["--restore"])));
+        return;
+    }
+    match quiet(&topbar).arg("--restore").creation_flags(NO_WINDOW).spawn() {
+        Ok(mut child) => {
+            let until = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) { thread::sleep(Duration::from_millis(50)); }
+        }
+        Err(e) => log(&format!("taskbar restore: {e}")),
+    }
+}
+
+/// The session gets Windows' own shell back, whatever state ours is in: the taskbar, then Explorer.
+pub(crate) fn give_back_shell(why: &str) {
+    log(&format!("{why}: system shell restored"));
+    restore_taskbar();
+    start_shell_explorer();
 }
 
 /// Use the same desktop-session launcher as other WinRust programs: inheriting
 /// an elevated overlay's token can break packaged shell experiences.
 fn start_native_explorer() {
-    let started = winrust_common::launch::program(r"C:\Windows\explorer.exe");
+    // explorer.exe of this Windows, wherever it is installed
+    let started = winrust_common::launch::system_tool("explorer").is_some_and(|explorer| winrust_common::launch::program(&explorer.to_string_lossy()));
     log(&format!("native explorer start requested: {started}"));
+}
+
+/// How long a desktop that was just started is not counted as missing: three starts then take about a minute, not
+/// twenty seconds, before the desktop counts as one that will not stay up.
+pub(crate) const DESKTOP_START: Duration = Duration::from_secs(12);
+
+/// What the watch does about a desktop of ours that is not up, once Explorer has been ended for it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DesktopStep { Wait, Start, GiveBack }
+
+/// `missing`: the desktop's exe is gone; `allowed`: it may be started once more (it does not keep dying). Without our
+/// desktop nothing draws one, so when it cannot be had the user gets Explorer back instead of an empty screen.
+pub(crate) fn desktop_step(misses: u32, missing: bool, allowed: impl FnOnce() -> bool) -> DesktopStep {
+    if misses < 2 { DesktopStep::Wait } else if missing || !allowed() { DesktopStep::GiveBack } else { DesktopStep::Start }
 }
 
 pub(crate) fn overlay() {
@@ -83,6 +138,7 @@ pub(crate) fn overlay() {
     let policy = DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1));
     let replace = policy.replace;
     log(&format!("overlay start (replace explorer: {replace}, native desktop: {})", !policy.custom_desktop));
+    crate::guard::start(crate::guard::OVERLAY); // should this process end without a say, a shell still comes back
     if !policy.custom_desktop && winrust_common::proc::shell_explorers().is_empty() {
         start_native_explorer();
     }
@@ -101,7 +157,7 @@ pub(crate) fn overlay() {
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
     // fails once the shell is gone. A second copy exits at once (one hook per session).
     let hk = find_exe("reshell.exe");
-    if hk.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hk).spawn().map(|_| ()))); }
+    if hk.exists() { log(&format!("reshell spawn -> {}", crate::start(&hk, &[]))); }
     let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
     let desktop = find_explorer_exe().unwrap_or_else(|| dir().join("rust-explorer.exe"));
     let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
@@ -121,7 +177,7 @@ pub(crate) fn overlay() {
 /// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
 /// (so the user is never left without a shell) if the bar will not stay up.
 fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool) {
-    let replace = policy.replace;
+    let mut replace = policy.replace;
     let mut native_retry = Instant::now();
     let (mut misses, mut dmiss, mut stable, mut killed) = (0, 0, 0, false);
     let mut runtime_check: Option<Instant> = None;
@@ -202,8 +258,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
                         // bar/desktop stay responsive.
                         thread::spawn(move || {
                             for c in missing_cmds {
-                                log(&format!("autostart fallback: {c}"));
-                                launch(&c);
+                                launch(&c); // logs the program it starts, not its arguments (they can hold a key or a token)
                                 thread::sleep(Duration::from_millis(800));
                             }
                         });
@@ -222,17 +277,42 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
             start_app_runtime();
             runtime_check = Some(Instant::now());
         }
+        // The user turned "replace Explorer" off while we run: Explorer comes back now, and is no longer ended. This is
+        // also the way out of a session whose bar cannot start anything (set the value with Task Manager's "Run").
+        if replace && killed && !replace_on() {
+            log("overlay: ReplaceExplorer was turned off");
+            start_shell_explorer();
+            (replace, killed) = (false, false);
+        }
         // after we ended Explorer, a shell Explorer is back only because Settings needs it (common/src/settings.rs ends our
         // desktop for that and brings it back when Settings closes): a desktop raised under it leaves Store apps cloaked
         // asked only when the desktop is missing: a process snapshot plus a PEB read per explorer.exe every 3 s was for nothing
         // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
         let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
-        dmiss = if policy.custom_desktop && desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
-        if dmiss >= 2 && Instant::now() >= desk_rest && !desk.allow(Instant::now()) {
-            log("overlay: the desktop keeps dying, left alone for 5 minutes");
-            (desk_rest, dmiss) = (Instant::now() + PAUSE, 0);
+        // with Explorer ended the desktop is ours alone: one whose exe is gone counts as missing too
+        let ours_alone = replace && killed;
+        dmiss = if policy.custom_desktop && (desktop.exists() || ours_alone) && !up() && !lent() { dmiss + 1 } else { 0 };
+        if Instant::now() >= desk_rest {
+            match desktop_step(dmiss, !desktop.exists(), || desk.allow(Instant::now())) {
+                DesktopStep::Wait => {}
+                DesktopStep::Start => {
+                    let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]);
+                    log(&format!("desktop respawn (user token) -> {ok}"));
+                    (desk_rest, dmiss) = (Instant::now() + DESKTOP_START, 0); // a start is given time to show its window
+                }
+                DesktopStep::GiveBack => {
+                    if ours_alone {
+                        // nothing of ours draws a desktop and Explorer is gone: the user gets Explorer back, and it stays
+                        log("overlay: the desktop will not stay up, Explorer is given back");
+                        start_shell_explorer();
+                        (replace, killed) = (false, false);
+                    } else {
+                        log("overlay: the desktop keeps dying, left alone for 5 minutes");
+                    }
+                    (desk_rest, dmiss) = (Instant::now() + PAUSE, 0);
+                }
+            }
         }
-        if dmiss >= 2 && Instant::now() >= desk_rest { let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]); log(&format!("desktop respawn (user token) -> {ok}")); dmiss = 0; }
         // After we ended the shell Explorer, a stray one may come back (Settings, an app, or a restart). End it again,
         // unless it is only lent by Settings. Kill promptly (no long cooldown) so a stray never stays visible for more
         // than one 3 s poll tick; the tick itself bounds how often we act.
@@ -250,7 +330,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
             restore_and_exit(
                 replace,
-                || { let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status(); },
+                restore_taskbar,
                 start_shell_explorer,
                 || log("overlay: topbar keeps dying, system shell restored"),
                 std::process::exit,
@@ -267,36 +347,9 @@ fn restore_and_exit<R>(replace: bool, restore_bar: impl FnOnce(), restore_shell:
     restore_bar(); if replace { restore_shell(); } on_done(); exit(0)
 }
 
-/// Windows will not start a shell from a folder the user can write to (a boot from %LOCALAPPDATA% fell back to explorer),
-/// so the copy in Program Files is only a loader: it runs the real rs-shell from %LOCALAPPDATA%\plugin-launcher\bin, which
-/// can be updated without admin. true = the user-folder shell took over (the loader must not run the shell logic as well).
-/// A missing copy or one that dies within 3 s (it started nothing yet) leaves false: the loader then does the job itself.
-pub(crate) fn bootstrap() -> bool {
-    let Ok(base) = std::env::var("LOCALAPPDATA") else { return false };
-    let real = PathBuf::from(base).join(r"plugin-launcher\bin\rs-shell.exe");
-    let me = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
-    let age = |p: &PathBuf| p.metadata().and_then(|m| m.modified()).ok();
-    // an older user copy is a leftover (nothing writes there any more): the installed shell runs itself
-    if !real.exists() || real.canonicalize().ok() == me || age(&real) < std::env::current_exe().ok().as_ref().and_then(age) {
-        return false;
-    }
-    let t = Instant::now();
-    match quiet(&real).spawn() {
-        Ok(mut child) => {
-            log(&format!("loader: started {}", real.display()));
-            let _ = child.wait();
-            t.elapsed() > Duration::from_secs(3)
-        }
-        Err(e) => {
-            log(&format!("loader: cannot start {}: {e}", real.display()));
-            false
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::restore_and_exit;
+    use super::{DesktopStep, desktop_step, is_our_desktop, restore_and_exit};
     use std::cell::RefCell;
 
     #[test]
@@ -311,6 +364,22 @@ mod tests {
         );
         assert_eq!(code, 0);
         assert_eq!(*steps.borrow(), vec!["topbar", "explorer", "log", "exit"]);
+    }
+
+    #[test]
+    fn a_desktop_that_cannot_be_had_gives_explorer_back() {
+        assert_eq!(desktop_step(0, false, || panic!("not asked yet")), DesktopStep::Wait);
+        assert_eq!(desktop_step(1, true, || panic!("not asked yet")), DesktopStep::Wait);
+        assert_eq!(desktop_step(2, false, || true), DesktopStep::Start);
+        assert_eq!(desktop_step(2, false, || false), DesktopStep::GiveBack, "it keeps dying");
+        assert_eq!(desktop_step(2, true, || panic!("a missing exe is not counted as a start")), DesktopStep::GiveBack);
+    }
+
+    #[test]
+    fn only_rust_explorer_is_ended_as_our_desktop() {
+        assert!(is_our_desktop(r"c:\program files\rust-explorer\rust-explorer.exe"));
+        assert!(!is_our_desktop(r"c:\windows\explorer.exe"));
+        assert!(!is_our_desktop(r"c:\x\not-rust-explorer.exe"));
     }
 
     #[test]

@@ -1,8 +1,7 @@
 use crate::autostart::{autostart, launch};
-use crate::overlay::{start_app_runtime, start_shell_explorer};
+use crate::overlay::{DesktopStep, desktop_step, give_back_shell, start_app_runtime};
 use crate::restarts::Restarts;
-use crate::{NO_WINDOW, quiet};
-use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, ptr, thread, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{
     core::BOOL,
     Win32::{
@@ -15,8 +14,9 @@ pub(crate) fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() 
 
 pub(crate) fn dir() -> PathBuf { std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default() }
 
+/// Program Files as Windows reports it (a known folder), not as an environment variable has it.
 fn program_files() -> PathBuf {
-    PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()))
+    PathBuf::from(winrust_common::launch::program_files_dir())
 }
 
 /// An exe next to us, else the one the topbar plugin installed (the rust-explorer plugin keeps only its own files in its folder).
@@ -105,19 +105,21 @@ pub(crate) fn set_wallpaper() {
     unsafe { SystemParametersInfoW(0x14, 0, wide(&path.to_string_lossy()).as_ptr() as _, 0) }; // SPI_SETDESKWALLPAPER
 }
 
+/// The log starts anew once it is this long: it is written at every start and every few seconds while something is wrong.
+const LOG_MAX: u64 = 512 << 10;
+
 /// Appends a line to %LOCALAPPDATA%\rs-shell\log.txt: a shell has no console, so this is the only way to see what it did.
+/// A process with more rights than the desktop writes it without following a link (`secure::user_append`).
 pub(crate) fn log(msg: &str) {
-    use std::io::Write;
-    let Ok(base) = std::env::var("LOCALAPPDATA") else { return };
-    let dir = PathBuf::from(base).join("rs-shell");
-    let _ = std::fs::create_dir_all(&dir);
+    let Some(base) = winrust_common::launch::local_app_data_dir() else { return };
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log.txt")) { let _ = writeln!(f, "[{t}] {msg}"); }
+    let _ = winrust_common::secure::user_append(&base.join("rs-shell").join("log.txt"), format!("[{t}] {msg}\r\n").as_bytes(), LOG_MAX);
 }
 
 pub(crate) fn run_shell() {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
     log("start");
+    crate::guard::start(crate::guard::SHELL); // should this process end without a say, Explorer comes back
     start_app_runtime();
     watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
     // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
@@ -138,11 +140,13 @@ pub(crate) fn run_shell() {
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
     set_wallpaper();
     // no bar yet (its logon task is gone in user mode): start it and its hotkey helper from our folder, with our normal rights
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
+    if !bar_up() { log(&format!("topbar spawn -> {}", crate::start(&find_exe("topbar.exe"), &[]))); }
     let hotkeys = find_exe("reshell.exe"); // lives in topbar's folder, not ours
-    if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
+    if hotkeys.exists() { log(&format!("reshell spawn -> {}", crate::start(&hotkeys, &[]))); }
     // the supervisor runs on its own thread; this one owns the hotkeys (RegisterHotKey needs the thread's message loop)
-    thread::spawn(supervise);
+    // a desktop that was there at the start is kept up too; a session set up without one stays without
+    let watched = desktop.exists().then_some(desktop);
+    thread::spawn(move || supervise(watched, desktop_up));
     hotkey_loop();
 }
 
@@ -210,8 +214,10 @@ pub(crate) fn hotkey_loop() {
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle_shortcut(), // primary-only when the user opted in
                 Some(2) => {
-                    let fm = find_explorer_exe().unwrap_or_else(|| "explorer.exe".into());
-                    let _ = quiet(fm).spawn();
+                    // our file manager, else Explorer by its full path (never a name looked up next to us or on the PATH)
+                    if let Some(fm) = find_explorer_exe().or_else(|| winrust_common::launch::system_tool("explorer")) {
+                        crate::start(&fm, &[]);
+                    }
                 }
                 _ => { TranslateMessage(&m); DispatchMessageW(&m); }
             }
@@ -219,22 +225,33 @@ pub(crate) fn hotkey_loop() {
     }
 }
 
-/// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
-pub(crate) fn supervise() {
+/// Keeps topbar and the desktop (`desktop`: its exe, when the session started with one) alive; if either will not stay
+/// up, hands the session to explorer.exe and ends the shell.
+pub(crate) fn supervise(desktop: Option<PathBuf>, desktop_up: impl Fn() -> bool) {
     let (mut bar, mut misses) = (Restarts::new(Instant::now()), 0);
+    let (mut desk, mut dmiss, mut desk_rest) = (Restarts::new(Instant::now()), 0u32, Instant::now());
+    // hands the session to explorer so the user is never left with nothing (it ends ShellAppRuntime first, or Explorer
+    // never takes the desktop)
+    let give_back = |why: &str| -> ! { give_back_shell(why); std::process::exit(0) };
     loop {
         unsafe { EnumWindows(Some(park), 0) };
         if bar_up() { misses = 0; } else { misses += 1; }
         if misses >= 6 { // ~6 s: the loop ticks every second now
-            if !bar.allow(Instant::now()) {
-                log("shell: topbar keeps dying, system shell restored");
-                // topbar will not stay up: hand the session to explorer so the user is never left with nothing
-                let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                start_shell_explorer(); // ends ShellAppRuntime first, or Explorer never takes the desktop
-                std::process::exit(0);
-            }
-            log(&format!("topbar respawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ())));
+            if !bar.allow(Instant::now()) { give_back("shell: topbar keeps dying"); }
+            log(&format!("topbar respawn -> {}", crate::start(&find_exe("topbar.exe"), &[])));
             misses = 0;
+        }
+        if let Some(exe) = desktop.as_ref().filter(|_| Instant::now() >= desk_rest) {
+            // Settings borrows the desktop for Explorer and brings ours back itself
+            dmiss = if desktop_up() || winrust_common::settings::explorer_lent() { 0 } else { dmiss + 1 };
+            match desktop_step(dmiss / 3, !exe.exists(), || desk.allow(Instant::now())) { // ~6 s here as well
+                DesktopStep::Wait => {}
+                DesktopStep::Start => {
+                    log(&format!("desktop respawn (user token) -> {}", winrust_common::launch::executable_args(exe, &["--desktop"])));
+                    (dmiss, desk_rest) = (0, Instant::now() + crate::overlay::DESKTOP_START); // a start is given time to show its window
+                }
+                DesktopStep::GiveBack => give_back("shell: the desktop will not stay up"),
+            }
         }
         thread::sleep(Duration::from_secs(1));
     }

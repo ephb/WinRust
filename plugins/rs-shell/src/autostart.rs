@@ -1,8 +1,6 @@
 use crate::lnk::lnk_target_name;
 use crate::shell::{log, wide};
-use crate::{NO_WINDOW, quiet};
 use std::{
-    os::windows::process::CommandExt,
     ptr,
     time::{Duration, Instant},
 };
@@ -24,7 +22,8 @@ pub(crate) fn night_light_cmd(run: &Values, approved: &Values) -> Option<String>
 pub(crate) fn start_night_light() {
     let Some(c) = night_light_cmd(&reg::values(&format!(r"HKCU\{}", startup::RUN_KEY)), &reg::values(&startup::Scope::HkcuRun.approved_path())) else { return };
     let Some((exe, args)) = split_exe_command(&c) else { return };
-    log(&format!("night light spawn -> {:?}", quiet(exe).raw_arg(&args).creation_flags(NO_WINDOW).spawn().map(|p| p.id())));
+    // the entry is the user's own: started with the desktop's rights, whatever ours are
+    log(&format!("night light spawn -> {}", winrust_common::launch::executable_cmdline(std::path::Path::new(&exe), &args)));
 }
 
 /// Expands `%VAR%` references present in the environment; unknown names are left untouched.
@@ -186,11 +185,34 @@ pub(crate) fn launch(c: &str) {
         }
         // Uses CreateProcessW -> ShellExecuteW (or as_session_user when elevated), avoiding `cmd /c start` space/metacharacter parsing
         let ok = winrust_common::launch::new_instance(&exe, &args, "");
-        log(&format!("start {c} -> {ok}"));
+        log(&format!("start {exe} -> {ok}"));
         return;
     }
-    let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-    log(&format!("start {c} -> {:?}", r.map(|_| ())));
+    // A shortcut, a script, an address: opened by the shell as it stands, the way Explorer runs such an entry. Not
+    // through `cmd /c start`: cmd read the value once more, and `&`, `%` or `^` in it meant something there.
+    let (file, args) = split_other_command(c, |p| std::path::Path::new(p).exists());
+    // without arguments it is also handed over as a shortcut: that is how it still opens when we hold more rights
+    // than the desktop (through Explorer with the session's token, never with ours)
+    let ok = !file.is_empty() && winrust_common::launch::new_instance(&file, &args, if args.is_empty() { &file } else { "" });
+    log(&format!("start {file} -> {ok}"));
+}
+
+/// A Run or Startup entry that names no .exe, as (what to open, its arguments), `%VARS%` expanded: the quoted first
+/// part; else the whole line when it is a file that is there (a path with blanks); else what stands before the first
+/// blank. Nothing in it is taken for a command separator or a redirection.
+pub(crate) fn split_other_command(cmd: &str, exists: impl Fn(&str) -> bool) -> (String, String) {
+    let c = expand_env(cmd.trim());
+    if let Some(rest) = c.strip_prefix('"') {
+        return match rest.split_once('"') {
+            Some((file, args)) => (file.trim().to_string(), args.trim().to_string()),
+            None => (rest.trim().to_string(), String::new()),
+        };
+    }
+    if exists(&c) { return (c, String::new()); }
+    match c.split_once(char::is_whitespace) {
+        Some((file, args)) => (file.to_string(), args.trim().to_string()),
+        None => (c, String::new()),
+    }
 }
 
 
@@ -285,6 +307,21 @@ pub(crate) fn last_start(seen: &mut Vec<u32>, kids: Vec<u32>, last: Instant, now
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_entries_are_split_without_a_command_interpreter() {
+        let none = |_: &str| false;
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(split_other_command(r#""C:\Users\u\Startup\A & B.lnk""#, none), s(r"C:\Users\u\Startup\A & B.lnk", ""));
+        assert_eq!(split_other_command(r#""C:\x\run me.bat" /quiet "a b""#, none), s(r"C:\x\run me.bat", r#"/quiet "a b""#));
+        assert_eq!(split_other_command("script.bat one two", none), s("script.bat", "one two"));
+        assert_eq!(split_other_command("steam://run/1&x=^2>y", none), s("steam://run/1&x=^2>y", ""));
+        // an unquoted path with blanks is the file when it is there
+        assert_eq!(split_other_command(r"C:\My Scripts\go.cmd", |p| p == r"C:\My Scripts\go.cmd"), s(r"C:\My Scripts\go.cmd", ""));
+        assert_eq!(split_other_command(r"C:\My Scripts\go.cmd", none), s(r"C:\My", r"Scripts\go.cmd"));
+        assert_eq!(split_other_command("  ", none), s("", ""));
+        assert_eq!(split_other_command(r#""unclosed"#, none), s("unclosed", ""));
+    }
 
     #[test]
     fn squirrel_process_start_handles_unicode_case_expansion() {
