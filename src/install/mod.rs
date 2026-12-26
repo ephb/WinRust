@@ -42,6 +42,16 @@ pub(crate) fn soft(what: &str, r: Result<(), String>) {
     }
 }
 
+/// Starts a program that was just installed, with the desktop user's normal token (`launch::program`). There is no
+/// such token to borrow when UAC was answered with another administrator's account or the installer runs as SYSTEM:
+/// the program is then not started at all, never with the installer's rights, and that is said, not assumed.
+pub(crate) fn start_now(exe: &Path) {
+    if !winrust_common::launch::program(&exe.to_string_lossy()) {
+        let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        soft(&name, Err(t!("не запущен сейчас: запустится при следующем входе в систему", "was not started now: it starts at the next sign-in", ja: "今は起動されませんでした: 次回のサインイン時に起動します", pt: "não foi iniciado agora: inicia no próximo início de sessão", zh: "现在未启动：下次登录时启动", es: "no se inició ahora: se iniciará en el próximo inicio de sesión", de: "wurde jetzt nicht gestartet: Start bei der nächsten Anmeldung", fr: "n’a pas été démarré maintenant : il démarrera à la prochaine ouverture de session", tr: "şimdi başlatılmadı: bir sonraki oturum açmada başlar", tw: "目前未啟動：下次登入時啟動", uk: "не запущено зараз: запуститься під час наступного входу").into()));
+    }
+}
+
 pub(crate) fn program_data() -> PathBuf {
     PathBuf::from(winrust_common::launch::program_data_dir())
 }

@@ -45,7 +45,7 @@ pub(crate) fn drop_standing_rights() {
     }
     // with the desktop user's token, or not at all (`launch::program`): it then starts at the next sign-in
     if !(as_task && crate::task::run("topbar").is_ok()) {
-        let _ = winrust_common::launch::program(&exe.to_string_lossy());
+        start_now(&exe);
     }
 }
 

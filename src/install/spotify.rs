@@ -104,7 +104,7 @@ pub(crate) fn vbs_install() -> Result<(), String> {
             soft(CMD, write(&f, cmd_text(&exe).as_bytes()));
         }
         // with the desktop user's token, or not at all: it then starts at the next sign-in
-        let _ = launch::program(&exe.to_string_lossy());
+        start_now(&exe);
         Ok(())
     })
 }
