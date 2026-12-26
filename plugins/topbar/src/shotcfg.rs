@@ -129,20 +129,6 @@ pub(crate) fn may_write_to(dir: &std::path::Path, elevated: bool, profile: Optio
     plain(dir) && plain(profile) && base.len() >= 3 && d.len() > base.len() && d[..base.len()] == base[..]
 }
 
-#[test]
-fn an_elevated_bar_saves_pictures_only_below_the_users_profile() {
-    use std::path::Path;
-    let me = Some(Path::new(r"C:\Users\me"));
-    assert!(may_write_to(Path::new(r"C:\Windows\System32\x"), false, me)); // its own rights decide
-    assert!(may_write_to(Path::new(r"C:\Users\me\Pictures\Screenshots"), true, me));
-    assert!(may_write_to(Path::new(r"c:\users\ME\Shots"), true, me));
-    for no in [r"C:\Windows\System32\x", r"C:\Users\me", r"C:\Users\meow\Shots", r"C:\Users\me\..\..\Windows", r"Pictures", r"\\server\share\x", r"D:\Shots", r"C:\Users\me\.\..\x", ""] {
-        assert!(!may_write_to(Path::new(no), true, me), "{no}");
-    }
-    assert!(!may_write_to(Path::new(r"C:\Users\me\Shots"), true, None));
-    assert!(!may_write_to(Path::new(r"C:\x"), true, Some(Path::new(r"C:\"))));
-}
-
 /// The picture Edit opens: the saved file (`saved` is "" when none was kept), else the copy in the temp folder.
 pub(crate) fn edit_file(saved: Option<String>, temp: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     saved.filter(|p| !p.is_empty()).map(Into::into).or(temp)
@@ -304,6 +290,20 @@ fn percent(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_elevated_bar_saves_pictures_only_below_the_users_profile() {
+        use std::path::Path;
+        let me = Some(Path::new(r"C:\Users\me"));
+        assert!(may_write_to(Path::new(r"C:\Windows\System32\x"), false, me)); // its own rights decide
+        assert!(may_write_to(Path::new(r"C:\Users\me\Pictures\Screenshots"), true, me));
+        assert!(may_write_to(Path::new(r"c:\users\ME\Shots"), true, me));
+        for no in [r"C:\Windows\System32\x", r"C:\Users\me", r"C:\Users\meow\Shots", r"C:\Users\me\..\..\Windows", r"Pictures", r"\\server\share\x", r"D:\Shots", r"C:\Users\me\.\..\x", ""] {
+            assert!(!may_write_to(Path::new(no), true, me), "{no}");
+        }
+        assert!(!may_write_to(Path::new(r"C:\Users\me\Shots"), true, None));
+        assert!(!may_write_to(Path::new(r"C:\x"), true, Some(Path::new(r"C:\"))));
+    }
 
     const T: [u16; 6] = [2026, 12, 17, 15, 51, 0];
 

@@ -295,8 +295,6 @@ pub(super) fn picture(file: &std::path::Path, frame: &[u32], w: i32, h: i32) {
     }
     out.extend(frame.iter().flat_map(|p| p.to_le_bytes()));
     // the file's name is the environment's: an elevated process writes none
-    if !winrust_common::secure::elevated() {
-        let _ = std::fs::write(file, out);
-    }
+    if !winrust_common::secure::elevated() { let _ = std::fs::write(file, out); }
 }
 
