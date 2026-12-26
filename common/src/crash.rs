@@ -7,21 +7,26 @@ const MAX: u64 = 256 * 1024; // past this size the file starts anew
 /// Adds the crashes of this program to %LOCALAPPDATA%\WinRust\<name>-crash.log. Call it first in `main`.
 pub fn log_panics(name: &'static str) {
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            record(&Path::new(&base).join("WinRust").join(format!("{name}-crash.log")), info);
+        if let Some(base) = crate::launch::local_app_data_dir() {
+            record(&base.join("WinRust").join(format!("{name}-crash.log")), info);
         }
     }));
 }
 
-/// Adds one crash to `file`: for a hook that does more than write.
+/// Adds one crash to `file`: for a hook that does more than write. The log is in the user's profile: an elevated
+/// program adds to it without following a link (`secure::user_append`), so a planted one cannot aim the text at
+/// another file.
 pub fn record(file: &Path, what: &dyn std::fmt::Display) {
-    if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
-    let anew = file.metadata().is_ok_and(|m| m.len() > MAX);
-    let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!anew).truncate(anew).open(file) else { return };
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     // the text first: when memory has run out, the stack may not come
-    let _ = writeln!(f, "[{secs}] {} {what}", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(f, "{}", std::backtrace::Backtrace::force_capture());
+    let mut text = Vec::new();
+    let _ = writeln!(text, "[{secs}] {} {what}", env!("CARGO_PKG_VERSION"));
+    if crate::secure::user_append(file, &text, MAX).is_err() {
+        return;
+    }
+    text.clear();
+    let _ = writeln!(text, "{}", std::backtrace::Backtrace::force_capture());
+    let _ = crate::secure::user_append(file, &text, u64::MAX);
 }
 
 #[cfg(test)]
