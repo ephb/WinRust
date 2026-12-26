@@ -153,16 +153,23 @@ pub(super) fn read_before_save(p: &Path) -> std::io::Result<Option<Vec<u8>>> {
         Err(e) => Err(e), // unreadable is not missing: never overwrite without comparing
     }
 }
+/// `.<digits>.tmp`: the process id, then random digits (digits only, the session folder sweeps such leftovers).
+pub(super) fn tmp_suffix(pid: u32, random_hex: &str) -> String {
+    let n = u64::from_str_radix(random_hex.get(..12).unwrap_or("0"), 16).unwrap_or(0);
+    format!(".{pid}{n:015}.tmp")
+}
+
 /// Writes beside the target and swaps it in: a failed write leaves the old file whole. An existing file keeps its
 /// permissions, encryption and streams (ReplaceFileW), a symlink stays a link.
 pub fn write_atomic(p: &Path, b: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
     let p = &std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // a new file under a name nobody can know beforehand: a link planted as the temporary file is not written through
     let mut tmp = p.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
+    tmp.push(tmp_suffix(std::process::id(), &winrust_common::secure::random_hex()));
     let wide = |s: &std::ffi::OsStr| std::os::windows::ffi::OsStrExt::encode_wide(s).chain([0]).collect::<Vec<u16>>();
-    let r = std::fs::File::create(&tmp).and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| {
+    let r = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| {
         let swapped = unsafe { ReplaceFileW(wide(p.as_os_str()).as_ptr(), wide(&tmp).as_ptr(), std::ptr::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, std::ptr::null(), std::ptr::null()) } != 0;
         // a new file, or a file system without ReplaceFileW
         if swapped { Ok(()) } else { std::fs::rename(&tmp, p) }

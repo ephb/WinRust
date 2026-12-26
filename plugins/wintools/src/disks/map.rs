@@ -81,7 +81,7 @@ pub(super) fn part(p: &PARTITION_INFORMATION_EX, v: Option<&Volume>, row: usize)
         if p.PartitionStyle == PARTITION_STYLE_GPT { gpt_kind(p.Anonymous.Gpt.PartitionType.data1) } else { mbr_kind(p.Anonymous.Mbr.PartitionType, p.Anonymous.Mbr.BootIndicator) }
     };
     let (label, mount, fs) = v.map_or(("", "", ""), |v| (&v.label, &v.mount, &v.fs));
-    let windows = std::env::var("SystemDrive").is_ok_and(|s| mount.trim_end_matches('\\').eq_ignore_ascii_case(&s));
+    let windows = mount.trim_end_matches('\\').eq_ignore_ascii_case(&super::ops::system_drive());
     let status = if windows { format!("{}, {kind}", t!("Загрузка", "Boot", ja: "ブート", pt: "Inicialização", zh: "启动", es: "Arranque", de: "Start", fr: "Démarrage", tr: "Önyükleme", tw: "開機", ko: "부팅", uk: "Завантаження")) } else { kind.into() };
     Part { row, start: p.StartingOffset as u64, size: p.PartitionLength as u64, name: title(label, mount, p.PartitionNumber), fs: fs.into(), status }
 }

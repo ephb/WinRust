@@ -9,8 +9,11 @@ use windows_sys::Win32::{
 use winrust_common::t;
 
 pub(super) fn history() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\notifications.tsv"))
+    crate::userdata::file("notifications.tsv")
 }
+
+/// The history starts anew once it is this long: the centre shows the newest 300 lines.
+pub(super) const HISTORY_MAX: u64 = 1 << 20;
 
 /// (body, what the Open button opens).
 pub fn split_open(args: &[String]) -> (String, Option<String>) {
@@ -51,7 +54,13 @@ pub(super) fn yesterday() -> String {
     stamp(&st)[..10].to_string()
 }
 
+/// What a card opens is any program's to say (`notify --open`, a line added to the history): an elevated centre
+/// hands it to the desktop user's own rights, or does not open it.
 pub(super) fn open_target(h: HWND, target: &str) {
+    if winrust_common::secure::elevated() {
+        let _ = winrust_common::launch::url(target) || winrust_common::launch::program(target);
+        return;
+    }
     unsafe { ShellExecuteW(h, w("open").as_ptr(), w(target).as_ptr(), null(), null(), SW_SHOW) };
 }
 

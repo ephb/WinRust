@@ -156,12 +156,12 @@ pub(super) fn set_vol(v: f32) {
 }
 
 fn volume_file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\player-volume.txt"))
+    crate::userdata::file("player-volume.txt")
 }
 
 /// The volume of the last time, in percent; a missing or damaged file leaves the usual one.
 pub(super) fn load_vol() {
-    let kept = volume_file().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| kept_volume(&s));
+    let kept = volume_file().and_then(|p| crate::userdata::read(&p, 16)).and_then(|s| kept_volume(&s));
     if let Some(v) = kept {
         VOL.set(v);
     }
@@ -175,10 +175,7 @@ pub(super) fn kept_volume(s: &str) -> Option<f32> {
 pub(super) fn save_vol() {
     let v = (volume() * 100.0).round() as u8;
     if let Some(p) = volume_file().filter(|_| v > 0) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = crate::notepad::write_atomic(&p, v.to_string().as_bytes());
+        let _ = crate::userdata::write(&p, v.to_string().as_bytes());
     }
 }
 

@@ -301,7 +301,7 @@ mod tests {
             unsafe { GetObjectW(f, size_of::<LOGFONTW>() as i32, (&mut lf as *mut LOGFONTW).cast()) != 0 }
         };
         unsafe {
-            LoadLibraryW(w("Msftedit.dll").as_ptr());
+            LoadLibraryW(w(&crate::richedit::msftedit()).as_ptr());
             drop_editor_font();
             FACE.set(None);
             let e1 = ctl(HWND_MESSAGE, "RICHEDIT50W", "", ES_MULTILINE as u32, 0, 1);

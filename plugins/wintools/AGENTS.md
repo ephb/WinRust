@@ -7,7 +7,9 @@ eventvwr/devmgmt/diskmgmt.msc, the rest passes through).
 Test with `scripts\check.ps1 -p wintools`.
 
 Disk and registry tools change a real system: `disks/` formats and deletes partitions, `regedit/` and `regperm.rs` write the
-registry. Do not run those paths to try a change; test pure logic only. Every registry delete is backed up to a `.reg` first: keep that.
+registry. Do not run those paths to try a change; test pure logic only. Every registry delete is backed up to a `.reg` first, and
+every permission change to a text file with the key's old descriptor: keep that. An elevated editor keeps these copies in
+`%ProgramData%\WinRust-regedit-backups` (administrators only), an unelevated one in `%LOCALAPPDATA%\WinRust\regedit-backups`.
 
 | File under `src/` | What |
 |---|---|
@@ -22,3 +24,5 @@ registry. Do not run those paths to try a change; test pure logic only. Every re
 | `player/` | audio and video through Media Foundation (MFPlay): `mod.rs`, `gdip.rs`, `icons.rs`, `layout.rs`, `media.rs`, `paint.rs`, `playlist.rs`, `state.rs`, `wndproc.rs` |
 | `notify/` | `notify <title> <text> [--open <file or link>]` card and history (`mod.rs`, `centre.rs`, `history.rs`, `toast.rs`) |
 | `redirect.rs` | standing in for Windows programs (IFEO) |
+| `userdata.rs` | the small kept files in `%LOCALAPPDATA%\WinRust` and the backup folder. Every tool can run as administrator: read and write state only through it (never `std::fs` by path in the profile), and keep no Notepad session when elevated |
+| `regperm_guard.rs` | what the permission editor refuses (rights of SYSTEM / Administrators / TrustedInstaller on machine keys) and the copy of a key's permissions kept before a change |
