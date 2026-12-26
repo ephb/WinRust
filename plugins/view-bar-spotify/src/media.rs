@@ -60,7 +60,9 @@ pub fn snap() -> Arc<Snap> { NOW.lock().unwrap().clone().unwrap_or_default() }
 pub fn send(d: Do) { if let Some(s) = SEND.get() { let _ = s.send(Msg::Do(d)); } }
 
 /// Os testes nunca mexem nos players de verdade.
-pub fn testing() -> bool { std::env::var_os("VIEWBAR_TESTE").is_some() }
+/// The harness is for builds made to be tested: the released program has no commands on its standard input and takes
+/// no player's process number from a variable.
+pub fn testing() -> bool { cfg!(debug_assertions) && std::env::var_os("VIEWBAR_TESTE").is_some() }
 fn is_spotify(id: &str) -> bool { id.to_lowercase().contains("spotify") }
 fn ours(id: &str) -> bool { if testing() { id == "SpotifyTest.exe" || id == "OtherTest.exe" } else { settings::others() || is_spotify(id) } }
 

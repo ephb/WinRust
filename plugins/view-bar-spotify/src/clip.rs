@@ -36,8 +36,56 @@ pub fn apple(title: &str, artist: &str) -> Result<String> {
     unsafe { GetUserDefaultGeoName(&mut geo) };
     let country = if geo[0] >= 65 && geo[1] >= 65 && geo[2] == 0 { String::from_utf16_lossy(&geo[..2]) } else { "US".into() };
     let ask = format!("https://itunes.apple.com/search?country={country}&media=musicVideo&entity=musicVideo&limit=25&term={}", Uri::EscapeComponent(&HSTRING::from(format!("{} {artist}", short(title))))?.to_string_lossy());
-    let text = HttpClient::new()?.GetStringAsync(&Uri::CreateUri(&HSTRING::from(ask))?)?.join()?;
-    pick(&text.to_string_lossy(), title, artist)
+    pick(&fetch(&ask)?, title, artist)
+}
+
+/// The longest answer that is read, and the longest it may take: a search result is some tens of kilobytes.
+const SEARCH_MAX: usize = 1 << 20;
+const SEARCH_WAIT: Duration = Duration::from_secs(15);
+
+/// Waits for `op` until `until` and no longer: after that it is cancelled.
+fn wait<T: RuntimeType + 'static, P: RuntimeType + 'static>(op: windows::Foundation::IAsyncOperationWithProgress<T, P>, until: Instant) -> Result<T> {
+    while op.Status()? == windows::Foundation::AsyncStatus::Started {
+        if Instant::now() >= until {
+            let _ = op.Cancel();
+            return Err(Error::from_hresult(HRESULT(0x800705B4u32 as i32))); // ERROR_TIMEOUT
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    op.GetResults()
+}
+
+/// The text at `url`, read in parts: never more than `SEARCH_MAX` bytes, never longer than `SEARCH_WAIT`.
+fn fetch(url: &str) -> Result<String> {
+    use windows::Storage::Streams::{Buffer, DataReader, InputStreamOptions};
+    const PART: u32 = 64 * 1024;
+    let until = Instant::now() + SEARCH_WAIT;
+    let stream = wait(HttpClient::new()?.GetInputStreamAsync(&Uri::CreateUri(&HSTRING::from(url))?)?, until)?;
+    let mut all = Vec::new();
+    loop {
+        let got = wait(stream.ReadAsync(&Buffer::Create(PART)?, PART, InputStreamOptions::Partial)?, until)?;
+        let n = got.Length()? as usize;
+        if n == 0 { break }
+        if all.len() + n > SEARCH_MAX { return Err(Error::from_hresult(HRESULT(0x8007000Eu32 as i32))) } // too long to be a search result
+        let mut part = vec![0u8; n];
+        DataReader::FromBuffer(&got)?.ReadBytes(&mut part)?;
+        all.extend_from_slice(&part);
+    }
+    Ok(String::from_utf8_lossy(&all).into_owned())
+}
+
+/// A preview is played only from `https://<name>.itunes.apple.com/<path>`, read the strict way: the host is what stands
+/// between `https://` and the first `/`, and it may hold letters, digits, `-` and `.` only. So no user name, port,
+/// `?`, `#` or backslash can make a player read another host than the one checked here. The address comes from a
+/// search answer, and Media Foundation fetches and decodes whatever it names.
+pub(crate) fn preview_ok(url: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_graphic() && !matches!(b, b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}');
+    let Some((host, _)) = url.strip_prefix("https://").and_then(|u| u.split_once('/')) else { return false };
+    url.len() <= 2048
+        && url.bytes().all(plain)
+        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && host.to_ascii_lowercase().ends_with(".itunes.apple.com")
+        && host.split('.').all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
 }
 
 fn pick(json: &str, title: &str, artist: &str) -> Result<String> {
@@ -56,8 +104,7 @@ fn pick(json: &str, title: &str, artist: &str) -> Result<String> {
             let same = if turn == 0 { format!(" {by} ").contains(&format!(" {who} ")) } else { format!(" {who} ").contains(&format!(" {by} ")) };
             if by.is_empty() || !same || plain(&short(&get(h!("trackName")))) != name { continue }
             let url = get(h!("previewUrl"));
-            let host = url.strip_prefix("https://").and_then(|u| u.split('/').next()).unwrap_or("");
-            if host.ends_with(".apple.com") && (best.is_empty() || wide(&url) > wide(&best)) { best = url }
+            if preview_ok(&url) && (best.is_empty() || wide(&url) > wide(&best)) { best = url }
         }
         if !best.is_empty() { break }
     }
@@ -122,7 +169,8 @@ impl Clip {
         if url == self.url { return }
         (self.player, self.light) = (None, 0.0);
         self.url = url;
-        if let Some(u) = &self.url {
+        // checked again where it is played: nothing but an Apple preview address reaches the media engine
+        if let Some(u) = self.url.as_ref().filter(|u| preview_ok(u)) {
             match open(gpu, u, &mut self.started) { Ok(p) => self.player = Some(p), Err(e) => log(&format!("clip {:?}", e.code())) }
         }
     }
@@ -189,10 +237,29 @@ mod tests {
     }
     #[test]
     fn choice() {
-        let j = r#"{"results":[{"trackName":"Song (Live)","artistName":"Ana","previewUrl":"https://a.apple.com/x.640x360.m4v"},{"trackName":"Song","artistName":"Ana","previewUrl":"https://a.apple.com/y.640x360.m4v"},{"trackName":"Song (Official Video)","artistName":"Ana","previewUrl":"https://a.apple.com/z.1280x720.m4v"},{"trackName":"Song","artistName":"Bia","previewUrl":"https://a.apple.com/w.m4v"},{"trackName":"Song","artistName":"Caio","previewUrl":"https://mal.com/w.m4v"}]}"#;
-        assert_eq!(pick(j, "Song", "Ana").unwrap(), "https://a.apple.com/z.1280x720.m4v");
-        assert_eq!(pick(j, "Song", "Bia, Léo").unwrap(), "https://a.apple.com/w.m4v");
+        let j = r#"{"results":[{"trackName":"Song (Live)","artistName":"Ana","previewUrl":"https://video-ssl.itunes.apple.com/x.640x360.m4v"},{"trackName":"Song","artistName":"Ana","previewUrl":"https://video-ssl.itunes.apple.com/y.640x360.m4v"},{"trackName":"Song (Official Video)","artistName":"Ana","previewUrl":"https://video-ssl.itunes.apple.com/z.1280x720.m4v"},{"trackName":"Song","artistName":"Bia","previewUrl":"https://video-ssl.itunes.apple.com/w.m4v"},{"trackName":"Song","artistName":"Caio","previewUrl":"https://mal.com/w.m4v"}]}"#;
+        assert_eq!(pick(j, "Song", "Ana").unwrap(), "https://video-ssl.itunes.apple.com/z.1280x720.m4v");
+        assert_eq!(pick(j, "Song", "Bia, Léo").unwrap(), "https://video-ssl.itunes.apple.com/w.m4v");
         assert_eq!(pick(j, "Song", "Caio").unwrap(), "");
         assert_eq!(pick(j, "Other", "Ana").unwrap(), "");
+    }
+    #[test]
+    fn only_an_apple_preview_address_is_played() {
+        for ok in ["https://video-ssl.itunes.apple.com/itunes-assets/Video125/v4/a/b/c/mzvf_1.640x480.h264lc.U.p.m4v", "https://audio-ssl.itunes.apple.com/x.m4a", "https://Video.ITunes.Apple.com/x?y=1#z"] {
+            assert!(preview_ok(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.example?.itunes.apple.com/x", "https://evil.example#.itunes.apple.com/x", "https://evil.example\\.itunes.apple.com/x",
+            "https://evil.example/.itunes.apple.com/x", "https://video.itunes.apple.com@evil.example/x", "https://user@video.itunes.apple.com/x",
+            "https://video.itunes.apple.com:8443/x", "https://video.itunes.apple.com.evil.example/x", "https://evilitunes.apple.com/x",
+            "https://itunes.apple.com.evil/x", "https://a.apple.com/x", "https://.itunes.apple.com/x", "https://a..itunes.apple.com/x",
+            "https://-a.itunes.apple.com/x", "http://video.itunes.apple.com/x", "HTTPS://video.itunes.apple.com/x", "https://video.itunes.apple.com",
+            "https://video.itunes.apple.com/a b", "https://video.itunes.apple.com/a\\b", "https://video.itunes.apple.com/\u{e9}", "file:///C:/x.mp4", "",
+        ] {
+            assert!(!preview_ok(bad), "{bad}");
+        }
+        assert!(!preview_ok(&format!("https://video.itunes.apple.com/{}", "a".repeat(2048))));
+        let j = r#"{"results":[{"trackName":"Song","artistName":"Ana","previewUrl":"https://evil.example?.itunes.apple.com/x.1280x720.m4v"}]}"#;
+        assert_eq!(pick(j, "Song", "Ana").unwrap(), "");
     }
 }

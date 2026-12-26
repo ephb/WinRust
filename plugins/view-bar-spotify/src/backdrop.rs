@@ -9,6 +9,9 @@ const CLASS: PCWSTR = w!("ViewBarSpotifyFundo");
 const WM_MEDIA: u32 = WM_APP + 1;
 const WM_VOLUME: u32 = WM_APP + 2;
 const WM_TEST: u32 = WM_APP + 3;
+/// The lines the test harness typed. The message only says "look here": a number posted by another program is never
+/// taken for the address of a text.
+static TEST_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 const FRAME: usize = 1;
 const CHECK: usize = 2;
 
@@ -70,7 +73,7 @@ pub fn run(pid: u32) -> Result<()> {
         let to = mouse.0 as isize;
         let post = move |m: u32, l: isize| { let _ = PostMessageW(Some(HWND(to as _)), m, WPARAM(0), LPARAM(l)); };
         media::start(300, move |_| post(WM_MEDIA, 0));
-        if media::testing() { std::thread::spawn(move || for l in std::io::stdin().lines().map_while(std::result::Result::ok) { post(WM_TEST, Box::into_raw(Box::new(l)) as isize) }); }
+        if media::testing() { std::thread::spawn(move || for l in std::io::stdin().lines().map_while(std::result::Result::ok) { TEST_LINES.lock().unwrap_or_else(|e| e.into_inner()).push(l); post(WM_TEST, 0) }); }
         SetTimer(Some(mouse), FRAME, 30, None);
         SetTimer(Some(mouse), CHECK, 500, None);
         let mut msg = MSG::default();
@@ -110,7 +113,7 @@ impl Back {
                 self.show_clip();
             }
             WM_VOLUME => self.scene.toast(if lp.0 < 0 { t("No audio", "Sem áudio").into() } else { format!("Volume {:.0}%", lp.0 as f64 / 10.0) }),
-            WM_TEST => self.test(*unsafe { Box::from_raw(lp.0 as *mut String) }),
+            WM_TEST => { let lines = std::mem::take(&mut *TEST_LINES.lock().unwrap_or_else(|e| e.into_inner())); for l in lines { self.test(l) } }
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)), // nao tira o foco do programa em uso
             WM_SETCURSOR => { unsafe { SetCursor(LoadCursorW(None, if self.hand { IDC_HAND } else { IDC_ARROW }).ok()); } return Some(LRESULT(1)) }
             WM_MOUSEMOVE => {

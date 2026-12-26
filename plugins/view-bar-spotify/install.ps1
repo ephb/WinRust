@@ -1,19 +1,31 @@
 # View Bar Spotify, by jefimdev
 # Installs the mod into WinRust and starts it. Run it again to update; -Uninstall removes everything.
-# Uses the ready "app" folder of the release zip. Without it, builds from src (needs Rust).
+# The widget is an opt-in part of this build: nothing installs or starts it unless this script is run.
+# Uses the "app" folder pack.ps1 of this tree makes. Without it, builds from src (needs Rust). Nothing is downloaded.
 param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
-$programs = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
-$mods = "$env:APPDATA\WinRust\mods"
-$dest = "$env:LOCALAPPDATA\WinRust\spotify-widget"
-$bin = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
-$releases = 'https://github.com/jefimdev/view-bar-spotify/releases'
 
 function Fail($text) { Write-Host $text -ForegroundColor Red; exit 1 }
 
+# Everything below lands in the profile of whoever runs this, and the widget then starts with every sign-in. As
+# administrator that would be file work with administrator rights in folders any program of the user can redirect.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ((New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Fail 'Run this without administrator rights (a normal PowerShell window): the widget is installed for your own account.'
+}
+$programs = [Environment]::GetFolderPath('ProgramFiles')
+if ($env:ProgramW6432 -and -not [Environment]::Is64BitProcess) { $programs = $programs -replace ' \(x86\)$', '' }
+$mods = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'WinRust\mods'
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$dest = Join-Path $local 'WinRust\spotify-widget'
+$bin = Join-Path $local 'Microsoft\WindowsApps'
+
+# Only the widget this script installed: a program that merely has the same name is left alone.
 function Get-Widget {
     $session = (Get-Process -Id $PID).SessionId
-    Get-Process view-bar-spotify, SpotifyBarWidget -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }
+    Get-Process view-bar-spotify, SpotifyBarWidget -ErrorAction SilentlyContinue | Where-Object {
+        $_.SessionId -eq $session -and $_.Path -and $_.Path.StartsWith("$dest\", [StringComparison]::OrdinalIgnoreCase)
+    }
 }
 
 # Version 1 was called SpotifyBarWidget: it is closed and replaced too.
@@ -53,7 +65,7 @@ if (-not [Environment]::Is64BitOperatingSystem -or [Environment]::OSVersion.Vers
     Fail 'View Bar Spotify needs 64-bit Windows 10 version 2004 or later, or Windows 11.'
 }
 if (-not (Test-Path "$programs\rs-search\rs-launcher.exe")) {
-    Fail 'WinRust was not found. Install it first: https://github.com/HuhDept/WinRust'
+    Fail 'WinRust was not found. Install it first: https://github.com/ephb/WinRust'
 }
 
 # everything is ready before the running widget closes: a failed build changes nothing
@@ -65,18 +77,22 @@ if (-not (Test-Path -LiteralPath $exe)) {
     # a terminal opened before Rust was installed does not have cargo in its PATH
     $cargo = @(Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }) + @("$env:USERPROFILE\.cargo\bin\cargo.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $cargo) {
-        Fail "This copy has to be built with Rust, which was not found.`nEasiest: download the ready version, which needs nothing else: $releases`nOr install Rust (https://rustup.rs) and run this again."
+        Fail "This copy has to be built with Rust, which was not found. Install Rust (https://rustup.rs) and run this again."
     }
     Write-Host 'Building. The first time needs internet and can take a few minutes...'
-    & $cargo build --release --target x86_64-pc-windows-msvc --manifest-path "$PSScriptRoot\Cargo.toml" --target-dir "$PSScriptRoot\target"
-    if ($LASTEXITCODE) { Fail "The build failed; the messages above say why. Nothing was changed. The ready version needs no build: $releases" }
+    & $cargo build --release --locked --target x86_64-pc-windows-msvc --manifest-path "$PSScriptRoot\Cargo.toml" --target-dir "$PSScriptRoot\target"
+    if ($LASTEXITCODE) { Fail 'The build failed; the messages above say why. Nothing was changed.' }
     $exe = "$PSScriptRoot\target\x86_64-pc-windows-msvc\release\view-bar-spotify.exe"
 }
 
 Close-Widget
 New-Item -ItemType Directory -Force $dest, $mods, $bin | Out-Null
+# a folder that is a link leads somewhere else: nothing is cleared or copied through one
+foreach ($d in $dest, $mods) {
+    if ((Get-Item -LiteralPath $d -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "This folder is a link, not a folder: $d" }
+}
 # the program files and browser data of version 1 go away; settings.ini and anything else stay
-Get-ChildItem $dest | Where-Object { $_.Name -in 'runtimes', 'web', 'videos.txt' -or $_.Extension -in '.dll', '.exe', '.json', '.xml' } | Remove-Item -Recurse -Force
+Get-ChildItem -LiteralPath $dest -Force | Where-Object { $_.Name -in 'runtimes', 'web', 'videos.txt' -or $_.Extension -in '.dll', '.exe', '.json', '.xml' } | Remove-Item -Recurse -Force
 Copy-Item -LiteralPath $exe $dest -Force
 
 Copy-Item -LiteralPath "$PSScriptRoot\view-bar-spotify.txt" $mods -Force

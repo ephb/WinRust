@@ -20,7 +20,7 @@ pub(crate) fn hex(c: u32) -> Color {
 }
 
 fn colors_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("ProgramData").map(|p| std::path::PathBuf::from(p).join("WinRust").join("colors.txt"))
+    st::data_file("colors.txt")
 }
 
 /// The accent now in colors.txt, if one is set.
@@ -81,6 +81,13 @@ pub(crate) fn logo() -> Option<(u32, u32, Vec<u8>)> {
     Some((img.width(), img.height(), img.into_raw()))
 }
 
+/// No side past 16384 pixels and no more than 512 MB for the decoder: a small file can claim any size.
+fn wallpaper_limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    (l.max_image_width, l.max_image_height, l.max_alloc) = (Some(16384), Some(16384), Some(512 << 20));
+    l
+}
+
 /// The desktop wallpaper, scaled down, as RGBA: the glass of this window bends it.
 pub(crate) fn wallpaper() -> Option<(u32, u32, Vec<u8>)> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
@@ -93,10 +100,16 @@ pub(crate) fn wallpaper() -> Option<(u32, u32, Vec<u8>)> {
     let mut path = String::from_utf16_lossy(&buf[..n]);
     if path.is_empty() || !std::path::Path::new(&path).is_file() {
         // the copy Windows keeps of the current wallpaper
-        path = std::env::var("APPDATA").ok()? + r"\Microsoft\Windows\Themes\TranscodedWallpaper";
+        path = winrust_common::launch::roaming_app_data_dir()?.join(r"Microsoft\Windows\Themes\TranscodedWallpaper").to_string_lossy().into_owned();
+    }
+    // a wallpaper is any file the user (or a program) set: its size and what its header claims are bounded
+    if std::fs::metadata(&path).ok()?.len() > 64 << 20 {
+        return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+    reader.limits(wallpaper_limits());
+    let img = reader.decode().ok()?;
     let img = img.resize(1600, 1600, image::imageops::FilterType::Triangle).to_rgba8();
     Some((img.width(), img.height(), img.into_raw()))
 }
