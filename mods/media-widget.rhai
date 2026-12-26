@@ -1,7 +1,7 @@
 // name: Media controller
 // author: Resolutefemi
 // description: Media playback hotkeys and quick commands for play/pause, next, previous, and mute
-// permissions: system
+// permissions: system, hotkeys
 
 command "Media: Play / Pause" { play_pause() }
 command "Media: Next Track" { next_track() }

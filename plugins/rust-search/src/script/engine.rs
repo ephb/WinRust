@@ -36,7 +36,7 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
         e.register_get(n, move |x: &mut f64| *x * m as f64);
     }
 
-    // always allowed (web URLs also require net:<host> when the mod holds sensitive permissions)
+    // settings pages, shell folders, folders and safe documents: always. A web page: https on a host from net: only
     let (h, pp) = (host.clone(), p.clone());
     e.register_fn("open", move |t: &str| -> bool {
         let ok = may_open_for(t, &pp);
@@ -45,10 +45,19 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
         }
         ok
     });
-    let h = host.clone();
-    e.register_fn("say", move |text: &str| h.say("WinRust", text));
-    let h = host.clone();
-    e.register_fn("say", move |title: &str, text: &str| h.say(title, text));
+    // message boxes: a permission, and the title always says which mod is speaking (no "Windows Security" of its own)
+    let (h, pp, c) = (host.clone(), p.clone(), ctx.clone());
+    e.register_fn("say", move |text: &str| -> Res<()> {
+        need(pp.messages, "messages")?;
+        h.say(&said_by(&c.name, ""), text);
+        Ok(())
+    });
+    let (h, pp, c) = (host.clone(), p.clone(), ctx.clone());
+    e.register_fn("say", move |title: &str, text: &str| -> Res<()> {
+        need(pp.messages, "messages")?;
+        h.say(&said_by(&c.name, title), text);
+        Ok(())
+    });
     let h = host.clone();
     e.register_fn("now", move || h.now());
     let h = host.clone();
@@ -198,9 +207,10 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
         }
     };
     let add = Arc::new(add);
-    let a = add.clone();
+    let (a, pp) = (add.clone(), p2.clone());
     e.register_fn("hotkey", move |combo: &str, f: FnPtr| -> Res<()> {
-        winrust_common::mods::combo(combo).ok_or_else(|| -> Box<EvalAltResult> { tf!("hotkey: не понимаю сочетание «{combo}» (пример: \"Win+Shift+D\")", "hotkey: cannot read the combo \"{combo}\" (example: \"Win+Shift+D\")", ja: "hotkey: 組み合わせ「{combo}」を解釈できません (例: \"Win+Shift+D\")", pt: "hotkey: não entendi a combinação \"{combo}\" (exemplo: \"Win+Shift+D\")", zh: "hotkey：无法识别组合键“{combo}”（例如 \"Win+Shift+D\"）", es: "hotkey: no se puede leer la combinación \"{combo}\" (ejemplo: \"Win+Shift+D\")", de: "hotkey: Die Tastenkombination „{combo}“ ist nicht lesbar (Beispiel: „Win+Shift+D“)", fr: "hotkey : impossible de lire la combinaison « {combo} » (exemple : « Win+Shift+D »)", tr: "hotkey: \"{combo}\" kısayolu okunamadı (örnek: \"Win+Shift+D\")", tw: "hotkey：無法辨識快速鍵組合「{combo}」（範例：\"Win+Shift+D\"）", uk: "hotkey: не розумію сполучення «{combo}» (приклад: \"Win+Shift+D\")").into() })?;
+        need(pp.hotkeys, "hotkeys")?;
+        winrust_common::mods::combo(combo).filter(|(mods, _)| hotkey_allowed(*mods)).ok_or_else(|| -> Box<EvalAltResult> { tf!("hotkey: не понимаю сочетание «{combo}» (пример: \"Win+Shift+D\")", "hotkey: cannot read the combo \"{combo}\" (example: \"Win+Shift+D\")", ja: "hotkey: 組み合わせ「{combo}」を解釈できません (例: \"Win+Shift+D\")", pt: "hotkey: não entendi a combinação \"{combo}\" (exemplo: \"Win+Shift+D\")", zh: "hotkey：无法识别组合键“{combo}”（例如 \"Win+Shift+D\"）", es: "hotkey: no se puede leer la combinación \"{combo}\" (ejemplo: \"Win+Shift+D\")", de: "hotkey: Die Tastenkombination „{combo}“ ist nicht lesbar (Beispiel: „Win+Shift+D“)", fr: "hotkey : impossible de lire la combinaison « {combo} » (exemple : « Win+Shift+D »)", tr: "hotkey: \"{combo}\" kısayolu okunamadı (örnek: \"Win+Shift+D\")", tw: "hotkey：無法辨識快速鍵組合「{combo}」（範例：\"Win+Shift+D\"）", uk: "hotkey: не розумію сполучення «{combo}» (приклад: \"Win+Shift+D\")").into() })?;
         a(&|r| r.hotkeys.push((combo.to_string(), f.clone())));
         Ok(())
     });
@@ -237,62 +247,31 @@ pub(super) fn engine(host: Arc<dyn Host>, ctx: Ctx, perms: Perms, reg: Option<Ar
         a(&|r| r.widgets.push((name.to_string(), s, f.clone())));
         Ok(())
     });
-    let a = add.clone();
-    e.register_fn("search", move |f: FnPtr| a(&|r| r.search.push(f.clone())));
+    let (a, pp) = (add.clone(), p2.clone());
+    e.register_fn("search", move |f: FnPtr| -> Res<()> {
+        need(pp.search, "search")?; // the block is handed everything typed into the search card
+        a(&|r| r.search.push(f.clone()));
+        Ok(())
+    });
     let (a, pp) = (add.clone(), p2.clone());
     e.register_fn("expand", move |trigger: &str, f: FnPtr| -> Res<()> {
         need(pp.keyboard, "keyboard")?;
-        if trigger.chars().count() < 2 {
-            return Err(t!("expand: сокращение не короче 2 символов", "expand: the trigger is at least 2 characters", ja: "expand: 短縮形は 2 文字以上です", pt: "expand: o gatilho tem pelo menos 2 caracteres", zh: "expand：触发词至少 2 个字符", es: "expand: el disparador tiene al menos 2 caracteres", de: "expand: Das Kürzel hat mindestens 2 Zeichen", fr: "expand : le déclencheur doit comporter au moins 2 caractères", tr: "expand: tetikleyici en az 2 karakter olmalı", tw: "expand：觸發詞至少需 2 個字元", uk: "expand: скорочення має містити щонайменше 2 символи").into());
+        if trigger.chars().count() < MIN_TRIGGER {
+            return Err(t!("expand: сокращение не короче 3 символов", "expand: the trigger is at least 3 characters", ja: "expand: 短縮形は 3 文字以上です", pt: "expand: o gatilho tem pelo menos 3 caracteres", zh: "expand：触发词至少 3 个字符", es: "expand: el disparador tiene al menos 3 caracteres", de: "expand: Das Kürzel hat mindestens 3 Zeichen", fr: "expand : le déclencheur doit comporter au moins 3 caractères", tr: "expand: tetikleyici en az 3 karakter olmalı", tw: "expand：觸發詞至少需 3 個字元", uk: "expand: скорочення має містити щонайменше 3 символи").into());
         }
-        a(&|r| r.expand.push((trigger.to_string(), f.clone())));
+        let full = std::cell::Cell::new(false);
+        a(&|r| if r.expand.len() < MAX_EXPAND { r.expand.push((trigger.to_string(), f.clone())) } else { full.set(true) });
+        if full.get() {
+            return Err(tf!("expand: не больше {MAX_EXPAND} сокращений в одном моде", "expand: a mod has at most {MAX_EXPAND} triggers", ja: "expand: 1 つの MOD の短縮形は {MAX_EXPAND} 個までです", pt: "expand: um mod tem no máximo {MAX_EXPAND} gatilhos", zh: "expand：一个模组最多 {MAX_EXPAND} 个触发词", es: "expand: un mod tiene como máximo {MAX_EXPAND} disparadores", de: "expand: Ein Mod hat höchstens {MAX_EXPAND} Kürzel", fr: "expand : un mod a au plus {MAX_EXPAND} déclencheurs", tr: "expand: bir modda en fazla {MAX_EXPAND} tetikleyici olur", tw: "expand：一個模組最多 {MAX_EXPAND} 個觸發詞", uk: "expand: у моді щонайбільше {MAX_EXPAND} скорочень").into());
+        }
         Ok(())
     });
     e
 }
 
-/// Every name a script can call: for "did you mean" in errors.
-const API: &[&str] = &[
-    "open", "say", "now", "time", "today", "setting", "save", "load", "copy", "paste", "windows", "active", "focus", "close", "minimize", "maximize", "restore", "snap", "move", "cpu", "ram", "battery", "play_pause", "next_track", "previous_track", "volume_up", "volume_down", "mute", "keys", "type", "fetch", "hotkey", "command", "every", "at", "on", "widget", "search", "expand", "print", "parse_json", "to_json",
-];
-
-fn distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut cur = vec![i + 1];
-        for (j, cb) in b.iter().enumerate() {
-            cur.push((prev[j] + usize::from(ca != cb)).min(prev[j + 1] + 1).min(cur[j] + 1));
-        }
-        prev = cur;
-    }
-    prev[b.len()]
+/// A message box's title: the mod's file name first, whatever title the mod asked for after it.
+fn said_by(name: &str, title: &str) -> String {
+    let who = tf!("Мод {}", "Mod {}", ja: "MOD {}", pt: "Mod {}", zh: "模组 {}", es: "Mod {}", tw: "模組 {}", uk: "Мод {}", name);
+    let title: String = title.chars().filter(|c| !c.is_control()).take(80).collect();
+    if title.trim().is_empty() { who } else { format!("{who}  ·  {}", title.trim()) }
 }
-
-/// An error in words: "line 4: unknown function `cpy` — did you mean `copy`?".
-pub fn friendly(e: &EvalAltResult) -> String {
-    let pos = e.position();
-    let line = pos.line().map(|l| tf!("строка {l}: ", "line {l}: ", ja: "{l} 行目: ", pt: "linha {l}: ", zh: "第 {l} 行：", es: "línea {l}:", de: "Zeile {l}: ", fr: "ligne {l} : ", tr: "satır {l}: ", tw: "第 {l} 行：", uk: "рядок {l}: ")).unwrap_or_default();
-    let msg = match e {
-        EvalAltResult::ErrorFunctionNotFound(sig, _) => {
-            let name = sig.split([' ', '(']).next().unwrap_or(sig).to_string();
-            let near = API.iter().map(|a| (distance(a, &name), *a)).min().filter(|(d, _)| *d <= 2 && *d > 0).map(|(_, a)| a);
-            match near {
-                Some(a) => tf!("неизвестная функция `{name}` — может быть, `{a}`?", "unknown function `{name}` — did you mean `{a}`?", ja: "不明な関数 `{name}` — `{a}` のことですか?", pt: "função desconhecida `{name}` — você quis dizer `{a}`?", zh: "未知函数 `{name}`——是不是 `{a}`？", es: "función desconocida `{name}`: ¿quisiste decir `{a}`?", de: "unbekannte Funktion `{name}` — meinten Sie `{a}`?", fr: "fonction inconnue `{name}` — vouliez-vous dire `{a}` ?", tr: "`{name}` işlevi bilinmiyor; `{a}` demek istemiş olabilir misin?", tw: "未知函式 `{name}`——您是指 `{a}` 嗎？", uk: "невідома функція `{name}` — можливо, `{a}`?"),
-                None if API.contains(&name.as_str()) => tf!("`{name}` вызвана с неподходящими аргументами", "`{name}` was called with the wrong arguments", ja: "`{name}` の引数が正しくありません", pt: "`{name}` foi chamada com argumentos errados", zh: "`{name}` 的参数不对", es: "`{name}` se llamó con argumentos incorrectos", de: "`{name}` wurde mit falschen Argumenten aufgerufen", fr: "`{name}` a été appelée avec des arguments incorrects", tr: "`{name}` yanlış parametrelerle çağrıldı", tw: "呼叫 `{name}` 的參數錯誤", uk: "`{name}` викликано з невідповідними аргументами"),
-                None => tf!("неизвестная функция `{name}`", "unknown function `{name}`", ja: "不明な関数 `{name}`", pt: "função desconhecida `{name}`", zh: "未知函数 `{name}`", es: "función desconocida `{name}`", de: "unbekannte Funktion `{name}`", fr: "fonction inconnue `{name}`", tr: "`{name}` işlevi bilinmiyor", tw: "未知函式 `{name}`", uk: "невідома функція `{name}`"),
-            }
-        }
-        EvalAltResult::ErrorVariableNotFound(v, _) => tf!("неизвестная переменная `{v}`", "unknown variable `{v}`", ja: "不明な変数 `{v}`", pt: "variável desconhecida `{v}`", zh: "未知变量 `{v}`", es: "variable desconocida `{v}`", de: "unbekannte Variable `{v}`", fr: "variable inconnue `{v}`", tr: "`{v}` değişkeni bilinmiyor", tw: "未知變數 `{v}`", uk: "невідома змінна `{v}`"),
-        EvalAltResult::ErrorTooManyOperations(_) => t!("мод работает слишком долго (бесконечный цикл?) и остановлен", "the mod ran too long (an endless loop?) and was stopped", ja: "MOD の実行が長すぎるため停止しました (無限ループ?)", pt: "o mod rodou tempo demais (um loop infinito?) e foi parado", zh: "模组运行太久（死循环？），已停止", es: "el mod tardó demasiado (¿un bucle infinito?) y se detuvo", de: "Der Mod lief zu lange (Endlosschleife?) und wurde angehalten", fr: "le mod a pris trop de temps (boucle infinie ?) et a été interrompu", tr: "Mod çok uzun çalıştı (sonsuz döngü mü?) ve durduruldu", tw: "模組執行過久（無窮迴圈？），已停止執行", uk: "мод працює занадто довго (нескінченний цикл?) і його зупинено").to_string(),
-        EvalAltResult::ErrorRuntime(v, _) => v.to_string(),
-        EvalAltResult::ErrorInFunctionCall(_, _, inner, _) => return friendly(inner),
-        EvalAltResult::ErrorParsing(p, _) => tf!("ошибка в записи: {p}", "syntax error: {p}", ja: "構文エラー: {p}", pt: "erro de sintaxe: {p}", zh: "语法错误：{p}", es: "error de sintaxis: {p}", de: "Syntaxfehler: {p}", fr: "erreur de syntaxe : {p}", tr: "Sözdizimi hatası: {p}", tw: "語法錯誤：{p}", uk: "помилка синтаксису: {p}"),
-        other => {
-            let s = other.to_string();
-            s.split(" (line ").next().unwrap_or(&s).to_string()
-        }
-    };
-    format!("{line}{msg}")
-}
-

@@ -4,7 +4,7 @@
 //   backup() writes all of them to a .reg file (double-click restores);
 //   delete() removes them.
 // Not covered: lists that also name other paths, services, 8.3 short names, %ENV% forms, ROT13 UserAssist, binary blobs (ShellBags).
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::DELETE, System::Registry::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -264,12 +264,10 @@ pub fn backup(hits: &[Hit], file: &Path) -> io::Result<()> {
             RegCloseKey(k);
         }
     }
-    if let Some(d) = file.parent() {
-        fs::create_dir_all(d)?;
-    }
     let mut b = vec![0xFF, 0xFE];
     b.extend(out.encode_utf16().flat_map(u16::to_le_bytes));
-    fs::write(file, b)
+    // makes the folder; it is in the profile, so link-safe should this ever run elevated
+    winrust_common::secure::user_write(file, &b)
 }
 
 /// Removes the hits. Values of one key that is also removed whole are covered by the key.
@@ -344,7 +342,7 @@ mod tests {
         assert!(reg(&["query", &format!("{base}\\Uninstall\\Prod\\Sub"), "/v", "Size"]), "whole tree restored");
         assert!(reg(&["query", &format!("{base}\\Uninstall\\Other"), "/v", "DisplayIcon"]), "icon value restored");
         assert_eq!(scan(p).into_iter().filter(|h| h.key.contains("rs-sweep-test-9f3a")).count(), 3, "restored exactly");
-        let _ = fs::remove_file(bak);
+        let _ = std::fs::remove_file(bak);
         assert!(reg(&["delete", base, "/f"]));
     }
 

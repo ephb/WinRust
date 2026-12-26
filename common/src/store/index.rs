@@ -40,6 +40,47 @@ pub fn parse_index(text: &str) -> Vec<IndexEntry> {
     out
 }
 
+/// `owner/name` of a GitHub repository, as it goes into a URL: letters, digits, `.`, `_`, `-` on both sides of one `/`,
+/// and no part that is only dots.
+pub fn valid_repo(repo: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && p.len() <= 100 && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) && !p.bytes().all(|b| b == b'.');
+    repo.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+/// A full commit id: 40 hex digits. A branch or tag name is no pin, whoever owns the repository moves it.
+pub fn valid_commit(commit: &str) -> bool {
+    commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A plain file name for a download: no folder, no drive or stream, no device name, nothing Windows would rename.
+pub fn valid_file_name(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() <= 120
+        && file.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+        && !file.starts_with('.')
+        && !file.ends_with('.')
+        && !crate::files::is_device_name(file.split('.').next().unwrap_or(file))
+}
+
+impl IndexEntry {
+    /// The line names everything an install relies on in a form that cannot mean something else: a repository, a full
+    /// commit, a SHA-256, a plain file name and a name that is safe as a folder. Anything else is not listed and not
+    /// installed.
+    pub fn pinned(&self) -> bool {
+        valid_repo(&self.repo)
+            && valid_commit(&self.commit)
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            && valid_file_name(&self.file)
+            && super::safe_project_name(&self.name)
+    }
+}
+
+/// The entries of an index the store may show and install: `parse_index` without the lines that are not `pinned`.
+pub fn approved(text: &str) -> Vec<IndexEntry> {
+    parse_index(text).into_iter().filter(IndexEntry::pinned).collect()
+}
+
 /// Write the index file.
 pub fn write_index(entries: &[IndexEntry]) -> String {
     let mut s = String::from("# file | commit | sha256 | name | category | author | repo\n");
@@ -96,8 +137,10 @@ pub fn parse_deny_list(text: &str) -> Vec<Blocked> {
     out
 }
 
-/// Fetch a deny list from a URL and parse it. None when it could not be fetched: nobody knows then what is blocked.
+/// Fetch a deny list from a URL and parse it. None when it could not be fetched (or the stores are disabled): nobody
+/// knows then what is blocked.
 pub fn fetch_deny_list(url: &str) -> Option<Vec<Blocked>> {
+    super::check().ok()?;
     crate::mods::fetch(url).map(|text| parse_deny_list(&text))
 }
 

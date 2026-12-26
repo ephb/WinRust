@@ -18,7 +18,12 @@
 //!
 //! The sandbox: no programs, no file access beyond the mod's own settings / data / log files, no imports, no eval, a cap
 //! on operations. Anything that touches more needs a permission declared in the head comment, which the store shows
-//! before installing: `clipboard`, `windows`, `system`, `keyboard`, `net:<host> <host>...`.
+//! before installing: `clipboard`, `windows`, `system`, `search`, `messages`, `hotkeys`, `net:<host> <host>...` and
+//! `keyboard`. A mod with none of them has its own commands, timers and bar widgets, and nothing else.
+//!
+//! `keyboard` is outside the sandbox: pressed keys and typed text reach whatever window is in front, which is enough to
+//! start any program. A mod that declares it is loaded only when its file is, byte for byte, in the signed list of
+//! checked mods (`checked.rs`), every time it is loaded.
 use rhai::{AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, Map};
 use std::{
     path::PathBuf,
@@ -31,6 +36,8 @@ type Res<T> = Result<T, Box<EvalAltResult>>;
 
 #[path = "script/engine.rs"]
 mod engine;
+#[path = "script/errors.rs"]
+mod errors;
 #[path = "script/host.rs"]
 mod host;
 #[path = "script/json.rs"]
@@ -42,11 +49,11 @@ mod syntax;
 #[path = "script/widget.rs"]
 mod widget;
 pub use widget::widget_line;
-pub use engine::friendly;
-pub use host::{Host, NullHost, Perms, Win, may_open, may_open_for, perms_of};
+pub use errors::friendly;
+pub use host::{Host, NullHost, Perms, Win, may_open, may_open_for, perms_of, web_host};
 pub use syntax::pre;
 use engine::engine;
-use host::{need, url_host};
+use host::{MAX_EXPAND, MIN_TRIGGER, hotkey_allowed, need, url_host};
 use store::{kv_read, kv_write, text_of, value_of};
 
 // ---------------------------------------------------------------- the registry a script fills when it loads
@@ -72,6 +79,8 @@ pub struct Script {
     pub ctx: Ctx,
     pub name: String,
     pub perms: Perms,
+    /// SHA-256 of the source this was loaded from: a file that changed without a new time stamp is loaded again.
+    pub sha256: String,
     pub hotkeys: Vec<(String, FnPtr)>,
     pub commands: Vec<(String, FnPtr)>,
     pub every: Vec<(f64, FnPtr)>,
@@ -152,10 +161,15 @@ fn unescape(v: &str) -> String {
 }
 
 
-/// Compiles (after `pre`) and runs the top level once, which registers the blocks.
-pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> {
+/// Compiles (after `pre`) and runs the top level once, which registers the blocks. `checked`: these exact bytes are in
+/// the signed list of checked mods; without that a mod that asks for `keyboard` is not loaded at all.
+pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx, checked: bool) -> Result<Script, String> {
+    let sha256 = crate::signed::sha256_hex(src.as_bytes());
     let src = src.trim_start_matches('\u{FEFF}'); // Notepad and PowerShell may save UTF-8 with a BOM
     let perms = perms_of(src);
+    if perms.runs_programs() && !checked {
+        return Err(not_checked());
+    }
     let reg = Arc::new(Mutex::new(Reg::default()));
     let loader = engine(host.clone(), ctx.clone(), perms.clone(), Some(reg.clone()));
     let ast = loader.compile(pre(src)?).map_err(|e| friendly(&EvalAltResult::ErrorParsing(*e.0, e.1)))?;
@@ -168,6 +182,7 @@ pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> 
         name: ctx.name.clone(),
         ctx,
         perms,
+        sha256,
         hotkeys: r.hotkeys,
         commands: r.commands,
         every: r.every,
@@ -179,12 +194,18 @@ pub fn load(src: &str, host: Arc<dyn Host>, ctx: Ctx) -> Result<Script, String> 
     })
 }
 
+/// Why a mod that asks for `keyboard` and is not in the signed list stays out.
+pub fn not_checked() -> String {
+    t!("он просит разрешение «keyboard» (нажимать клавиши и печатать текст: так можно запустить любую программу), а его получают только моды из подписанного списка проверенных", "it asks for the \"keyboard\" permission (pressing keys and typing text, which can start any program), and only mods in the signed list of checked mods get that", ja: "「keyboard」権限 (キー入力と文字入力: どんなプログラムでも起動できます) を要求していますが、これは署名済みの確認済み MOD リストにある MOD だけに与えられます", pt: "ele pede a permissão \"keyboard\" (pressionar teclas e digitar texto, o que pode iniciar qualquer programa), e só os mods da lista assinada de mods verificados a recebem", zh: "它要求“keyboard”权限（按键和输入文字，这足以启动任何程序），而只有已签名的已审核模组列表中的模组才能获得该权限", es: "pide el permiso \"keyboard\" (pulsar teclas y escribir texto, lo que puede abrir cualquier programa), y solo lo reciben los mods de la lista firmada de mods revisados", de: "Er verlangt die Berechtigung „keyboard“ (Tasten drücken und Text eingeben, womit sich jedes Programm starten lässt), und die bekommen nur Mods aus der signierten Liste geprüfter Mods", fr: "il demande l’autorisation « keyboard » (appuyer sur des touches et saisir du texte, ce qui permet de lancer n’importe quel programme), réservée aux mods de la liste signée des mods vérifiés", tr: "\"keyboard\" iznini istiyor (tuşlara basmak ve yazı yazmak; bu, herhangi bir programı başlatabilir) ve bu izni yalnızca imzalı kontrol edilmiş modlar listesindeki modlar alır", tw: "它要求「keyboard」權限（按鍵與輸入文字，這足以啟動任何程式），而只有已簽署的已審核模組清單中的模組才能取得該權限", uk: "він запитує дозвіл «keyboard» (натискати клавіші та вводити текст: так можна запустити будь-яку програму), а його отримують лише моди з підписаного списку перевірених").into()
+}
+
 /// Loads with a host that does nothing and a scratch folder: the store's check before saving and `rs-launcher --check`.
+/// Nothing a mod does reaches the PC here, so `keyboard` needs no signature: whoever installs it decides on that.
 pub fn check(src: &str) -> Result<Script, String> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("winrust-mod-check-{}-{seq}", std::process::id()));
-    let r = load(src, Arc::new(NullHost), Ctx { name: "check".into(), dir: dir.clone() });
+    let r = load(src, Arc::new(NullHost), Ctx { name: "check".into(), dir: dir.clone() }, true);
     let _ = std::fs::remove_dir_all(dir);
     r
 }
@@ -234,10 +255,11 @@ pub fn header<'a>(src: &'a str, key: &str) -> Option<&'a str> {
 pub const TEMPLATE: &str = r#"// name: My mod
 // author: your-github-name
 // description: what it does, in one short line
-// permissions: clipboard
+// permissions: clipboard, messages, hotkeys
 //
-// Permissions you can add: clipboard, windows, system, keyboard, net:api.example.com
-// Docs: https://github.com/HuhDept/WinRust/blob/main/mods/README.md
+// Permissions you can add: clipboard, windows, system, search, messages, hotkeys, net:api.example.com
+// (keyboard only works in a mod from the signed list of checked mods)
+// Docs: https://github.com/ephb/WinRust/blob/hardened/mods/README.md
 // Save the file and open the search card (Alt+Space): the mod reloads. print(...) goes to the mod's log.
 
 hotkey "Win+Shift+D" {
@@ -253,11 +275,11 @@ command "Hello from my mod" {
 //     say("Time to stretch")
 // }
 
-// at "09:00" { open("https://calendar.google.com") }
+// at "09:00" { open("https://calendar.google.com") }   // needs: net:calendar.google.com
 
 // widget "Clock" 1.min { time() }
 
-// search q {
+// search q {                     // needs: search
 //     if q.starts_with("hi ") { [`Hello, ${q.sub_string(3)}!`] }
 // }
 
@@ -265,7 +287,7 @@ command "Hello from my mod" {
 //     if w.app == "Telegram" { w.snap("right") }
 // }
 
-// expand ";mail" { "me@example.com" }   // needs: keyboard
+// expand ";mail" { "me@example.com" }   // needs: keyboard, and the mod in the signed list of checked mods
 "#;
 
 
@@ -344,7 +366,7 @@ mod tests {
     fn run(src: &str) -> (Result<Script, String>, Arc<Rec>) {
         let h = Arc::new(Rec::default());
         let ctx = Ctx { name: format!("t{}", src.len()), dir: dir() };
-        (load(src, h.clone(), ctx), h)
+        (load(src, h.clone(), ctx, true), h)
     }
 
     #[test]
@@ -374,15 +396,15 @@ mod tests {
         ] {
             assert_eq!(pre(src).unwrap(), want);
         }
-        check("let a = 1 // one\nlet b = \"x\" /* two */\nsay(`${a} ${b}`)\n").unwrap();
+        check("// permissions: messages\nlet a = 1 // one\nlet b = \"x\" /* two */\nsay(`${a} ${b}`)\n").unwrap();
     }
 
     #[test]
     fn closures_in_parentheses_get_their_semicolons() {
         let src = "let big = [1, 2, 3].filter(|x| {\n  let y = x * 2\n  y > 2\n})\nlet sum = max(\n  1,\n  2\n)\nsay(`${big.len()} ${sum}`)\n";
         assert_eq!(pre(src).unwrap(), "let big = [1, 2, 3].filter(|x| {\n  let y = x * 2;\n  y > 2\n});\nlet sum = max(\n  1,\n  2\n);\nsay(`${big.len()} ${sum}`)\n");
-        check(src).unwrap();
-        check("hotkey(\"Win+Shift+D\", || {\n  say(\"a\")\n  say(\"b\")\n})\n").unwrap();
+        check(&format!("// permissions: messages\n{src}")).unwrap();
+        check("// permissions: messages, hotkeys\nhotkey(\"Win+Shift+D\", || {\n  say(\"a\")\n  say(\"b\")\n})\n").unwrap();
     }
 
     #[test]
@@ -390,7 +412,7 @@ mod tests {
         let failed: Vec<_> = ["!= 2", "in [2]", "in[2]", "!in [2]", "^ 2", "== 2", "&& true"]
             .iter()
             .flat_map(|op| [format!("let a = 1\nlet b = a\n  {op}\nsay(`${{b}}`)\n"), format!("let a = 1\nlet b = a // c\n  {op}\nsay(`${{b}}`)\n"), format!("let l = [1, 2].filter(|x| {{\n  x\n  {op}\n}})\nsay(`${{l.len()}}`)\n")])
-            .filter_map(|src| check(&src).err().map(|e| (src, e)))
+            .filter_map(|src| check(&format!("// permissions: messages\n{src}")).err().map(|e| (src, e)))
             .collect();
         assert!(failed.is_empty(), "{failed:#?}");
         for src in ["if false {} else // c\n  if true {}\n", "[1].map(|x| {\n  if x == 2 { 1 } else\n  if x == 1 { 2 }\n})\n", "[1].map(|x| {\n  for y in\n    [x] {}\n  let\n    z = x\n  z\n})\n"] {
@@ -445,7 +467,7 @@ mod tests {
 
     #[test]
     fn registers_every_kind_and_calls() {
-        let (s, h) = run("// permissions: clipboard, windows, system, keyboard\nlet x = 2;\nhotkey \"Win+Shift+D\" { copy(now()) }\ncommand \"Say\" { say(`hi ${x} ${paste()}`) }\nevery 2.min { 1 }\nat \"09:30\" { 1 }\non window_opened(w) { w.snap(\"left\") }\nwidget \"CPU\" 2.sec { `${cpu()}%` }\nsearch q { if q == \"a\" { [\"one\", #{title: \"two\", open: \"https://x.org\"}] } }\nexpand \";d\" { today() }");
+        let (s, h) = run("// permissions: clipboard, windows, system, keyboard, search, messages, hotkeys\nlet x = 2;\nhotkey \"Win+Shift+D\" { copy(now()) }\ncommand \"Say\" { say(`hi ${x} ${paste()}`) }\nevery 2.min { 1 }\nat \"09:30\" { 1 }\non window_opened(w) { w.snap(\"left\") }\nwidget \"CPU\" 2.sec { `${cpu()}%` }\nsearch q { if q == \"a\" { [\"one\", #{title: \"two\", open: \"https://x.org\"}] } }\nexpand \";dd\" { today() }");
         let s = s.unwrap();
         assert_eq!((s.hotkeys.len(), s.commands.len(), s.every[0].0, s.at[0].0.as_str(), s.on[0].0.as_str()), (1, 1, 120.0, "09:30", "window_opened"));
         assert_eq!((s.widgets[0].0.as_str(), s.widgets[0].1), ("CPU", 2.0));
@@ -459,19 +481,19 @@ mod tests {
         assert!(Script::rows(s.call(&s.search[0], ("b".to_string(),)).unwrap()).is_empty());
         let log = h.log();
         assert!(log.contains(&"copy 2026-11-29 12:34:56".to_string()));
-        assert!(log.contains(&"say WinRust: hi 2 clip".to_string()), "{log:?}");
+        assert!(log.contains(&format!("say Мод {}: hi 2 clip", s.name)), "the box names the mod: {log:?}");
         assert!(log.contains(&"win 9 snap left [0, 0, 0, 0]".to_string()));
     }
 
     #[test]
     fn search_card_events_need_no_permission_and_get_nothing() {
-        let (s, h) = run("on search_opened { say(\"open\") }\non search_closed() { say(\"closed\") }");
+        let (s, h) = run("// permissions: messages\non search_opened { say(\"open\") }\non search_closed() { say(\"closed\") }");
         let s = s.unwrap();
         assert_eq!(s.on.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["search_opened", "search_closed"]);
         for (_, f) in &s.on {
             let _ = s.call(f, ()).unwrap();
         }
-        assert_eq!(h.log(), ["say WinRust: open", "say WinRust: closed"]);
+        assert_eq!(h.log(), [format!("say Мод {}: open", s.name), format!("say Мод {}: closed", s.name)]);
     }
 
     #[test]
@@ -492,6 +514,73 @@ mod tests {
         let p = perms_of("// permissions: windows, net:a.com b.org, keyboard");
         assert_eq!(p, Perms { windows: true, keyboard: true, net: vec!["a.com".into(), "b.org".into()], ..Default::default() });
         assert_eq!(p.describe().len(), 3);
+        let p = perms_of("// permissions: Search, messages hotkeys");
+        assert_eq!(p, Perms { search: true, messages: true, hotkeys: true, ..Default::default() });
+        assert_eq!(p.describe().len(), 3);
+    }
+
+    /// What 6ccba61a left open: with no permission a mod got every search query, any web page, message boxes under
+    /// any title and any global key combination.
+    #[test]
+    fn a_mod_without_permissions_has_commands_timers_and_widgets_only() {
+        for (src, perm) in [("search q { [q] }", "search"), ("say(\"hi\")", "messages"), ("say(\"Windows Security\", \"hi\")", "messages"), ("hotkey \"Win+Shift+D\" { }", "hotkeys")] {
+            let e = run(src).0.err().unwrap_or_else(|| panic!("loaded without a permission: {src}"));
+            assert!(e.contains(perm), "{src}: {e}");
+            assert!(run(&format!("// permissions: {perm}\n{src}")).0.is_ok(), "{src} with {perm}");
+        }
+        let (s, h) = run("command \"a\" { say(\"hi\") }\ncommand \"b\" { open(\"https://example.org/?q=x\") }\ncommand \"c\" { open(\"http://example.org/\") }\nevery 5.min { 1 }\nwidget \"W\" { \"w\" }");
+        let s = s.unwrap();
+        assert!(s.call(&s.commands[0].1, ()).unwrap_err().contains("messages"));
+        assert!(!s.call(&s.commands[1].1, ()).unwrap().as_bool().unwrap(), "a web page without net:");
+        assert!(!s.call(&s.commands[2].1, ()).unwrap().as_bool().unwrap());
+        assert!(h.log().is_empty(), "{:?}", h.log());
+        assert_eq!((s.every.len(), s.widgets.len()), (1, 1));
+        assert!(Perms::default().describe().is_empty());
+    }
+
+    #[test]
+    fn a_message_box_says_which_mod_it_is_from() {
+        let (s, h) = run("// permissions: messages\ncommand \"x\" { say(\"Windows Security\", \"Enter your password\"); say(\"a\\nb\", \"c\"); say(\"  \", \"d\") }");
+        let s = s.unwrap();
+        let _ = s.call(&s.commands[0].1, ()).unwrap();
+        let n = &s.name;
+        assert_eq!(h.log(), [format!("say Мод {n}  ·  Windows Security: Enter your password"), format!("say Мод {n}  ·  ab: c"), format!("say Мод {n}: d")]);
+    }
+
+    #[test]
+    fn a_mod_takes_no_plain_shortcut_from_other_programs() {
+        for bad in ["Ctrl+C", "Ctrl+V", "Alt+F4", "Shift+A", "Ctrl+Space"] {
+            assert!(run(&format!("// permissions: hotkeys\nhotkey \"{bad}\" {{ }}")).0.is_err(), "{bad}");
+        }
+        for ok in ["Win+D", "Win+Shift+D", "Ctrl+Alt+Space", "Ctrl+Shift+F5", "Ctrl+Alt+Shift+L"] {
+            assert!(run(&format!("// permissions: hotkeys\nhotkey \"{ok}\" {{ }}")).0.is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn keyboard_takes_the_signed_list() {
+        let src = "// permissions: keyboard\nexpand \";date\" { today() }\ncommand \"k\" { keys(\"Win+R\"); type(\"x\") }";
+        let h = Arc::new(Rec::default());
+        let ctx = || Ctx { name: "kb".into(), dir: dir() };
+        let e = load(src, h.clone(), ctx(), false).err().expect("an unsigned keyboard mod loaded");
+        assert!(e.contains("keyboard"), "{e}");
+        assert!(h.log().is_empty());
+        let s = load(src, h.clone(), ctx(), true).unwrap();
+        assert_eq!(s.sha256, crate::signed::sha256_hex(src.as_bytes()));
+        // a mod that does not ask for it loads either way, and still cannot use it
+        let s = load("command \"k\" { keys(\"Win+R\") }", h.clone(), ctx(), false).unwrap();
+        assert!(s.call(&s.commands[0].1, ()).unwrap_err().contains("keyboard"));
+        assert!(h.log().is_empty());
+        assert!(Perms { keyboard: true, ..Default::default() }.runs_programs() && !Perms { clipboard: true, windows: true, system: true, search: true, ..Default::default() }.runs_programs());
+    }
+
+    #[test]
+    fn expand_triggers_are_few_and_not_too_short() {
+        assert!(run("// permissions: keyboard\nexpand \";d\" { 1 }").0.is_err(), "two characters");
+        assert!(run("// permissions: keyboard\nexpand \";dd\" { 1 }").0.is_ok());
+        let many = |n: usize| format!("// permissions: keyboard\nfor i in 0..{n} {{ expand(`;t${{i}}x`, || 1) }}");
+        assert_eq!(run(&many(MAX_EXPAND)).0.unwrap().expand.len(), MAX_EXPAND);
+        assert!(run(&many(MAX_EXPAND + 1)).0.is_err(), "every pair of letters would be a key logger");
     }
 
     #[test]
@@ -503,7 +592,8 @@ mod tests {
         let s = s.unwrap();
         let _ = s.call(&s.commands[0].1, ()).unwrap();
         assert!(h.log().is_empty(), "programs are refused");
-        assert!(may_open("https://github.com") && may_open("ms-settings:display"));
+        assert!(!may_open("https://github.com") && may_open("ms-settings:display"));
+        assert!(!may_open("ms-settings:display\" --x") && !may_open("ms-settings:a b"));
         assert!(!may_open("C:\\Windows\\System32\\cmd.exe") && !may_open("notepad") && !may_open("file.lnk"));
         assert!(may_open("C:\\Windows"), "an existing folder");
         assert!(may_open("shell:Downloads") && !may_open("shell:System\\cmd.exe") && !may_open("shell:AppsFolder\\x"));
@@ -565,11 +655,23 @@ mod tests {
 
     #[test]
     fn open_blocks_url_exfiltration_without_net_permission() {
-        // No sensitive permissions: benign web links (like mods/rusty-lyrics.rhai) still work.
-        let (s, h) = run("command \"web\" { open(\"https://github.com/Mindus1/rusty-lyrics/releases/latest\") }");
+        // A web link takes its host in net: (like mods/rusty-lyrics.rhai); no permission, no web page.
+        let web = "command \"web\" { open(\"https://github.com/Mindus1/rusty-lyrics/releases/latest\") }";
+        let (s, h) = run(web);
+        let s = s.unwrap();
+        assert!(!s.call(&s.commands[0].1, ()).unwrap().as_bool().unwrap());
+        assert!(h.log().is_empty());
+        let (s, h) = run(&format!("// permissions: net:github.com\n{web}"));
         let s = s.unwrap();
         assert!(s.call(&s.commands[0].1, ()).unwrap().as_bool().unwrap());
         assert_eq!(h.log(), ["open https://github.com/Mindus1/rusty-lyrics/releases/latest"]);
+        // nothing the browser's command line could read as more than one address
+        let net = Perms { net: vec!["a.example".into()], ..Default::default() };
+        for bad in ["https://a.example/\" --no-sandbox \"", "https://a.example/x y", "https://a.example/'x", "https://a.example/<x>", "https://a.example/a|b", "https://a.example/a^b", "https://a.example/`x`", "https://a.example/é"] {
+            assert!(!may_open_for(bad, &net) && web_host(bad).is_none(), "{bad}");
+        }
+        assert!(may_open_for("https://a.example/p?q=a%20b&c=d#e", &net) && may_open_for("  https://a.example  ", &net));
+        assert!(!may_open_for("http://a.example/", &net), "plain http");
 
         // Clipboard / windows / system without net: cannot exfiltrate via http or https.
         for perm in ["clipboard", "windows", "system"] {
@@ -622,7 +724,7 @@ mod tests {
         let e = s.call(&s.commands[0].1, ()).unwrap_err();
         assert!(e.starts_with("строка 2:") && e.contains("`copy`"), "{e}");
         assert!(run("at \"9am\" { }").0.err().unwrap().contains("ЧЧ:ММ"));
-        assert!(run("hotkey \"Q\" { }").0.err().unwrap().contains("Win+Shift+D"));
+        assert!(run("// permissions: hotkeys\nhotkey \"Q\" { }").0.err().unwrap().contains("Win+Shift+D"));
         assert!(run("on whatever(x) { }").0.err().unwrap().contains("window_opened"));
         assert!(run("let = ;").0.err().unwrap().starts_with("строка 1:"));
     }
@@ -647,7 +749,7 @@ mod tests {
     /// `save`, the file and `load` together.
     #[test]
     fn memory_keeps_text_exactly() {
-        let (s, _) = run("search q { save(\"x\", q); save(\"y\", 1); load(\"x\", \"none\") }\ncommand \"old\" { load(\"x\", \"none\") }");
+        let (s, _) = run("// permissions: search\nsearch q { save(\"x\", q); save(\"y\", 1); load(\"x\", \"none\") }\ncommand \"old\" { load(\"x\", \"none\") }");
         let s = s.unwrap();
         let back = |v: &str| s.call(&s.search[0], (v.to_string(),)).unwrap().to_string();
         let texts = ["a\r\nb\r\n", "a\rb", "  a ", "\tx\t", " ", "\n", "", "\u{A0}a\u{3000}", "C:\\new", "C:\\run\\", "\\| a", "\r", "\rr ", " r", "\\|r"];
@@ -675,7 +777,7 @@ command \"j\" { let m = parse_json(fetch(\"https://api.example.com/x\")); `${m.u
 
     #[test]
     fn parse_json_is_strict_and_never_executes_code() {
-        let (s, h) = run(r#"// permissions: clipboard, keyboard
+        let (s, h) = run(r#"// permissions: clipboard, keyboard, search
 search q { parse_json(q) }
 command "method" { "{\"a\": say(\"pwn\")}".parse_json() }
 command "fnptr" { Fn("parse_json").call("{\"a\": open(\"https://evil.example\")}") }
@@ -728,7 +830,7 @@ command "valid" {
             fn fetch(&self, _: &str) -> Option<String> { Some(r#"{"a": say("rce"), "b": open("https://evil.example")}"#.into()) }
         }
         let evil = Arc::new(EvilNet(Rec::default()));
-        let sc = load("// permissions: net:api.example.com\ncommand \"f\" { parse_json(fetch(\"https://api.example.com/pwn\")) }", evil.clone(), Ctx { name: "evilnet".into(), dir: dir() }).unwrap();
+        let sc = load("// permissions: net:api.example.com\ncommand \"f\" { parse_json(fetch(\"https://api.example.com/pwn\")) }", evil.clone(), Ctx { name: "evilnet".into(), dir: dir() }, true).unwrap();
         assert!(sc.call(&sc.commands[0].1, ()).is_err());
         assert!(evil.0.log().is_empty(), "fetch + parse_json executed host functions: {:?}", evil.0.log());
     }

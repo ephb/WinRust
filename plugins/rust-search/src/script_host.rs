@@ -1,5 +1,7 @@
 //! The Win32 side of the mod language (script.rs decides what a mod may do; this only does it). Lives in rs-launcher,
-//! which runs with the user's normal rights: a mod can never reach more than the user's own programs.
+//! which runs with the user's normal rights: a mod can never reach more than the user's own programs. `keys` and
+//! `type` are not filtered here: no list of combinations makes synthetic input safe, so script.rs gives them only to
+//! a mod from the signed list of checked mods, and the store says what they amount to.
 use super::*;
 use script::{Host, Win};
 use std::time::Duration;
@@ -123,12 +125,34 @@ fn busy_share(last: &mut Option<CpuSample>, idle: u64, total: u64, now: Instant)
     share
 }
 
+/// Message boxes of mods open at one time, all mods together.
+const MAX_BOXES: usize = 3;
+
+/// One more of at most `max`: true when there was room (the caller gives the slot back).
+fn take_slot(open: &std::sync::atomic::AtomicUsize, max: usize) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut n = open.load(SeqCst);
+    while n < max {
+        match open.compare_exchange(n, n + 1, SeqCst, SeqCst) {
+            Ok(_) => return true,
+            Err(now) => n = now,
+        }
+    }
+    false
+}
+
 impl Host for WinHost {
     fn open(&self, t: &str) {
         unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(t).as_ptr(), null(), null(), SW_SHOWNORMAL) };
     }
     fn say(&self, title: &str, text: &str) {
+        // a box waits for its OK on the block's own thread; a mod whose timers keep saying things must not bury the screen
+        static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if !take_slot(&OPEN, MAX_BOXES) {
+            return;
+        }
         unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND) };
+        OPEN.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
     fn copy(&self, t: &str) {
         unsafe { set_clip(t) }
@@ -241,6 +265,16 @@ mod tests {
         assert_eq!(super::combo_keys("Alt+F4"), Some(vec![0x12, 0x73]));
         assert_eq!(super::combo_keys("Enter"), Some(vec![0x0D]));
         assert_eq!(super::combo_keys("Ctrl+Nope"), None);
+    }
+
+    #[test]
+    fn only_a_few_message_boxes_at_a_time() {
+        let open = std::sync::atomic::AtomicUsize::new(0);
+        assert!((0..super::MAX_BOXES).all(|_| super::take_slot(&open, super::MAX_BOXES)));
+        assert!(!super::take_slot(&open, super::MAX_BOXES) && !super::take_slot(&open, super::MAX_BOXES));
+        assert_eq!(open.load(std::sync::atomic::Ordering::SeqCst), super::MAX_BOXES, "a refused box takes no slot");
+        open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(super::take_slot(&open, super::MAX_BOXES));
     }
 
     #[test]

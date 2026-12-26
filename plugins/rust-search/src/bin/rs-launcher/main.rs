@@ -20,6 +20,8 @@ mod quick;
 mod script;
 #[path = "../../signed.rs"]
 mod signed;
+#[path = "../../checked.rs"]
+mod checked;
 #[path = "../../store_win.rs"]
 mod store_win;
 #[path = "../../issue_win.rs"]

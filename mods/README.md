@@ -7,7 +7,9 @@ Mods add your own features to WinRust: hotkeys, search commands, timers, reactio
 Open Start: **Mod store** is pinned at the top and opens the store window (typing `mods` in the search card, Alt+Space / Win+S, opens it too). Every mod in this folder is a card, checked ones first; the tabs show all, checked or installed mods, and typing searches names, descriptions and authors:
 
 - **✓ Checked by a moderator**: a WinRust moderator reviewed this exact file and signed it. WinRust verifies the signature and the file's hash before installing; a file changed after the review loses the mark and is refused.
-- **Not checked**: in the catalog but not reviewed yet. You are warned before installing.
+- **Not checked**: in the catalog but not reviewed yet. You are warned before installing. A mod that can start programs is not installed unchecked at all: a command mod (`.txt`), and a script mod that asks for `keyboard`.
+
+> **In this build the store is switched off.** The catalog is not signed yet, so nothing is listed or downloaded from it (`DOWNLOADS_ENABLED` in `common/src/store/gate.rs`). The window shows the mods in your mods folder; they keep working and can be removed there. To use a mod from this folder, copy its file into `%APPDATA%\WinRust\mods\` yourself after reading it.
 
 **Install** shows what the mod is, who made it and which permissions it asks for, and asks first; **Remove** takes it away. An installed script mod has two small buttons: its **log** (what it printed, its errors) and its **settings**. Installed mods live in `%APPDATA%\WinRust\mods\`; the search card picks up changes the next time it opens.
 
@@ -27,7 +29,7 @@ A script mod is a `.rhai` file: the WinRust mod language, [Rhai](https://rhai.rs
 // name: Battery guard
 // author: your-github-name
 // description: warns when the battery runs low, shows it on the bar
-// permissions: system
+// permissions: system, messages, hotkeys
 
 every 1.min {
     if battery() < 15 { say(`Battery ${battery()}%`) }
@@ -46,7 +48,7 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 
 | Block | Runs |
 |---|---|
-| `hotkey "Win+Shift+D" { ... }` | on a global shortcut |
+| `hotkey "Win+Shift+D" { ... }` | on a global shortcut: with `Win`, or with two of `Ctrl`, `Alt`, `Shift` (not `Ctrl+C` or `Alt+F4`) · needs `hotkeys` |
 | `command "Copy date" { ... }` | from a row in the search card (type part of the name) |
 | `every 5.min { ... }` | again and again (`30.sec`, `5.min`, `2.hours`; at least 1 second) |
 | `at "09:00" { ... }` | once a day at that time |
@@ -57,8 +59,8 @@ The head comment (`name`, `author`, `description`, `permissions`) is shown in th
 | `on search_opened { ... }` | when the search card opens (Run, Win+R, does not count). The block gets nothing: not what is typed. A `say` box takes the keyboard, which closes the card |
 | `on search_closed { ... }` | when the search card closes, or turns into Run |
 | `widget "Name" 30.sec { "text" }` | the block's text (or drawing, below) shows on the bar, refreshed at that interval (5 s if left out) |
-| `search q { [ ... ] }` | adds rows to the search card for the typed text `q`: return a string, an array of strings, or maps `#{title: "...", subtitle: "...", copy: "..."}` / `#{title: "...", open: "https://..."}` |
-| `expand ";mail" { "me@example.com" }` | typing the trigger replaces it with the block's text · needs `keyboard` |
+| `search q { [ ... ] }` | adds rows to the search card for the typed text `q` (the block sees everything typed there) · needs `search`. Return a string, an array of strings, or maps `#{title: "...", subtitle: "...", copy: "..."}` / `#{title: "...", open: "https://..."}` |
+| `expand ";mail" { "me@example.com" }` | typing the trigger (3 characters or more, at most 64 triggers in a mod) replaces it with the block's text · needs `keyboard` |
 
 ### Drawn widgets
 
@@ -85,8 +87,8 @@ At most 8 parts; an unknown part is left out. The colours come from the theme, s
 
 | Function | | Permission |
 |---|---|---|
-| `say(text)`, `say(title, text)` | a message box | |
-| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a safe document/media file. Never a program, installer or script: returns `false`. When a mod also declares `clipboard`, `windows`, `system` or `net:`, web URLs must be `https://` to a host listed in `net:` | |
+| `say(text)`, `say(title, text)` | a message box; its title starts with the mod's file name, and only a few are open at a time | `messages` |
+| `open(target)` | a web page (`https://...`), a Settings page (`ms-settings:...`), a shell folder (`shell:Downloads`, a name only), a folder or a safe document/media file. Never a program, installer or script: returns `false`. A web page opens only over `https://` and only on a host listed in `net:`, without blanks or quotes in the address | `net:host` for web pages |
 | `now()`, `today()`, `time()` | `"2026-11-29 12:34:56"`, `"2026-11-29"`, `"12:34"` | |
 | `setting(key, default)` | a value the user can change: the store's settings button opens the mod's settings file. It comes back as the kind of value `default` is: a number, `true` / `false`, an array or a map, else text. So compare it with `5` or `true`, not with `"5"` or `"true"`. Where a number or `true` / `false` is expected and the user wrote something else, it stays text | |
 | `save(key, value)`, `load(key, default)` | the mod's own memory, kept between restarts; `load` goes by the kind of `default` too | |
@@ -98,7 +100,7 @@ At most 8 parts; an unknown part is left out. The colours come from the theme, s
 | `w.move(x, y, width, height)` | | `windows` |
 | `cpu()`, `ram()`, `battery()` | percent (battery `-1` without one) | `system` |
 | `play_pause()`, `next_track()`, `previous_track()`, `volume_up()`, `volume_down()`, `mute()` | | `system` |
-| `keys("Ctrl+V")` | presses a combo | `keyboard` |
+| `keys("Ctrl+V")` | presses a combo, any combo, in whatever window is in front | `keyboard` |
 | `type(text)` | types text into the window in front | `keyboard` |
 | `fetch(url)` | the text of an https page, only from hosts in the permission (redirects are not followed); `parse_json(text)` turns JSON into a map | `net:host` |
 
@@ -107,12 +109,26 @@ Everything else is plain Rhai: `let`, `if`, `for`, `while`, functions (`fn name(
 ### Permissions
 
 ```rust
-// permissions: clipboard, windows, system, keyboard, net:api.open-meteo.com api.github.com
+// permissions: clipboard, windows, system, search, messages, hotkeys, net:api.open-meteo.com api.github.com
 ```
 
-Without a permission its functions stop the block with a clear error. The store shows the permissions before installing, and moderators check that a mod uses them for what it says.
+Without a permission its functions stop the block with a clear error (a `hotkey`, `search` or `expand` block without its permission stops the mod from loading). The store shows the permissions before installing, and moderators check that a mod uses them for what it says.
 
-What a script mod can never do: start programs, read or write files (beyond its own settings, memory and log), load other code, reach hosts it did not declare, run as administrator. A runaway loop is stopped.
+| Permission | The mod can |
+|---|---|
+| *(none)* | add its own commands to the search card, run timers, show widgets on the bar, keep its own settings / memory / log, open Settings pages, shell folders, folders and safe documents |
+| `clipboard` | read and change the clipboard |
+| `windows` | see, switch, move and close windows |
+| `system` | read CPU, memory and battery; press the media and volume keys |
+| `search` | see everything you type into the search card |
+| `messages` | show message boxes on top of other windows |
+| `hotkeys` | take key combinations in every program |
+| `net:host ...` | read from those hosts (`fetch`) and open pages on them in your browser (`open`) |
+| `keyboard` | **press any keys and type text into any window as if you did.** That is everything you can do from the keyboard, including starting programs: `Win+R`, a command line, `Enter` |
+
+`keyboard` is not a sandboxed permission and is not treated as one. A mod that declares it is loaded only while its file is, byte for byte, in the signed list of checked mods (`verified.txt` + `verified.sig`); this is checked every time the mod is loaded, not only when it is installed. Edit such a mod, or write your own with `keyboard`, and it stays out with a message until that exact file is signed (`scripts\sign-mods.ps1` with the key this build trusts).
+
+What a script mod without `keyboard` cannot do: start programs, read or write files (beyond its own settings, memory and log), load other code, reach hosts it did not declare, run as administrator. A runaway loop is stopped.
 
 ### Errors
 
@@ -128,14 +144,14 @@ command Restart Explorer = taskkill /f /im explorer.exe
 startup Clipboard tool = ditto.exe
 ```
 
-Commands run like the Run box (Win+R) with your normal rights: unlike scripts they can start any program, so they get a closer review.
+Commands run like the Run box (Win+R) with your normal rights: unlike scripts they can start any program, and a `startup` line does so at every sign-in. The store therefore installs a command mod only as the copy a moderator signed, and shows every command line before you agree. A `.txt` file you put into the mods folder yourself runs as it is: that folder is yours, treat it like the Startup folder.
 
 Key names (both formats): modifiers `Win`, `Ctrl`, `Alt`, `Shift` (at least one for a hotkey), then a letter, a digit, `F1`–`F24`, `Space`, `Enter`, `Tab`, `Esc`, arrows, `Home`, `End`, `Insert`, `Delete`. A combo another program already holds is skipped.
 
 ## Publishing a mod
 
 1. Open a pull request that adds your file to this folder (`name.rhai` or `name.txt`: letters, digits, `-`, `_`) and one line to [`index.txt`](index.txt): `name.rhai | Name | What it does | your-github-name`. CI checks that the catalog and the files match and that every script loads.
-2. A moderator reviews the code. Accepted mods are merged and signed: they appear in everyone's store with **✓ Checked by a moderator**, no WinRust update needed.
+2. A moderator reviews the code. Accepted mods are merged and signed: they appear in everyone's store with **✓ Checked by a moderator**, no WinRust update needed. Not every file in this folder is signed: `verified.txt` lists the ones that are.
 
 ### For moderators
 

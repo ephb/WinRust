@@ -22,7 +22,7 @@ pub enum Mod {
 }
 
 pub fn dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\mods"))
+    crate::launch::roaming_app_data_dir().map(|a| a.join(r"WinRust\mods"))
 }
 
 /// Every mod line of every file, files in name order. Bad lines are skipped.
@@ -61,19 +61,22 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
 
 // ---------- the store ----------
 
-/// Where the store reads the catalog and the mod files: the repository's `mods/` folder on main.
-pub const STORE: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/mods/";
-pub const HOWTO: &str = "https://github.com/HuhDept/WinRust/blob/main/mods/README.md";
+/// Where the store reads the catalog and the mod files: the `mods/` folder of this fork (`store::REPO`), never another
+/// project's. Nothing is read from there while `store::DOWNLOADS_ENABLED` is false.
+pub const STORE: &str = "https://raw.githubusercontent.com/ephb/WinRust/hardened/mods/";
+pub const HOWTO: &str = "https://github.com/ephb/WinRust/blob/hardened/mods/README.md";
 
-/// Where the app store reads its index: the repository's `store/` folder on main.
-pub const STORE_APPS: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/";
+/// Where the app store reads its index: the fork's `store/` folder.
+pub const STORE_APPS: &str = "https://raw.githubusercontent.com/ephb/WinRust/hardened/store/";
 
 /// Remote deny list for the store (blocked commit/hash pairs).
-pub const DENY_LIST: &str = "https://raw.githubusercontent.com/HuhDept/WinRust/main/store/deny.txt";
+pub const DENY_LIST: &str = "https://raw.githubusercontent.com/ephb/WinRust/hardened/store/deny.txt";
 
-/// The app store's index (approved projects), downloaded on demand.
+/// The app store's index (approved projects), downloaded on demand: only the lines that pin a repository, a full
+/// commit and a checksum. None while the stores are disabled.
 pub fn store_apps_catalog() -> Option<Vec<crate::store::IndexEntry>> {
-    fetch(&format!("{STORE_APPS}index.txt")).map(|t| crate::store::parse_index(&t))
+    crate::store::check().ok()?;
+    fetch(&format!("{STORE_APPS}index.txt")).map(|t| crate::store::approved(&t))
 }
 
 /// One line of `mods/index.txt`: `file.txt | Name | What it does | Author` (author optional).
@@ -102,25 +105,22 @@ pub fn safe_file(f: &str) -> bool {
     f.strip_suffix(".txt").or_else(|| f.strip_suffix(".rhai")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-/// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 15 s at most).
+/// A text file over HTTPS (`store::net`: no window, 15 s and 1 MiB at most, the system's own curl.exe). No redirects:
+/// they would reach hosts a mod did not declare. This is also a script mod's `fetch`, so it does not ask the stores'
+/// switch; what belongs to a store asks it before calling this.
 pub fn fetch(url: &str) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    // -g: no {a,b} / [1-9] globbing; no redirects: both would reach hosts a mod did not declare
-    let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "0", "--max-time", "15", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    crate::store::net::get(url, crate::store::net::MAX_TEXT, 15, 0).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// Raw bytes of a file over HTTPS (curl, 120 s at most). None on failure. Follows redirects, which every file of a GitHub
-/// release starts with, and only to HTTPS: the caller compares the bytes with a pinned SHA-256.
+/// Raw bytes of a file over HTTPS (120 s and `store::net::MAX_DOWNLOAD` at most). None on failure. Follows redirects,
+/// which every file of a GitHub release starts with, and only to HTTPS: the caller compares the bytes with a pinned SHA-256.
 pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
-    use std::os::windows::process::CommandExt;
-    let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
-    let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
-    o.status.success().then_some(o.stdout)
+    crate::store::net::get(url, crate::store::net::MAX_DOWNLOAD, 120, 5)
 }
 
+/// The mod store's catalog. None while the stores are disabled.
 pub fn catalog() -> Option<Vec<Entry>> {
+    crate::store::check().ok()?;
     fetch(&format!("{STORE}index.txt")).map(|t| parse_index(&t))
 }
 
@@ -151,7 +151,7 @@ pub const MAX_WIDGET_CHARS: usize = 40;
 
 /// %LOCALAPPDATA%\WinRust\widgets.txt, shared between rs-launcher (writer) and topbar (reader).
 pub fn widgets_file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("WinRust").join(WIDGETS_FILE))
+    crate::launch::local_app_data_dir().map(|a| a.join("WinRust").join(WIDGETS_FILE))
 }
 
 /// One widget's line kept to the limits: a text cut to `MAX_WIDGET_CHARS` characters, a drawn one (`parts`) to its own limits.
@@ -206,7 +206,7 @@ pub fn install(file: &str, text: &str) -> Result<Vec<Mod>, String> {
 
 pub fn remove(file: &str) -> Result<(), String> {
     let d = dir().filter(|_| safe_file(file)).ok_or("bad name")?;
-    std::fs::remove_file(d.join(file)).map_err(|e| e.to_string())
+    crate::secure::user_remove_file(&d.join(file)).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

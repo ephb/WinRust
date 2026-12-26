@@ -1,6 +1,7 @@
 // name: Rusty lyrics
 // author: Mindus1
 // description: two lines of synced Spotify lyrics on the bar; needs the Rusty lyrics program
+// permissions: net:github.com
 
 // The program half: https://github.com/Mindus1/rusty-lyrics (a script mod cannot draw two lines or see the song).
 // Start it once: from then on WinRust starts it at sign-in. It makes this mod's settings file

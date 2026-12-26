@@ -90,6 +90,10 @@ pub(crate) unsafe fn load_mods(h: HWND) {
 
 /// The script mods, loaded again only when a file is new or changed (loading runs the script's top level). A script that
 /// fails to load says why once, and stays out until it is edited.
+///
+/// Each file is read and compared with the signed list of checked mods every time (`checked.rs`), not only when the
+/// store installed it: a mod that asks for `keyboard` runs only while its bytes are the signed ones, and a loaded
+/// mod whose file changed under the same time stamp is loaded again from what is there now.
 pub(crate) unsafe fn load_scripts() {
     let Some(d) = winrust_common::mods::dir() else { return };
     let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = fs::read_dir(&d).into_iter().flatten().flatten()
@@ -98,14 +102,24 @@ pub(crate) unsafe fn load_scripts() {
         .collect();
     files.sort();
     let old = st(|s| std::mem::take(&mut s.scripts));
+    let signed_list = checked::list();
     let mut out = vec![];
     for (p, t) in files {
-        if let Some(keep) = old.iter().find(|o| o.0 == p && o.1 == t) {
+        let src = fs::read_to_string(&p).map_err(|e| e.to_string());
+        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // a loaded mod stays only as the same bytes, and one that can start programs only while the signed list of
+        // this moment still names it (a newer list may have dropped it)
+        let same = |sc: &Option<std::sync::Arc<script::Script>>| match (sc, &src) {
+            (Some(sc), Ok(src)) => sc.sha256 == signed::sha256_hex(src.as_bytes()) && (!sc.perms.runs_programs() || checked::has(&signed_list, &file, src.as_bytes())),
+            (Some(_), Err(_)) => false,
+            (None, _) => true, // it failed and said why: out until the file is edited
+        };
+        if let Some(keep) = old.iter().find(|o| o.0 == p && o.1 == t && same(&o.2)) {
             out.push(keep.clone());
             continue;
         }
         let ctx = script::Ctx { name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), dir: d.clone() };
-        let loaded = fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|src| script::load(&src, std::sync::Arc::new(script_host::WinHost), ctx));
+        let loaded = src.and_then(|src| script::load(&src, std::sync::Arc::new(script_host::WinHost), ctx, checked::has(&signed_list, &file, src.as_bytes())));
         match loaded {
             Ok(sc) => out.push((p, t, Some(std::sync::Arc::new(sc)))),
             Err(e) => {

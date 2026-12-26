@@ -113,7 +113,7 @@ mod tests {
     fn script(name: &str, src: &str) -> Script {
         let dir = crate::script::tests::dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
-        load(src, Arc::new(NullHost), Ctx { name: name.into(), dir }).unwrap()
+        load(src, Arc::new(NullHost), Ctx { name: name.into(), dir }, false).unwrap()
     }
     fn write(f: PathBuf, text: impl AsRef<[u8]>) {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
