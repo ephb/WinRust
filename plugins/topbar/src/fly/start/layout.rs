@@ -124,8 +124,8 @@ pub(super) static BORN: Mutex<Option<std::collections::HashMap<String, u64>>> = 
 
 pub(super) fn born_of(path: &str) -> u64 {
     let file = if let Some(id) = path.strip_prefix(r"shell:AppsFolder\") {
-        let (Some((family, _)), Some(base)) = (id.split_once('!'), std::env::var_os("LOCALAPPDATA")) else { return 0 };
-        PathBuf::from(base).join("Packages").join(family)
+        let (Some((family, _)), Some(base)) = (id.split_once('!'), winrust_common::launch::local_app_data_dir()) else { return 0 };
+        base.join("Packages").join(family)
     } else {
         return 0;
     };

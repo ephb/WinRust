@@ -68,16 +68,18 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         7 => {
             // the default is Windows' own display language: the choice file goes away, the reload follows Windows
-            if let Some(f) = std::env::var_os("ProgramData").map(|p| std::path::PathBuf::from(p).join("WinRust").join("lang.txt")) {
-                _ = std::fs::remove_file(f);
+            // a shared file of %ProgramData%\WinRust: emptied in place (an empty one reads as missing), so it keeps
+            // its owner and access list for the other programs, and nothing is deleted by a plain path there
+            if let Some(dir) = i18n::style::data_dir() && let Ok(open) = winrust_common::secure::Dir::open_trusted(&dir) && open.info("lang.txt").is_ok() {
+                _ = open.write_in_place("lang.txt", b"");
             }
             i18n::reload_lang();
             InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
         }
         // the Bar menu section: its order, lock and hints, nothing else
         9 => {
-            _ = std::fs::remove_file(crate::barmenu::file());
-            _ = std::fs::remove_file(crate::arrange::lock_file());
+            _ = crate::trusted::remove_file(crate::barmenu::file());
+            _ = crate::trusted::remove_file(crate::arrange::lock_file());
             crate::arrange::LOCK.store(0xFF, Relaxed);
             off!(Opt::NoMenuHints);
         }
@@ -104,8 +106,8 @@ pub(super) unsafe fn reset_everything() {
     crate::set_power_shown(true);
     crate::set_stick(false);
     crate::tiler::stop();
-    _ = std::fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
-    _ = std::fs::remove_file(crate::arrange::lock_file());
+    _ = crate::trusted::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
+    _ = crate::trusted::remove_file(crate::arrange::lock_file());
     crate::arrange::LOCK.store(0xFF, Relaxed);
     second::set_enabled(true);
     second::invalidate();

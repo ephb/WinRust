@@ -244,7 +244,7 @@ pub fn context_menu(x: i32) {
             Some(B::SideBySide) => crate::arrange::arrange(B::SideBySide),
             Some(B::ShowDesktop) => winrust_common::desktop::toggle(),
             // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
-            Some(B::TaskMgr) => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
+            Some(B::TaskMgr) => open(&wide(&crate::trusted::system32("taskmgr.exe").to_string_lossy())),
             Some(B::Lock) => crate::arrange::set_locked(!crate::arrange::locked()),
             Some(B::BarSettings) => crate::open_bar_settings(),
             Some(B::QuickSettings) => crate::fly::toggle(crate::fly::Kind::Quick),
@@ -252,7 +252,7 @@ pub fn context_menu(x: i32) {
             Some(B::Personalization) => open(&wide("ms-settings:personalization")),
             Some(B::DiskCleaner) => open_cleaner(),
             // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
-            Some(B::Hardware) => _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
+            Some(B::Hardware) => _ = crate::trusted::run_as_user("rundll32", &["shell32.dll,Control_RunDLL", "hotplug.dll"]),
             Some(B::Opacity) => {
                 let steps = i18n::style::OPACITIES;
                 let next = steps.iter().position(|&v| v == op).map_or(0, |k| (k + 1) % steps.len());

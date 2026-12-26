@@ -103,6 +103,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `tray/msg.rs` | `Shell_NotifyIcon` tray icon message parsing and updates. |
 | `tray/order.rs` | tray icon clicks, bar vs overflow ordering, and persisted overflow order. |
 | `tray/proc.rs` | tray host window procedure, appbar queries, and icon bounds. |
+| `trusted.rs` | Windows' tools, our other programs and the user's folders, asked of Windows and never of the environment (`tool`, `system32`, `installed`, `appdata`), and the bar's file calls in the user's folders (`write`, `remove_file`, `create_dir_all`, `read`: link-safe when the bar is elevated). Use these instead of `std::env::var("SystemRoot" / "ProgramFiles" / "APPDATA")`, a bare program name, or `std::fs::write` on a settings file. `clean_env` gives a child of an elevated bar a fresh environment. `save_link` writes a pin's .lnk (never `IPersistFile::Save` on a path in the user's folders from new code). |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `week.rs` | the week number of a date by the region's rule (pure, tested) |
 | `widgets/net.rs` | the network speed: adapter counters read on a worker. |

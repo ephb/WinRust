@@ -5,20 +5,19 @@ use super::*;
 
 /// The junk remover (purge, installed on request): lists what it would delete and asks for YES in its own elevated console.
 pub(crate) fn purge_installed() -> bool {
-    std::env::var_os("ProgramFiles").is_some_and(|pf| PathBuf::from(pf).join(r"purge\purge.exe").is_file())
+    crate::trusted::installed(r"purge\purge.exe").is_some()
 }
 
+/// Both tools are asked for with "runas" (they need admin rights and ask for them), and only from the real Program
+/// Files folder: never from where %ProgramFiles% of the bar's environment points.
 pub(super) unsafe fn open_purge() {
-    if let Some(pf) = std::env::var_os("ProgramFiles") {
-        let exe = PathBuf::from(pf).join(r"purge\purge.exe");
+    if let Some(exe) = crate::trusted::installed(r"purge\purge.exe") {
         ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide("--ask").as_ptr(), null(), SW_SHOWNORMAL);
     }
 }
 
 pub(super) unsafe fn open_cleaner() {
-    let Some(pf) = std::env::var_os("ProgramFiles") else { return };
-    let exe = PathBuf::from(pf).join(r"rtaskmgr\rs-du.exe");
-    if exe.is_file() {
+    if let Some(exe) = crate::trusted::installed(r"rtaskmgr\rs-du.exe") {
         ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide("C: --clean --ask").as_ptr(), null(), SW_SHOWNORMAL);
     }
 }
@@ -26,11 +25,37 @@ pub(super) unsafe fn open_cleaner() {
 pub(super) unsafe extern "system" fn find_launcher(h: HWND, lp: LPARAM) -> i32 {
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32).max(0) as usize;
-    if String::from_utf16_lossy(&cls[..n]) == "rs_launcher" {
+    // the window class is a name any program can give its window: the launcher is the one whose program is ours
+    if String::from_utf16_lossy(&cls[..n]) == "rs_launcher" && is_our_launcher(&exe_of(h), &launcher_places()) {
         *(lp as *mut HWND) = h;
         return 0;
     }
     1
+}
+
+/// Where rs-launcher.exe is installed: Program Files, next to the bar itself, or the per-user install's folder.
+fn launcher_places() -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from(winrust_common::launch::program_files_dir()).join(r"rs-search\rs-launcher.exe")];
+    v.extend(std::env::current_exe().ok().map(|p| p.with_file_name("rs-launcher.exe")));
+    v.push(crate::trusted::local_appdata().join(r"plugin-launcher\bin\rs-launcher.exe"));
+    v
+}
+
+/// The window's program is one of the installed launchers: Win+R, Win+S and the search key hand the keyboard to it,
+/// so a window that only has the launcher's class name must not get it.
+fn is_our_launcher(image: &str, places: &[PathBuf]) -> bool {
+    !image.is_empty() && places.iter().any(|p| p.is_absolute() && image.eq_ignore_ascii_case(&p.to_string_lossy()))
+}
+
+#[test]
+fn only_an_installed_launcher_is_handed_the_keyboard() {
+    let places = [PathBuf::from(r"C:\Program Files\rs-search\rs-launcher.exe"), PathBuf::from(r"C:\Users\me\AppData\Local\plugin-launcher\bin\rs-launcher.exe")];
+    assert!(is_our_launcher(r"c:\program files\rs-search\RS-LAUNCHER.exe", &places));
+    assert!(is_our_launcher(r"C:\Users\me\AppData\Local\plugin-launcher\bin\rs-launcher.exe", &places));
+    for other in [r"C:\Users\me\Downloads\rs-launcher.exe", r"C:\Program Files\rs-search\rs-launcher.exe.evil.exe", "rs-launcher.exe", ""] {
+        assert!(!is_our_launcher(other, &places), "{other}");
+    }
+    assert!(!is_our_launcher("rs-launcher.exe", &[PathBuf::from("rs-launcher.exe")]));
 }
 
 /// Asks the running rs-launcher to show itself by sending the message its Alt+Space hotkey produces.
@@ -48,14 +73,11 @@ pub(super) unsafe fn open_launcher() -> bool {
 
 /// Opens Windows Terminal when its app execution alias exists, falling back to PowerShell.
 pub(crate) unsafe fn open_terminal() {
-    let wt = std::env::var_os("LOCALAPPDATA")
-        .map(|b| PathBuf::from(b).join(r"Microsoft\WindowsApps\wt.exe"))
+    let wt = Some(crate::trusted::local_appdata().join(r"Microsoft\WindowsApps\wt.exe"))
         .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())); // an app alias: is_file() cannot follow it
     let target = match wt {
         Some(p) => p.to_string_lossy().into_owned(),
-        None => std::env::var_os("SystemRoot")
-            .map(|r| PathBuf::from(r).join(r"System32\WindowsPowerShell\v1.0\powershell.exe").to_string_lossy().into_owned())
-            .unwrap_or_else(|| "powershell.exe".into()),
+        None => winrust_common::launch::system_program("powershell.exe"),
     };
     open(&wide(&target));
 }
@@ -93,17 +115,17 @@ pub(super) unsafe fn start_menu(cx: i32) {
     let head = (null_mut(), "\u{E700}", t!("Пуск", "Start", ja: "開始", pt: "Iniciar", zh: "启动", es: "Iniciar", fr: "Démarrer", tr: "Başlat", tw: "開始", uk: "Пуск").to_string(), String::new());
     fly::menu(cx, Some(head), items, move |i| {
         let Some(&to) = targets.get(i) else { return };
-        let quiet = |c: &mut Command| { let _ = c.creation_flags(NO_WINDOW).spawn(); };
+        let quiet = |tool: &str, args: &[&str]| { crate::trusted::run_hidden(tool, args); };
         match to {
             "!term" => open_terminal(),
             "!run" => run_box(),
             "!desktop" => winrust_common::desktop::toggle(),
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
-            "!lock" => if ask_power(0) { quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])) },
+            "!lock" => if ask_power(0) { quiet("rundll32", &["user32.dll,LockWorkStation"]) },
             "!sleep" => if ask_power(1) { fly::sleep_now() },
-            "!hibernate" => if ask_power(4) { quiet(Command::new("shutdown").arg("/h")) },
-            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::Restart.shutdown_args().unwrap_or(&["/r", "/t", "0"]))) },
-            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { quiet(Command::new("shutdown").args(winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"]))) },
+            "!hibernate" => if ask_power(4) { quiet("shutdown", &["/h"]) },
+            "!restart" => if ask_power(2) && !(update && crate::mac::power_with_update(true)) { quiet("shutdown", winrust_common::power::Action::Restart.shutdown_args().unwrap_or(&["/r", "/t", "0"])) },
+            "!shutdown" => if ask_power(3) && !(update && crate::mac::power_with_update(false)) { quiet("shutdown", winrust_common::power::Action::ShutDown.shutdown_args().unwrap_or(&["/s", "/t", "0"])) },
             _ => open(&wide(to)),
         }
     });
@@ -132,7 +154,7 @@ pub(super) unsafe fn handle_appcommand(hwnd: HWND, cmd: u32) -> bool {
         APPCOMMAND_MEDIA_STOP => { quick::media(3); true }
         APPCOMMAND_MEDIA_PLAY => { quick::media(4); true }
         APPCOMMAND_MEDIA_PAUSE => { quick::media(5); true }
-        APPCOMMAND_LAUNCH_APP2 => { open(&wide("calc.exe")); true }
+        APPCOMMAND_LAUNCH_APP2 => { open(&wide(&crate::trusted::system32("calc.exe").to_string_lossy())); true }
         APPCOMMAND_LAUNCH_APP1 => { open(&wide(winrust_common::THIS_PC)); true }
         APPCOMMAND_LAUNCH_MAIL => { open(&wide("mailto:")); true }
         APPCOMMAND_BROWSER_SEARCH => open_launcher(),

@@ -41,7 +41,8 @@ const HALF_SHAPE: u32 = 6;
 static NO_VULKAN: AtomicBool = AtomicBool::new(false);
 
 /// Draws with DirectX 12 or Metal only, for a machine whose Vulkan driver crashes. Call it before the first window or
-/// [`Headless`](crate::headless::Headless). The environment variable `WGPU_BACKEND` still wins. Added for WinRust.
+/// [`Headless`](crate::headless::Headless). In a debug build the environment variable `WGPU_BACKEND` still wins.
+/// Added for WinRust.
 pub fn avoid_vulkan() {
     NO_VULKAN.store(true, Ordering::Relaxed);
 }
@@ -52,6 +53,13 @@ static ONE_CARD: AtomicBool = AtomicBool::new(false);
 /// Vulkan drives it, DirectX 12 is not started only to be asked for its cards too, which keeps tens of MB. Added for WinRust.
 pub fn one_card() {
     ONE_CARD.store(true, Ordering::Relaxed);
+}
+
+/// Whether the `WGPU_*` environment variables are obeyed: in a debug build only. A released program may run with more
+/// rights than whoever set its environment (WinRust's bar from an administrator's logon task), and those variables
+/// choose the graphics backend, the shader compiler DLL and a folder to load Direct3D from.
+fn env_overrides() -> bool {
+    cfg!(debug_assertions)
 }
 
 /// Device and queue, shared by all windows.
@@ -76,12 +84,17 @@ impl Gpu {
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }
-        wgpu::Instance::new(desc.with_env())
+        // The shader compiler that ships with Windows (d3dcompiler_47.dll), named outright. wgpu's default first
+        // tries to load `dxcompiler.dll` by its bare name, which no Windows has: the search for it runs on through
+        // the folders of PATH, and a DLL of that name in one of them would be loaded into this process.
+        desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        desc.backend_options.dx12.agility_sdk = None;
+        wgpu::Instance::new(if env_overrides() { desc.with_env() } else { desc })
     }
 
     /// The device for drawing without a window. Added for WinRust, see [`one_card`].
     pub(crate) fn headless() -> Result<Self, String> {
-        let chosen = NO_VULKAN.load(Ordering::Relaxed) || std::env::var_os("WGPU_BACKEND").is_some();
+        let chosen = NO_VULKAN.load(Ordering::Relaxed) || (env_overrides() && std::env::var_os("WGPU_BACKEND").is_some());
         if ONE_CARD.load(Ordering::Relaxed) && !chosen {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = wgpu::Backends::VULKAN;

@@ -37,7 +37,7 @@ static SAVED: AtomicBool = AtomicBool::new(true); // LIST holds nothing that the
 static ASKED: Mutex<Vec<Rem>> = Mutex::new(Vec::new()); // the due ones a dialog is open for; they stay in LIST until it is answered
 
 fn file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("topbar-reminders.txt")
+    crate::trusted::appdata().join("topbar-reminders.txt")
 }
 
 /// None: the file is there but cannot be read, so it must not be replaced.

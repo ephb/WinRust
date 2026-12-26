@@ -78,7 +78,10 @@ pub(crate) fn command_line(argv: &[String]) -> bool {
     // `topbar --claude-hooks on|off`: run with the user's rights by the settings window and the uninstaller
     if argv.get(1).is_some_and(|a| a == "--claude-hooks") {
         let exe = std::env::current_exe().ok().filter(|_| argv.get(2).is_some_and(|a| a == "on"));
-        let done = hooks::path().ok_or_else(|| "USERPROFILE is not set".to_string()).and_then(|p| hooks::write(&p, exe.as_deref().and_then(|e| e.to_str())));
+        // Only with the user's own rights (see hooks.rs): started elevated, nothing is written. The file's place comes
+        // from the environment and the folder is the user's, so an administrator's write there could be led elsewhere.
+        let allowed = if winrust_common::secure::elevated() { Err(format!("--claude-hooks: {}", std::io::Error::from_raw_os_error(5))) } else { Ok(()) };
+        let done = allowed.and_then(|()| hooks::path().ok_or_else(|| "USERPROFILE is not set".to_string())).and_then(|p| hooks::write(&p, exe.as_deref().and_then(|e| e.to_str())));
         if let Err(e) = done {
             unsafe { crate::MessageBoxW(std::ptr::null_mut(), crate::wide(&e).as_ptr(), crate::wide("topbar").as_ptr(), 0x30) };
             std::process::exit(1);

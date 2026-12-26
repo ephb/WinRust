@@ -4,7 +4,7 @@
 //! ended (Task Manager, taskkill, Stop-Process) stays closed: they get the taskbar back and nothing more. A bar that keeps
 //! dying is given up after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar
 //! then stays. What each try did goes to `%LOCALAPPDATA%\reshell\log.txt`.
-use std::{io::{self, Write}, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
+use std::{io, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
 use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
 
 const MAX_RESTARTS: u32 = 3;
@@ -147,7 +147,7 @@ fn recover(topbar: &Path, end: End, restart: bool) -> String {
     if !restart {
         return format!("{done}, bar left closed");
     }
-    let start = match Command::new("schtasks").args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
+    let start = match Command::new(crate::tool("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
         Ok(s) if s.success() => "bar started by its task".to_string(),
         task => {
             let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn(); // detached: the bar outlives this call
@@ -164,9 +164,9 @@ fn shown(r: &io::Result<ExitStatus>) -> String {
 fn log(line: &str) {
     let mut t = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(crate::data_dir().join("log.txt")) {
-        let _ = writeln!(f, "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {line}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    }
+    // link-safe when reshell runs elevated, and started anew past 1 MiB instead of growing for ever
+    let text = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} {line}\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let _ = winrust_common::secure::user_append(&crate::data_dir().join("log.txt"), text.as_bytes(), 1 << 20);
 }
 
 #[cfg(test)]

@@ -77,8 +77,8 @@ fn read() -> windows::core::Result<Option<Vec<Note>>> {
 type Stamp = [Option<(SystemTime, u64)>; 2];
 
 fn stamp() -> Stamp {
-    let Some(root) = std::env::var_os("LOCALAPPDATA") else { return [None; 2] };
-    let dir = std::path::PathBuf::from(root).join(r"Microsoft\Windows\Notifications");
+    let Some(root) = winrust_common::launch::local_app_data_dir().filter(|p| p.is_absolute()) else { return [None; 2] };
+    let dir = root.join(r"Microsoft\Windows\Notifications");
     ["wpndatabase.db", "wpndatabase.db-wal"].map(|name| {
         let file = dir.join(name).metadata().ok()?;
         Some((file.modified().ok()?, file.len()))

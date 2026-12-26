@@ -88,13 +88,18 @@ fn save() {
             (o.w as isize, o.pid, o.before.showCmd, [r.left, r.top, r.right, r.bottom])
         }).collect(),
     });
-    let _ = std::fs::write(file(), store::format(&saved));
+    let _ = crate::trusted::write(file(), store::format(&saved));
 }
 
 /// At the bar's start: the choice from last time, and the places of windows a killed bar left tiled.
 pub(crate) fn load() {
     let Ok(text) = std::fs::read_to_string(file()) else { return };
-    let saved = store::parse(&text);
+    let mut saved = store::parse(&text);
+    // The window list is a file any program of the user can write. An elevated bar does not act on it: it would move
+    // or resize windows (also other elevated ones) a normal program may not touch. The settings are still taken.
+    if winrust_common::secure::elevated() {
+        saved.wins.clear();
+    }
     STATE.with_borrow_mut(|s| {
         (s.mode, s.gap, s.ratio) = (saved.mode, saved.gap, saved.ratio.clamp(RATIO.0, RATIO.1));
         s.order = saved.wins.into_iter().map(|(w, pid, show, [left, top, right, bottom])| {

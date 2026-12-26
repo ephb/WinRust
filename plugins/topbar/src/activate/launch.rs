@@ -4,7 +4,10 @@ pub(crate) unsafe fn close_window(w: HWND) {
     if PostMessageW(w, WM_CLOSE, 0, 0) == 0 {
         let mut pid = 0u32;
         GetWindowThreadProcessId(w, &mut pid);
-        ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
+        // by its full path in System32: a bare name is searched for, and what is found would get admin rights
+        if let Some(taskkill) = crate::trusted::tool("taskkill") {
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&taskkill.to_string_lossy()).as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);
+        }
     }
 }
 
@@ -158,8 +161,8 @@ pub(crate) unsafe fn open(path: &[u16]) {
     // cannot start it, and only an Explorer with the user's token opens its shell address (#1244).
     if let Some(id) = aumid {
         if !packaged(&id) {
-            let explorer = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
-            if winrust_common::launch::executable_args(&explorer, &[&p]) {
+            let explorer = winrust_common::launch::system_program("explorer.exe");
+            if winrust_common::launch::executable_args(std::path::Path::new(&explorer), &[&p]) {
                 return;
             }
         } else if activate_app(&id) {
@@ -172,13 +175,26 @@ pub(crate) unsafe fn open(path: &[u16]) {
         winrust_common::launch::program(&p);
         return;
     }
-    // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell with the
-    // desktop user's normal token. ShellExecuteW from here would inherit this bar's admin rights, and an elevated app
-    // cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
-    // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
-    // host and does not become a shell or raise a taskbar.
-    if Command::new("explorer.exe").arg(&p).spawn().is_err() {
+    // Everything else through explorer.exe: it hands paths, shortcuts, shell addresses and URIs to the shell. With an
+    // argument and no explorer shell running, explorer.exe hands the target to its COM host and does not become a shell
+    // or raise a taskbar. An elevated bar starts that Explorer with the desktop user's normal token, or not at all
+    // (`executable_args`): one with the bar's admin rights would open a document, a script or a link with them when no
+    // normal shell is there to take it over. Explorer by its full path, never a name to search for.
+    let explorer = winrust_common::launch::system_program("explorer.exe");
+    if !winrust_common::launch::executable_args(std::path::Path::new(&explorer), &[&p]) && shell_may_open(winrust_common::secure::elevated()) {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
+}
+
+/// When Explorer could not be started the shell opens the target with this process's own token: only a bar that is
+/// not elevated may do that.
+pub(super) fn shell_may_open(elevated: bool) -> bool {
+    !elevated
+}
+
+#[test]
+fn an_elevated_bar_never_opens_a_target_with_its_own_token() {
+    assert!(shell_may_open(false));
+    assert!(!shell_may_open(true));
 }
 
