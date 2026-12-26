@@ -258,3 +258,44 @@ unsafe fn webp(bmp: HBITMAP) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     (lines == h && image_webp::WebPEncoder::new(&mut out).encode(&rgb, w as u32, h as u32, image_webp::ColorType::Rgb8).is_ok()).then_some(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GDI+ writes the picture into memory: the bytes are a whole file of the asked kind.
+    #[test]
+    fn a_bitmap_is_encoded_in_memory_as_png_jpg_and_webp() {
+        unsafe {
+            let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
+            inp.GdiplusVersion = 1;
+            assert_eq!(GdiplusStartup(&mut tok, &inp, null_mut()), 0);
+            let dc = GetDC(null_mut());
+            let bmp = CreateCompatibleBitmap(dc, 8, 6);
+            ReleaseDC(null_mut(), dc);
+            assert!(!bmp.is_null());
+            let png = encode_bytes(bmp, "png").expect("png");
+            assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) && png.ends_with(&[b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
+            let jpg = encode_bytes(bmp, "jpg").expect("jpg");
+            assert!(jpg.starts_with(&[0xFF, 0xD8]) && jpg.ends_with(&[0xFF, 0xD9]));
+            let webp = encode_bytes(bmp, "webp").expect("webp");
+            assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
+            DeleteObject(bmp);
+        }
+    }
+
+    /// A picture never replaces a file that is there: the series goes on to the next free name.
+    #[test]
+    fn a_series_of_pictures_takes_free_names_and_overwrites_nothing() {
+        let dir = std::env::temp_dir().join(format!("winrust-shot-series-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = write_series(&dir, "Shot", "png", b"one").expect("first");
+        let second = write_series(&dir, "Shot", "png", b"two").expect("second");
+        assert_eq!(first, dir.join("Shot.png"));
+        assert_eq!(second, dir.join("Shot (2).png"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert_eq!(write_new(&first, b"three").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
