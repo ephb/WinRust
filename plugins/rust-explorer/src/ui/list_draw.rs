@@ -182,7 +182,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if let Some((dir, fname, fdir)) = fetch {
                 icon = icon_soon(GetParent(list), &dir, i, &fname, fdir);
             }
-            let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| st.dir.join(&name))) };
+            let clip = if hdr || !clipcue::any() { clipcue::NONE } else { clipcue::state(&ST.with_borrow(|st| crate::exact::row_path(&st.dir, &name))) };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
             let right = columns_right(cr.right);

@@ -181,7 +181,7 @@ fn row_icon_with(cell: &RefCell<State>, i: usize, resolve: impl FnOnce(&PathBuf,
         Some(Err(idx)) => return idx,
         None => return -1,
     };
-    let idx = resolve(&dir.join(&name), is_dir);
+    let idx = resolve(&crate::exact::row_path(&dir, &name), is_dir);
     if let Ok(mut st) = cell.try_borrow_mut() {
         apply_row_icon(&mut st, &dir, i, &name, is_dir, idx);
     }

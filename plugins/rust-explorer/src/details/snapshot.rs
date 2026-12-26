@@ -87,10 +87,10 @@ pub(super) fn snapshot() -> Info {
         if sel.count > 1 {
             let mut fields = vec![];
             if sel.bytes > 0 { fields.push(Field { cap: size_label(), val: size_text(sel.bytes) }); }
-            let icon = if *icon >= 0 { *icon } else { info_icon(&dir.join(name), *is_dir) };
+            let icon = if *icon >= 0 { *icon } else { info_icon(&crate::exact::row_path(&dir, name), *is_dir) };
             return Info { path: dir, name: selected_title(sel.count), fields, icon, can_props: false, pic: false, stamp: (0, 0) };
         }
-        let path = dir.join(name);
+        let path = crate::exact::row_path(&dir, name);
         let display = shown_name(name, false);
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(display);
         // pictures and icons show their own image; never decode virtual (zip / portable) entries

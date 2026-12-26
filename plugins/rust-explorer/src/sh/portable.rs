@@ -134,7 +134,7 @@ pub fn portable_rows(dir: &PathBuf) -> Option<Vec<(String, bool)>> {
     let it = ITEMS.with_borrow(|m| m.get(dir).cloned()).or_else(|| { portable_devices(); ITEMS.with_borrow(|m| m.get(dir).cloned()) })?;
     unsafe {
         Some(children(&it)?.iter().filter_map(|c| {
-            let shown = name_of(c, SIGDN_NORMALDISPLAY)?;
+            let shown = name_of(c, SIGDN_NORMALDISPLAY).filter(|n| crate::exact::one_name(n))?; // a row is one name below `dir`
             use windows::Win32::System::SystemServices::SFGAO_FOLDER;
             let folder = c.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.0 & SFGAO_FOLDER.0 != 0);
             ITEMS.with_borrow_mut(|m| m.insert(dir.join(&shown), c.clone()));

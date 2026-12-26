@@ -48,7 +48,7 @@ pub(super) fn icon_soon(h: HWND, dir: &Path, i: usize, name: &str, is_dir: bool)
     }
     // asked once: the row is marked, and unmarked by forget_asked when the rows are replaced
     if mark_asked(dir, i, name) && !ask((wm::LISTING.current(), h as isize, dir.to_path_buf(), i, name.to_string(), is_dir)) {
-        let icon = icon_of(&dir.join(name), is_dir); // no worker
+        let icon = icon_of(&crate::exact::row_path(dir, name), is_dir); // no worker
         store_row_icon(dir, i, name, is_dir, icon);
         return icon;
     }
@@ -94,7 +94,7 @@ fn ask(a: Ask) -> bool {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         loop {
             let (_, h, dir, i, name, is_dir) = WORK.next(|| wm::LISTING.current());
-            let icon = icon_of(&dir.join(&name), is_dir);
+            let icon = icon_of(&crate::exact::row_path(&dir, &name), is_dir);
             let found = Box::into_raw(Box::new(Found { dir, i, name, is_dir, icon }));
             if PostMessageW(h as HWND, WM_ICON, found as usize, 0) == 0 { drop(Box::from_raw(found)); }
         }

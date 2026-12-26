@@ -28,6 +28,7 @@ mod everything;
 mod handlers;
 use handlers::*;
 mod zipx; // our own ZIP engine (deflate, inflate, container)
+mod zone; // the mark of a downloaded archive goes onto every file that comes out of it
 mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
 mod in_use; mod exact; // exact: files whose name an ordinary path cannot say
 mod progress; // the Windows 11 style file-operation dialog: percentage, speed, remaining time, Pause / Resume and Cancel

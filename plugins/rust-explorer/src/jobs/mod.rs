@@ -260,6 +260,8 @@ pub(crate) use delete::{recycle_modal};
 use delete::{recycle_with};
 #[cfg(test)]
 use under::Under;
+#[cfg(test)]
+mod marks_tests;
 pub use volume::{copy};
 pub(crate) use volume::{clear_seek_cache, seek_penalty, long_path};
 #[cfg(test)]

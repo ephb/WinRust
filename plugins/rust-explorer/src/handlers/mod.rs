@@ -34,10 +34,26 @@ pub(super) unsafe fn look(row: usize) {
     });
 }
 
+thread_local! { static NO_FILES: std::cell::RefCell<(PathBuf, bool)> = const { std::cell::RefCell::new((PathBuf::new(), false)) }; }
+
+/// The rows of `dir` are no files on disk: entries of an archive, things on a phone, the shares of a server. Nothing is
+/// read by path for them (pictures, previews): the names come from the archive or the other side. Asked for every row,
+/// so the answer for the folder shown is kept.
+pub(crate) fn no_files_in(dir: &Path) -> bool {
+    NO_FILES.with_borrow_mut(|(known, no_files)| {
+        if known != dir {
+            *no_files = zipx::split_zip(dir).is_some() || sh::is_portable(&dir.to_path_buf()) || unc_server(dir).is_some();
+            *known = dir.to_path_buf();
+        }
+        *no_files
+    })
+}
+
 /// Has the picture of row `i` made, unless it was asked for already.
 fn ask_picture(dir: &Path, r: &mut Row, i: usize) {
     if r.thumb != -2 || r.hdr { return; }
     r.thumb = -1;
+    if no_files_in(dir) { return; } // an archive's entry: its name is no path to read a picture from
     thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: crate::exact::row_path(dir, &r.name), make: false });
 }
 

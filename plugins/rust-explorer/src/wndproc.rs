@@ -257,7 +257,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                                 }
                             }
                         }
-                        (st.list, st.main_list, row, time.map(|t| (dir.join(&name), t)))
+                        (st.list, st.main_list, row, time.map(|t| (crate::exact::row_path(&dir, &name), t)))
                     });
                     if let Some((path, time)) = known {
                         remember_size(&path, time, n); // the next listing shows it at once

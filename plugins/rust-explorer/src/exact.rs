@@ -83,8 +83,18 @@ pub(crate) fn show_name(name: &OsStr) -> String {
     })
 }
 
-/// The file of a row of `dir`, see `show_name`.
+/// `name` is one plain file name: joined to a folder it is a file in that folder. Not `..`, not `a\b`, not `C:` or
+/// `C:x` (which `join` takes for another place altogether).
+pub(crate) fn one_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == name)
+}
+
+/// The file of a row of `dir`, see `show_name`. The rows of a folder are plain names; search results, the shared desktop
+/// and This PC have whole paths. Anything else (a name out of an archive, from a server or a phone that would lead out
+/// of `dir`) is no file at all.
 pub(crate) fn row_path(dir: &Path, name: &str) -> PathBuf {
+    if !one_name(name) && !Path::new(name).is_absolute() { return dir.join("?"); }
     let plain = dir.join(name);
     if !name.contains('\u{FFFD}') { return plain; }
     let mut parts = name.split('\u{FFFD}');
@@ -148,6 +158,22 @@ mod tests {
         assert!(symlink_metadata(&src).is_err());
         assert!(symlink_metadata(d.0.join("bar. ")).is_err());
         assert_eq!(std::fs::read_to_string(d.0.join("bar")).unwrap(), "dot");
+    }
+
+    #[test]
+    fn a_row_name_never_leads_out_of_its_folder() {
+        let dir = Path::new(r"C:\a\b.zip");
+        for ok in ["x.txt", "x", "..x", "x..", "a b", "2024-01-01 12:00:00.jpg", "::{645FF040-5081-101B-9F08-00AA002F954E}", "bad\u{FFFD}D83D"] {
+            assert!(one_name(ok), "{ok}");
+            assert_eq!(row_path(dir, ok).parent(), Some(dir), "{ok}");
+        }
+        for bad in ["..", ".", "", r"..\x", "a/b", r"a\b", "C:", "C:x", r"\x", "/x", "x/", r"x\"] {
+            assert!(!one_name(bad), "{bad}");
+            assert_eq!(row_path(dir, bad), dir.join("?"), "{bad}");
+        }
+        // search results and the shared desktop name their files in full
+        assert_eq!(row_path(dir, r"D:\found\x.txt"), Path::new(r"D:\found\x.txt"));
+        assert_eq!(row_path(dir, r"\\server\share\x"), Path::new(r"\\server\share\x"));
     }
 
     #[test]
