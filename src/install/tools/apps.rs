@@ -121,9 +121,14 @@ pub(crate) fn db_install() -> Result<(), String> {
 }
 
 pub(crate) fn db_uninstall() -> Result<(), String> {
+    // An exe that cannot be started (damaged, or an antivirus holds it) is replaced by the copy in this installer: the
+    // undo file is in ProgramData, not next to the exe. On failure the exe and the undo file stay, so it can be repeated.
     let exe = db_dir().join("debloat.exe");
     if exe.is_file() {
-        out(&exe.display().to_string(), &["--undo"])?; // on failure the exe and the undo file stay, so it can be repeated
+        match helper_or_payload(&exe, "debloat.exe", &[], &["--undo"]) {
+            Helper::Done => {}
+            Helper::Failed(e) | Helper::Broken(e) => return Err(e),
+        }
     }
     tool_remove("debloat.exe", &db_dir(), None);
     Ok(())

@@ -98,7 +98,11 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             repaint();
         }
         (_, ID_UPDATE) => {
-            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(format!("{}/latest", update::BASE)).spawn();
+            // the browser gets the desktop user's token, or the page is not opened (`launch::url`): the installer is
+            // elevated and starts nothing of the user's with its own rights
+            if i18n::install::UPDATES_ENABLED {
+                let _ = winrust_common::launch::url(&format!("{}/latest", update::BASE));
+            }
         }
         (_, ID_SHORTCUTS) => {
             let _ = winrust_common::shortcuts::open_tool(None);
@@ -207,10 +211,13 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
             ask(hwnd, Dialog { title: title.into(), text, ok: ok.into(), danger, act: Act::InstallAll });
         }
         (3, ID_DEFAULT_APPS) => {
-            // the installer runs elevated: explorer.exe opens Settings as the desktop user; one click there sets the default
+            // the installer runs elevated: Settings opens as the desktop user (explorer.exe with that user's token, never
+            // one started with ours); one click there sets the default
             // RegisteredApplications keeps the English name in every UI language
             let uri = winrust_common::settings::default_apps_uri("WinRust Notepad");
-            let _ = Command::new(winrust_common::launch::system_program("explorer.exe")).arg(uri).spawn();
+            if winrust_common::settings::is_settings_uri(&uri) {
+                let _ = winrust_common::launch::executable_args(Path::new(&winrust_common::launch::system_program("explorer.exe")), &[&uri]);
+            }
         }
         (3, ID_BACK) => {
             reset_selection();

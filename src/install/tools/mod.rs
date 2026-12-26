@@ -2,6 +2,7 @@
 use crate::*;
 
 mod apps;
+mod close;
 mod wintools;
 
 pub(crate) use apps::*;
@@ -86,11 +87,21 @@ pub(crate) fn db_dir() -> PathBuf {
     program_files().join("debloat")
 }
 
+/// Ends the running copies of a tool before its exe is replaced or removed. wintools is asked to close instead: its
+/// windows can hold unsaved work (see `close.rs`).
+fn end(exe: &Path) {
+    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("wintools.exe")) {
+        close::ask_to_close(exe);
+    } else {
+        i18n::proc::kill_exe(exe);
+    }
+}
+
 /// Copies `exe` out of the payload into `dir` (an update: the running copy is killed first) and adds the Start Menu shortcut `lnk`.
 pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(), String> {
     with_payload(&[exe], |d| {
         let dst = dir.join(exe);
-        i18n::proc::kill_exe(&dst);
+        end(&dst);
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         put(&d.join(exe), &dst)?;
         if let Some(n) = lnk {
@@ -106,6 +117,6 @@ pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     if let Some(n) = lnk {
         let _ = fs::remove_file(start_lnk(n));
     }
-    i18n::proc::kill_exe(&dir.join(exe));
+    end(&dir.join(exe));
     soft(&dir.display().to_string(), retry(|| fs::remove_dir_all(dir)));
 }

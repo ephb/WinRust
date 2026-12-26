@@ -1,6 +1,27 @@
 //! Check that a registry export belongs to one folder verb before replaying it.
 const HEADER: &str = "Windows Registry Editor Version 5.00";
 
+/// A registry export is replayed with the installer's rights (`reg import`), after a check that reads it line by
+/// line. That check is only worth something while it and reg.exe agree on what a line and a key section are, so text
+/// on which they could disagree is refused outright:
+/// - a carriage return that is not part of a CR LF line end (key names and string values may contain one; a parser
+///   that ends a line there would see a second section the check never looked at);
+/// - any other control character (a tab is the only one a .reg file needs).
+fn plain_text(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !text.char_indices().any(|(i, c)| match c {
+        '\r' => bytes.get(i + 1) != Some(&b'\n'),
+        '\n' | '\t' => false,
+        c => c.is_control(),
+    })
+}
+
+/// A key section is `[` + key path + `]` and nothing else. A key name may itself contain brackets; such a line cannot
+/// be told from one that hides a second section, so it is refused.
+fn plain_section(section: &str) -> bool {
+    !section.contains(['[', ']'])
+}
+
 pub(crate) fn export_sid(data: &[u8], verb: &str) -> Option<String> {
     let bytes = data.strip_prefix(&[0xff, 0xfe])?;
     let (pairs, extra) = bytes.as_chunks::<2>();
@@ -9,6 +30,9 @@ pub(crate) fn export_sid(data: &[u8], verb: &str) -> Option<String> {
     }
     let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let text = String::from_utf16(&words).ok()?;
+    if !plain_text(&text) {
+        return None;
+    }
     let mut lines = text.lines();
     if lines.next() != Some(HEADER) {
         return None;
@@ -18,7 +42,7 @@ pub(crate) fn export_sid(data: &[u8], verb: &str) -> Option<String> {
     let mut found_root = false;
     for line in lines {
         let Some(section) = line.trim_start().strip_prefix('[') else { continue };
-        let section = section.trim_end().strip_suffix(']')?;
+        let section = section.trim_end().strip_suffix(']').filter(|s| plain_section(s))?;
         let head = section.get(..hku.len())?;
         if !head.eq_ignore_ascii_case(hku) {
             return None;
@@ -66,6 +90,9 @@ pub(crate) fn retarget(data: &[u8], user: &str, verb: &str) -> Result<Vec<u8>, S
     }
     let words: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let text = String::from_utf16(&words).map_err(|e| e.to_string())?;
+    if !plain_text(&text) {
+        return Err(winrust_common::t!("invalid registry key section", "invalid registry key section", tw: "登錄機碼區段無效", uk: "неприпустимий розділ ключа реєстру", es: "sección de clave del Registro no válida").into());
+    }
 
     let old_root = format!(r"HKEY_CURRENT_USER\{verb}");
     let root = format!(r"HKEY_USERS\{user}\{verb}");
@@ -77,7 +104,7 @@ pub(crate) fn retarget(data: &[u8], user: &str, verb: &str) -> Result<Vec<u8>, S
     let mut found_root = false;
     for line in lines {
         if let Some(section) = line.trim_start().strip_prefix('[') {
-            let section = section.trim_end().strip_suffix(']').ok_or(winrust_common::t!("invalid registry key section", "invalid registry key section", tw: "登錄機碼區段無效", uk: "неприпустимий розділ ключа реєстру", es: "sección de clave del Registro no válida"))?;
+            let section = section.trim_end().strip_suffix(']').filter(|s| plain_section(s)).ok_or(winrust_common::t!("invalid registry key section", "invalid registry key section", tw: "登錄機碼區段無效", uk: "неприпустимий розділ ключа реєстру", es: "sección de clave del Registro no válida"))?;
             let suffix = [&root, &old_root].iter().find_map(|prefix| {
                 let head = section.get(..prefix.len())?;
                 let tail = &section[prefix.len()..];
@@ -191,6 +218,31 @@ mod tests {
             let source = export(&format!("[{key}]"));
             assert!(retarget(&source, SID, VERB).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn rejects_text_a_line_based_check_and_reg_exe_could_read_differently() {
+        let root = format!(r"HKEY_CURRENT_USER\{VERB}");
+        let hklm = r"HKEY_LOCAL_MACHINE\SOFTWARE\Example";
+        for (what, sections) in [
+            // a key whose name holds a bracket and a lone carriage return: one line here, two sections to a parser that ends lines at CR
+            ("lone CR in a key name", format!("[{root}]\r\n[{root}\\x]\r[{hklm}]\r\n\"Debugger\"=\"x\"")),
+            ("brackets in a key name", format!("[{root}]\r\n[{root}\\x][{hklm}]")),
+            ("an opening bracket in a key name", format!("[{root}]\r\n[{root}\\a[b]")),
+            ("lone CR in a value", format!("[{root}]\r\n@=\"a\r[{hklm}]\"")),
+            ("a control character", format!("[{root}]\r\n@=\"a\u{0}b\"")),
+            ("a vertical tab as a line break", format!("[{root}]\u{b}[{hklm}]")),
+        ] {
+            let source = export(&sections);
+            assert!(retarget(&source, SID, VERB).is_err(), "{what}");
+            let as_user = export(&sections.replace("HKEY_CURRENT_USER", &format!(r"HKEY_USERS\{SID}")));
+            assert_eq!(export_sid(&as_user, VERB), None, "{what}");
+            let result = restore_export::<()>(&source, SID, VERB, |_| panic!("staged"), || panic!("cleared key"), |_| panic!("imported"));
+            assert!(result.is_err(), "{what}");
+        }
+        // what a real export holds still passes: CR LF line ends, tabs, values that span lines
+        let plain = export(&format!("[{root}]\r\n@=\"open\"\r\n\"Multi\"=hex(7):61,00,\\\r\n  00,00\r\n\r\n[{root}\\command]\r\n@=\"\\\"C:\\\\x.exe\\\" \\\"%1\\\"\"\t"));
+        assert!(retarget(&plain, SID, VERB).is_ok());
     }
 
     #[test]
