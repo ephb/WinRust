@@ -26,6 +26,8 @@ if ((Get-Content "$root\Cargo.toml" -Raw) -notmatch "(?m)^version = `"$([regex]:
 $head = git rev-parse HEAD
 $branch = git branch --show-current
 if (-not $branch) { throw 'not on a branch' }
+# only the branch that changes through reviewed pull requests: a work branch is whatever its last push made it
+if ($branch -ne 'hardened') { throw "releases are cut from hardened, not from $branch" }
 $remote = "$(git ls-remote origin "refs/heads/$branch")".Split("`t")[0]
 if ($remote -ne $head) { throw "$branch on GitHub is not this commit: push or pull first" }
 if (git tag --list $Version) { throw "tag $Version already exists" }

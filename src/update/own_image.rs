@@ -8,7 +8,7 @@
 //! administrators can write. Also a test target (std, windows-sys and `secure::random_hex` only).
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
@@ -70,7 +70,57 @@ impl Drop for Staged {
 /// The prefix and suffix of the staged copies, for `sweep` to find one that a killed run left behind.
 pub(crate) const STAGED_NAME: (&str, &str) = ("self-", ".tmp");
 
+/// Staged copies that a killed run left in `dir`: a copy in use is younger than this.
+pub(crate) fn sweep_staged(dir: &Path) {
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
+        if old && name.starts_with(STAGED_NAME.0) && name.ends_with(STAGED_NAME.1) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Reads until `buf` is full or the file ends.
+fn fill(f: &mut fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
+}
+
+/// Whether `dst` (the installed copy, in a folder only administrators can write) already holds the bytes of the own
+/// exe, read through the locked handle. The installer asks this after every install: without it each time would
+/// write a whole copy of itself just to find that nothing has to change. A `dst` that is missing or unreadable is
+/// "not the same"; an own exe that cannot be read is an error.
+pub(crate) fn same_as(dst: &Path) -> Result<bool, String> {
+    let mut own = open_locked()?;
+    let Ok(mut other) = fs::File::open(dst) else { return Ok(false) };
+    let len = |f: &fs::File| f.metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
+    if len(&other).is_none() || len(&own) != len(&other) {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (vec![0u8; 65_536], vec![0u8; 65_536]);
+    loop {
+        let n = fill(&mut own, &mut a).map_err(|e| e.to_string())?;
+        let Ok(m) = fill(&mut other, &mut b) else { return Ok(false) };
+        if n != m || a[..n] != b[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+    }
+}
+
 pub(crate) fn stage(dir: &Path) -> Result<Staged, String> {
+    sweep_staged(dir);
     let mut src = open_locked()?;
     let staged = Staged(dir.join(format!("{}{}{}", STAGED_NAME.0, winrust_common::secure::random_hex(), STAGED_NAME.1)));
     let err = |e: std::io::Error| format!("{}: {e}", staged.path().display());
@@ -103,8 +153,29 @@ mod tests {
         let staged = stage(&dir).unwrap();
         let copy = staged.path().to_path_buf();
         assert!(fs::read(&copy).unwrap() == fs::read(&me).unwrap());
+        assert_eq!(same_as(&copy), Ok(true), "an installed copy with the same bytes needs no new one");
+        let other = dir.join("other.exe");
+        let mut bytes = fs::read(&me).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&other, &bytes).unwrap();
+        assert_eq!(same_as(&other), Ok(false), "same length, one byte differs");
+        fs::write(&other, b"short").unwrap();
+        assert_eq!(same_as(&other), Ok(false));
+        assert_eq!(same_as(&dir.join("missing.exe")), Ok(false));
+        assert_eq!(same_as(&dir), Ok(false), "a folder is not a copy");
         drop(staged);
         assert!(!copy.exists(), "the copy does not outlive its use");
+        // a copy a killed run left is found by its name and age; a young one may be in use
+        let left = dir.join(format!("{}left{}", STAGED_NAME.0, STAGED_NAME.1));
+        fs::write(&left, b"x").unwrap();
+        sweep_staged(&dir);
+        assert!(left.exists() && other.exists());
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for f in [&left, &other] {
+            fs::OpenOptions::new().write(true).open(f).unwrap().set_modified(long_ago).unwrap();
+        }
+        sweep_staged(&dir);
+        assert!(!left.exists() && other.exists(), "only staged copies go");
         fs::remove_dir_all(&dir).unwrap();
     }
 

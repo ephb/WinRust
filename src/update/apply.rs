@@ -21,15 +21,13 @@ pub(super) fn sweep() {
         if name.strip_prefix("update-").is_some_and(|pid| pid.parse::<u32>().is_ok()) {
             let _ = fs::remove_dir_all(e.path());
         }
-        // what a version check or an install left when it was killed; a check that is running now is younger than this
+        // what a version check left when it was killed; a check that is running now is younger than this
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
         if old && name.starts_with(CHECK_DIR) {
             let _ = fs::remove_dir_all(e.path());
         }
-        if old && name.starts_with(own_image::STAGED_NAME.0) && name.ends_with(own_image::STAGED_NAME.1) {
-            let _ = fs::remove_file(e.path());
-        }
     }
+    own_image::sweep_staged(&home());
 }
 
 pub(super) fn sync_arp_version(version: &str) {

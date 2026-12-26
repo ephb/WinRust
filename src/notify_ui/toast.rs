@@ -77,8 +77,12 @@ fn register_toast() {
 /// installed, or at `WinRust Updater.exe` when Settings is removed.
 /// In a build that does not update itself a registration left by an older install is removed instead.
 pub(crate) fn refresh_toast_if_registered() {
-    if out("reg", &["query", PROTO_KEY]).is_ok() || out("reg", &["query", AUMID_KEY]).is_ok() {
-        if i18n::install::UPDATES_ENABLED { register_toast() } else { unregister_toast() }
+    if !i18n::install::UPDATES_ENABLED {
+        // Not only when this process sees one: approved with another administrator's password, the installer's own
+        // HKCU is that administrator's, and the registration to remove is in the signed-in user's.
+        unregister_toast();
+    } else if out("reg", &["query", PROTO_KEY]).is_ok() || out("reg", &["query", AUMID_KEY]).is_ok() {
+        register_toast();
     }
 }
 

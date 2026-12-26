@@ -147,9 +147,10 @@ pub(crate) fn sync_updater_presence(source_exe: &Path) {
     // together with the `winrust-update:` address that started it.
     if i18n::install::settings_installed() || !UPDATES_ENABLED {
         let _ = fs::remove_file(&lnk);
+        // the copy that was moved aside while it ran goes as soon as it can: no later update run sweeps it up here
+        let old = PathBuf::from(format!("{}.old", upd_exe.display()));
+        let _ = fs::remove_file(&old);
         if upd_exe.is_file() && fs::remove_file(&upd_exe).is_err() {
-            let old = PathBuf::from(format!("{}.old", upd_exe.display()));
-            let _ = fs::remove_file(&old);
             let _ = fs::rename(&upd_exe, &old);
         }
         notify_ui::refresh_toast_if_registered();
@@ -197,6 +198,11 @@ pub(super) fn register_watch_task() -> Result<(), String> {
 }
 
 pub(super) fn enable() -> Result<(), String> {
+    if !UPDATES_ENABLED {
+        // First, before anything below can fail and return: the task of an older install runs that install's updater
+        // as SYSTEM every hour, and it would put that project's releases back over this build.
+        remove_watch_task();
+    }
     let me = env::current_exe().map_err(|e| e.to_string())?;
     fs::create_dir_all(home()).map_err(|e| e.to_string())?;
     let same = me.canonicalize().ok().zip(self_exe().canonicalize().ok()).is_some_and(|(a, b)| a == b);
@@ -205,9 +211,12 @@ pub(super) fn enable() -> Result<(), String> {
     // the copy in Program Files (which "Installed apps" runs to uninstall) is never a newer one from somewhere else.
     let newer = fs::read_to_string(version_file()).ok().filter(|s| UPDATES_ENABLED && self_exe().is_file() && marker_outdated(current(), s));
     if !same && newer.is_none() {
-        // not `me` by path: the folder this installer was started from is the user's (see own_image.rs)
-        let own = own_image::stage(&home())?;
-        place_own(own.path(), &self_exe(), &put)?;
+        // not `me` by path: the folder this installer was started from is the user's (see own_image.rs). Compared
+        // first, through the same kind of handle: this runs after every install and the copy is the whole installer.
+        if !own_image::same_as(&self_exe())? {
+            let own = own_image::stage(&home())?;
+            place_own(own.path(), &self_exe(), &put)?;
+        }
         // installed by hand over an older release (or fresh install with no marker yet): keep version.txt current (#836)
         let marker = version_file();
         let existing = fs::read_to_string(&marker).ok();
