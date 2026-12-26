@@ -6,8 +6,9 @@
 //! was in it, a file in it that is not an administrator's is removed, and when that cannot be done nothing is read
 //! or written. Everything then goes through the open folder: no path is looked up a second time.
 use crate::catalog::Group;
+use crate::tools::program_data;
 use std::{io, path::{Path, PathBuf}};
-use winrust_common::{launch, secure::{self, Dir, MachineDir}};
+use winrust_common::secure::{self, Dir, MachineDir};
 
 const FOLDER: &str = "winrust-debloat";
 /// No undo file comes near this; a longer one is not debloat's.
@@ -20,13 +21,14 @@ fn machine_dir(parent: &Path) -> MachineDir<'_> {
 
 /// Where the undo file of `g` is, for messages. Never opened by this path.
 pub(crate) fn path(g: Group) -> PathBuf {
-    PathBuf::from(launch::program_data_dir()).join(FOLDER).join(g.file())
+    program_data().unwrap_or_default().join(FOLDER).join(g.file())
 }
 
 /// The undo folder, made safe (see the module text). With `create` false a missing folder stays missing (`NotFound`).
 /// `PermissionDenied` without administrator rights.
 pub(crate) fn open(create: bool) -> io::Result<Dir> {
-    let parent = PathBuf::from(launch::program_data_dir());
+    // not the known-folder call: that one follows the SystemDrive variable of whoever started this process
+    let parent = program_data()?;
     let top = Dir::open_trusted(&parent)?;
     if !create {
         top.info(FOLDER)?;
@@ -41,8 +43,7 @@ pub(crate) fn open(create: bool) -> io::Result<Dir> {
 
 /// The group was applied: its undo file is there, in a folder and from a hand that can be trusted. Needs no rights.
 pub(crate) fn applied(g: Group) -> bool {
-    let parent = PathBuf::from(launch::program_data_dir());
-    machine_dir(&parent).trusted() && secure::admin_owned(&parent, &Path::new(FOLDER).join(g.file()))
+    program_data().is_ok_and(|parent| machine_dir(&parent).trusted() && secure::admin_owned(&parent, &Path::new(FOLDER).join(g.file())))
 }
 
 /// The text of an undo file; `NotFound` when there is none.
@@ -192,7 +193,7 @@ pub(crate) mod tests {
     #[test]
     fn status_needs_a_folder_only_administrators_can_change() {
         // whatever is on this machine: without the folder, or with one a user could have made, nothing counts as applied
-        let parent = PathBuf::from(launch::program_data_dir());
+        let parent = program_data().unwrap();
         if !machine_dir(&parent).trusted() {
             for g in [Group::Base, Group::Defender, Group::Vbs] {
                 assert!(!applied(g));
