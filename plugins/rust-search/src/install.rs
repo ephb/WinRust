@@ -63,8 +63,9 @@ pub(crate) fn task_script(drives: &[char], exe: &str, sid: &str) -> String {
 /// Runs `rs --serve` for every fixed NTFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
 /// a SYSTEM task must never run a binary from a user-writable folder). The installing user gets the pipes.
 pub(crate) fn install() -> Result<(), String> {
-    // the installer passes the signed-in user's SID when UAC was answered with another administrator
-    let (sid, who) = match env::var(winrust_common::reg::SID_ENV).ok().filter(|s| winrust_common::reg::valid_sid(s)) {
+    // the installer passes the signed-in user's SID when UAC was answered with another administrator; the value counts
+    // only when it names the user signed in to this session (`reg::target_user_sid`): the pipes are opened to that SID
+    let (sid, who) = match winrust_common::reg::target_user_sid() {
         Some(sid) => (sid, String::new()),
         None => {
             let who = ps(&whoami_script(&winrust_common::launch::system_program("whoami")))?;
