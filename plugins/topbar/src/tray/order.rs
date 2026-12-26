@@ -18,7 +18,12 @@ pub(super) unsafe fn post_icon(hwnd: HWND, uid: u32, cb: u32, ver: u32, ev: u32)
     post_icon_at(hwnd, uid, cb, ver, ev, pt);
 }
 
+/// The one place an icon's owner is told of the mouse. Window, message and id are what some program wrote into a tray
+/// message, so the bar posts only an application message, and only where it may (trust.rs).
 pub(super) unsafe fn post_icon_at(hwnd: HWND, uid: u32, cb: u32, ver: u32, ev: u32, pt: POINT) {
+    if !trust::callback_ok(cb) || !trust::window_ok(hwnd) {
+        return;
+    }
     if ver >= 4 {
         PostMessageW(hwnd, cb, packed_position(pt), (ev | (uid & 0xffff) << 16) as isize);
     } else {
@@ -102,7 +107,7 @@ pub(crate) fn drag_shown(key: &str, target: &str) {
     // "show every icon": what is on the bar need not be in the list yet
     let keys: Vec<String> = TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect());
     move_registered(&mut cur, keys, key, target);
-    let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
+    let _ = winrust_common::secure::user_write(&appdata_file("topbar-tray.txt"), cur.join("\n").as_bytes());
     SHOWN.set(Some(cur));
 }
 
@@ -220,7 +225,7 @@ pub(crate) fn drag_overflow(keys: impl IntoIterator<Item = String>, key: &str, t
             let base = k.split('\0').next().unwrap_or_default();
             if !base.is_empty() && !saved.contains(&base) { saved.push(base); }
         }
-        let _ = std::fs::write(&order.file, saved.join("\n"));
+        let _ = winrust_common::secure::user_write(&order.file, saved.join("\n").as_bytes());
     });
 }
 
@@ -248,15 +253,15 @@ pub(super) fn flip_shown(cur: &mut Vec<String>, key: &str) {
 
 /// Back to the icons a fresh install keeps on the bar.
 pub(crate) fn reset_shown() {
-    let _ = std::fs::remove_file(appdata_file("topbar-tray.txt"));
+    let _ = winrust_common::secure::user_remove_file(&appdata_file("topbar-tray.txt"));
     SHOWN.set(windows_promoted());
-    OVER_ORDER.with_borrow_mut(|order| { let _ = std::fs::remove_file(&order.file); order.keys.clear(); });
+    OVER_ORDER.with_borrow_mut(|order| { let _ = winrust_common::secure::user_remove_file(&order.file); order.keys.clear(); });
 }
 
 pub(crate) fn toggle_shown(key: &str) {
     let mut cur = SHOWN.with_borrow(|s| s.clone()).unwrap_or_else(|| TAPPS.with_borrow(|t| bar_idx().into_iter().map(|i| t[i].key.clone()).collect()));
     flip_shown(&mut cur, key);
-    let _ = std::fs::write(appdata_file("topbar-tray.txt"), cur.join("\n"));
+    let _ = winrust_common::secure::user_write(&appdata_file("topbar-tray.txt"), cur.join("\n").as_bytes());
     SHOWN.set(Some(cur));
 }
 

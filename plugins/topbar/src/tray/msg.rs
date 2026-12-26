@@ -33,6 +33,8 @@ fn own_icon(guid: &[u8; 16]) -> bool {
 /// WM_COPYDATA (dwData 1) from Shell_NotifyIcon: u32 magic, u32 NIM_*, then the platform-neutral NOTIFYICONDATA
 /// (32-bit handles): hWnd@12 uID@16 uFlags@20 callback@24 hIcon@28 dwState@288 mask@292 version@808 guid@944.
 pub(super) const TRAY_DATA: usize = 964;
+/// More icons than any desktop has. Each one holds a copy of its picture, and a process has a fixed number of those.
+const MAX_ICONS: usize = 1024;
 
 /// The process that owns a window, 0 when it is gone.
 pub(crate) unsafe fn window_pid(h: HWND) -> u32 {
@@ -136,6 +138,9 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                         }) {
                             j
                         } else {
+                            if t.len() >= MAX_ICONS {
+                                return false; // any program may add icons: the list, and the icon copies it holds, stay bounded
+                            }
                             let overflow_key = overflow_key(t, &exe, uid, guid, h);
                             t.push(TIcon { hwnd: h, uid, guid, pid, icon: null_mut(), cb: 0, ver: 0, hidden: false, standard_tip: false, tip: String::new(), key: n.to_string(), overflow_key });
                             changed = true;
@@ -150,7 +155,8 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     x.uid = uid;
                 }
                 if flags & 1 != 0 {
-                    x.cb = u(24);
+                    // an application message or none: the bar posts it to a window the sender only named (trust.rs)
+                    x.cb = Some(u(24)).filter(|&cb| trust::callback_ok(cb)).unwrap_or(0);
                 }
                 if flags & 2 != 0 {
                     // hIcon = 0 is the off half of a blink, not a no-op (#622)

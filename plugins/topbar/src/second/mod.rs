@@ -100,7 +100,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn set_enabled(on: bool) {
-    let _ = if on { std::fs::remove_file(off_marker()) } else { std::fs::write(off_marker(), "1") };
+    let _ = if on { winrust_common::secure::user_remove_file(&off_marker()) } else { winrust_common::secure::user_write(&off_marker(), b"1") };
     if !on {
         for &t in unsafe { tray() }.iter().skip(1).filter(|&&t| !unsafe { hidden_at(t) || on_bar_monitor(t) }) {
             unsafe { give_back(t, OLD_STATE.get()) }; // our bars go: explorer's own come back on those monitors (not on a display without a taskbar, nor under the main bar)
