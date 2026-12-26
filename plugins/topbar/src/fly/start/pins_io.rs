@@ -90,19 +90,14 @@ pub fn start_pinned(path: &str) -> bool {
 }
 
 /// Files dropped on the open Start panel are added to it; the panel stays open and the new row pulses.
-pub(in crate::fly) unsafe fn on_files(hw: HWND, hd: HDROP) {
-    let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
+/// `files`: the names of the drop as `drop_target::hdrop::take` read them (full paths, the block already freed).
+pub(in crate::fly) unsafe fn on_files(hw: HWND, files: Vec<String>) {
     let mut added = vec![];
-    for i in 0..n {
-        let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
-        let mut b = vec![0u16; len + 1];
-        DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32);
-        let path = String::from_utf16_lossy(&b[..len]);
+    for path in files {
         if start_pin(&path) {
             added.push(std::path::Path::new(&path).file_stem().unwrap_or_default().to_string_lossy().to_string());
         }
     }
-    DragFinish(hd);
     note(&match added.len() {
         0 => t!("Уже в Пуске", "Already in Start", ja: "すでにスタートにあります", pt: "Já está no Iniciar", zh: "已在开始菜单中", es: "Ya está en Inicio", de: "Bereits im Start", fr: "Déjà dans Démarrer", tr: "Zaten Başlat'ta", tw: "已在開始功能表中", uk: "Уже в «Пуску»").to_string(),
         1 => winrust_common::tf!("Добавлено в «Пуск»: {}", "Added to Start: {}", zh: "已添加到开始菜单：{}", es: "Agregado a Inicio: {}", tw: "已將「{}」釘選到「開始」", uk: "Додано до Пуску: {}", fr: "Ajouté à Démarrer : {}", de: "Zu Start hinzugefügt: {}", tr: "Başlat'a eklendi: {}", added[0]),

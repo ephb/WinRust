@@ -124,8 +124,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 close();
             }
         }
-        // the handle is the sender's word: on_files reads and frees it only when it is a checked drop block
-        WM_DROPFILES => if crate::drop_target::hdrop::checked(wp) { on_files(hw, wp as HDROP) },
+        // the handle is the sender's word: it is read once, as a checked drop block, and on_files gets the names
+        WM_DROPFILES => if let Some(drop) = crate::drop_target::hdrop::take(wp) { on_files(hw, drop.files) },
         WM_TIMER if wp == 2 => next_frame(hw),
         WM_TIMER if wp == CARET_TIMER_ID => {
             CARET_ON.set(!CARET_ON.get());

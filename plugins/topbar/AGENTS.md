@@ -80,7 +80,9 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `rec/plan.rs` | sizes, bit rate, clock, filling silence, mixing the two sounds, where the small window goes (pure, tested) |
 | `rec/sound.rs` | what the computer plays (WASAPI loopback) and, when it is switched on, the default microphone |
 | `rem.rs` | Reminders of the calendar flyout: added for a day with "HH:MM text", kept in `%APPDATA%\topbar-reminders.txt`; `rem/text.rs`: a reminder as a line of the file; `rem/repeat.rs`: the days a repeating one falls on and its next time |
+| `drop_target/hdrop.rs` | the file list of a WM_DROPFILES message, read without trusting its handle (`take`); every window reads its drops through it. |
 | `run/` | the keyboard hook and the Win-key shortcuts (`mod.rs`, `desktops.rs`, `hook.rs`, `hook_match.rs`, `hook_shortcuts.rs`, `synth.rs`, `run_tests.rs`) |
+| `run/helper.rs` | `topbar --run-dialog` and `topbar --elevate ...`: the Run box and "Run as administrator / different user" in a helper with the desktop user's rights, so that an elevated bar never starts a program without a UAC prompt. |
 | `second/` | a bar on every other monitor (#124), like Windows 11's (`mod.rs`, `dock.rs` and `dock_mouse.rs`: the Oxid dock there, `draw.rs`, `layout.rs`, `monitors.rs`, `wnd.rs`, `second_tests.rs`). |
 | `settings/` | the bar's settings window (the gear, "Bar settings" in the bar's right-click menu): sections on the left, the |
 | `shared.rs` | shared helpers. Start threads with its `spawn` / `spawn_one`: `std::thread::spawn` ends the bar when Windows is out of memory. |
@@ -90,7 +92,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `tiler/` | automatic tiling while switched on (Win+Alt+Y): `layout.rs` (geometry) and `store.rs` (the saved file) are pure, `places.rs` which window goes where, `windows.rs` is the Win32 side, `actions.rs` the keys and drags, `anim.rs` its own thread that glides windows (Hyprland's curve; off with Windows' animation effects), `ring.rs` the gradient ring around the tile in front, `mod.rs` the state and layout. Synced from `refresh_buttons`; puts every window back when switched off or the bar closes. `%APPDATA%\topbar-tiler.txt` keeps the switch, layout and places from before tiling. |
 | `snip.rs` | which capture hotkey the bar takes for itself |
 | `start_pins/` | Start menu Pinned Start Apps and Pinned Groups: pure data model, persistence, and drop-zone math (tested on the host). |
-| `startup.rs` | process startup, CLI modes (`--restore`, `--shot`, `--clip`, `--preview`), and main message loop. |
+| `startup.rs` | process startup, CLI modes (`--restore`, `--shot`, `--clip`, `--preview`, and the helper modes `--run-dialog` / `--elevate` of `run/helper.rs`), and main message loop. |
 | `start_program.rs` | the program that Start and the Win key open instead of our Start (a setting). |
 | `status/` | volume, battery, network and other status readings |
 | `swipes.rs` | Windows' own three-finger swipe setting and the directions the bar takes over from Explorer; the backup file and how a run that was killed is recovered (pure, tested). |
@@ -103,6 +105,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `tray/msg.rs` | `Shell_NotifyIcon` tray icon message parsing and updates. |
 | `tray/order.rs` | tray icon clicks, bar vs overflow ordering, and persisted overflow order. |
 | `tray/proc.rs` | tray host window procedure, appbar queries, and icon bounds. |
+| `tray/trust.rs` | what a message from another program may make the bar do: which callback messages, windows and shared memory an elevated bar refuses. |
 | `trusted.rs` | Windows' tools, our other programs and the user's folders, asked of Windows and never of the environment (`tool`, `system32`, `installed`, `appdata`), and the bar's file calls in the user's folders (`write`, `remove_file`, `create_dir_all`, `read`: link-safe when the bar is elevated). Use these instead of `std::env::var("SystemRoot" / "ProgramFiles" / "APPDATA")`, a bare program name, or `std::fs::write` on a settings file. `clean_env` gives a child of an elevated bar a fresh environment. `save_link` writes a pin's .lnk (never `IPersistFile::Save` on a path in the user's folders from new code). |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `week.rs` | the week number of a date by the region's rule (pure, tested) |

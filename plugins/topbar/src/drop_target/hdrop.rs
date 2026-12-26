@@ -146,11 +146,13 @@ pub(crate) unsafe fn take(wparam: usize) -> Option<Dropped> {
     Some(drop).filter(|d| !d.files.is_empty())
 }
 
-/// For a handler that reads the block itself (DragQueryFile, then DragFinish): true when the wParam is a block that
-/// holds a well-formed drop with files in it, which that handler then owns. Otherwise false, and nothing is touched.
-pub(crate) unsafe fn checked(wparam: usize) -> bool {
+/// What `take` would accept, without taking it: the wParam is a block that holds a well-formed drop with files in it.
+/// Nothing is touched. Every window reads its drops with `take`; the tests ask this before they do.
+#[cfg(test)]
+unsafe fn checked(wparam: usize) -> bool {
     bytes(wparam as HGLOBAL).and_then(|copy| parse(&copy, from_ansi)).is_some_and(|d| !d.files.is_empty())
 }
+
 
 #[cfg(test)]
 mod tests {

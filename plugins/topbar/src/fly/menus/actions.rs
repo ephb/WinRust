@@ -6,9 +6,10 @@ pub(in crate::fly) unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
     }
 }
 
-/// Validates a path before allowing elevated `runas` from topbar: only paths that topbar itself discovered in the
-/// Start menu catalog are eligible. A user-writable pin list (`topbar-start.txt`) is never trusted for elevation,
-/// so a tampered pin cannot launch an arbitrary planted executable with the bar's high token.
+/// Which paths get a "Run as administrator" row: only those topbar itself found in the Start menu catalog, not
+/// whatever a user-writable pin list (`topbar-start.txt`) names. This keeps the row off entries nobody installed; it
+/// is no security boundary. The start itself always goes through a real UAC consent prompt that names the program
+/// (`admin::Launcher`, the `--elevate` helper), whatever rights the bar has.
 pub(in crate::fly) fn safe_admin_target(path: &str) -> Option<(Vec<u16>, String)> {
     if lock_apps().iter().any(|a| a.path_str.eq_ignore_ascii_case(path)) {
         return Some((wide(path), path.to_string()));
