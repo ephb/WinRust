@@ -21,6 +21,9 @@ use toast::show_windows_toast;
 /// - If `topbar` IS installed: shows the custom WinRust popup anchored above `topbar`.
 /// Returns `false` if suppressed due to fullscreen/busy mode.
 pub(crate) fn show(version: &str, ignore_fullscreen: bool) -> bool {
+    if !i18n::install::UPDATES_ENABLED {
+        return false; // nothing to announce, and no per-user registration is written
+    }
     if !ignore_fullscreen && i18n::install::is_fullscreen_or_busy() {
         return false;
     }

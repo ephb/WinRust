@@ -83,14 +83,15 @@ pub fn installed_version() -> Option<String> {
 }
 
 /// Whether automatic updates are enabled (`HKLM\...\Uninstall\WinRust\AutoUpdate != 0`). Defaults to `true` when missing.
+/// Always false while `UPDATES_ENABLED` is false: no registry value can switch self-update on in such a build.
 pub fn autoupdate_enabled() -> bool {
-    crate::reg::get_dword(ARP_KEY, "AutoUpdate") != Some(0)
+    UPDATES_ENABLED && crate::reg::get_dword(ARP_KEY, "AutoUpdate") != Some(0)
 }
 
 /// Whether the background watcher should only notify (ask before installing) instead of silently installing updates.
 /// Defaults to `false` so existing `Auto-update` behavior stays unchanged unless the user explicitly enables notify-only.
 pub fn notify_only_enabled() -> bool {
-    crate::reg::get_dword(ARP_KEY, "AutoUpdateNotifyOnly") == Some(1)
+    UPDATES_ENABLED && crate::reg::get_dword(ARP_KEY, "AutoUpdateNotifyOnly") == Some(1)
 }
 
 /// `%ProgramData%\WinRust\update-state.txt` (world-readable status written by `WinRust.exe autoupdate`).

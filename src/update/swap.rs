@@ -125,6 +125,9 @@ pub(crate) fn same_bytes(a: &Path, b: &Path) -> bool {
 
 /// Picks which installer exe should feed `WinRust Updater.exe`: when a newer installed `WinRust.exe`
 /// is kept on disk, keep using it so an older running installer never downgrades `WinRust Updater.exe`.
+/// The installer no longer calls it: it always feeds the updater from the installed copy, which is this rule's answer
+/// whenever a newer copy was kept and the same program otherwise, and never a path in a folder the user can write.
+#[allow(dead_code)]
 pub(crate) fn updater_source<'a>(newer_installed: bool, installed_self: &'a Path, running: &'a Path) -> &'a Path {
     if newer_installed && installed_self.is_file() { installed_self } else { running }
 }

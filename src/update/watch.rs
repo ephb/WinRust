@@ -43,6 +43,13 @@ pub(super) fn save_state(latest: Option<&str>, note: &str) {
 /// One background check (`WinRust.exe autoupdate watch`, started every hour by the WinRust-update task): no window, no tray icon.
 /// Up to 0.8.8 this was a loop that never ended; the name stays because installed tasks call it.
 pub(crate) fn autoupdate_watch() -> Result<String, String> {
+    if !UPDATES_ENABLED {
+        // Only a task left by an older install starts this (as SYSTEM, every hour): it takes itself away and does
+        // nothing else with those rights. Deleted, not stopped first: stopping the task would end this very process
+        // before the delete, and the task would come back every hour.
+        let _ = crate::task::delete(TASK);
+        return Ok(updates_disabled());
+    }
     crate::install::purge_old_quarantine();
     if !autoupdate_enabled() {
         return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", es: "autoupdate: desactivado", de: "autoupdate: deaktiviert", fr: "autoupdate : désactivé", tr: "autoupdate: devre dışı", tw: "自動更新：已停用", ko: "자동 업데이트: 사용 안 함", uk: "автооновлення: вимкнено").into());
@@ -86,6 +93,9 @@ fn remind(version: &str, again: Option<std::time::Duration>) {
 /// it launches into the active console user's session so the popup itself checks fullscreen state there.
 /// False when nobody saw it.
 pub(crate) fn notify_user_update(version: &str) -> bool {
+    if !UPDATES_ENABLED {
+        return false;
+    }
     let exe = {
         let s = self_exe();
         let u = i18n::install::updater_exe();
@@ -117,7 +127,7 @@ pub(crate) const NOTIFY_SUPPRESSED: u32 = 3;
 
 pub(super) fn spawn_notify_in_console_session(exe: &Path, version: &str) -> bool {
     use windows_sys::Win32::{
-        Security::{DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ALL_ACCESS, TokenLinkedToken, TokenPrimary},
+        Security::{DuplicateTokenEx, SecurityImpersonation, TOKEN_ALL_ACCESS, TokenPrimary},
         System::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
@@ -133,19 +143,12 @@ pub(super) fn spawn_notify_in_console_session(exe: &Path, version: &str) -> bool
         if WTSQueryUserToken(sid, &mut user_tok) == 0 {
             return false;
         }
-        // Prefer linked elevated token so a requireAdministrator exe can open inside the user's session without error 740.
-        let mut linked: HANDLE = null_mut();
-        let mut ret = 0u32;
-        let use_tok = if GetTokenInformation(user_tok, TokenLinkedToken, (&mut linked as *mut HANDLE).cast(), size_of::<HANDLE>() as u32, &mut ret) != 0 && !linked.is_null() {
-            linked
-        } else {
-            user_tok
-        };
+        // The user's own token as it is, never its linked (full administrator) one: that would put an elevated
+        // window on the desktop every hour with no UAC prompt, fed with the user's environment and settings. An exe
+        // whose manifest demands administrator rights does not start this way (error 740) and the popup is then not
+        // shown: before self-update is switched on again the popup needs a program that runs with normal rights.
         let mut prim: HANDLE = null_mut();
-        let dup = DuplicateTokenEx(use_tok, TOKEN_ALL_ACCESS, null(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
-        if !linked.is_null() {
-            CloseHandle(linked);
-        }
+        let dup = DuplicateTokenEx(user_tok, TOKEN_ALL_ACCESS, null(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
         CloseHandle(user_tok);
         if !dup {
             return false;
