@@ -11,7 +11,12 @@ On **Rules**, right-click the saved rule to change its priority, toggle
 updates its existing priority rule. An explicit priority overrides the older
 CPU-threshold lowering rule for that executable. Notification rules still work.
 
-Rules are saved in `%APPDATA%\rtaskmgr\settings.ini`. Existing CPU-threshold rules
+Rules are saved in `%APPDATA%\rtaskmgr\settings.ini`. A Task Manager restarted as
+administrator keeps a rule list of its own in `%ProgramData%\WinRust\rtaskmgr-rules.txt`,
+which only administrators can change: it changes priorities with administrator rights,
+so it does not obey a file that any program of the user can rewrite. Rules made
+without administrator rights are therefore not applied by the elevated instance, and
+the other way round. Existing CPU-threshold rules
 remain readable and start enabled. Rules run while Task Manager is running,
 including in the tray; enable **Closing the window minimizes to tray** in Settings
 to keep them active after closing the window. Enforcement follows the refresh

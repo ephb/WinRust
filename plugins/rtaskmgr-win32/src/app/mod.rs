@@ -273,9 +273,11 @@ mod tests {
         use super::{mouse::applies, *};
         let mut d = Data::new(store::Settings::default());
         let entry = |name: &str, enabled| crate::startup::Item { name: name.into(), command: String::new(), source: 0, enabled };
-        d.startup = vec![entry("on", true), entry("off", false)];
+        let items = vec![entry("on", true), entry("off", false)];
+        let keys = [items[0].key(), items[1].key()];
+        d.startup = Some(items);
         let row = |key: String, pid| Row { key, pids: vec![pid], ..Default::default() };
-        for (key, enabled) in [(d.startup[0].key(), true), (d.startup[1].key(), false)] {
+        for (key, enabled) in keys.into_iter().zip([true, false]) {
             assert_eq!(applies(&d, &row(key.clone(), 0), Btn::StartEnable), !enabled);
             assert_eq!(applies(&d, &row(key, 0), Btn::StartDisable), enabled);
         }
@@ -385,6 +387,27 @@ mod tests {
         let mut pids = vec![1, 2, 3, 99];
         row_actions::filter_non_critical(&procs, &mut pids);
         assert_eq!(pids, vec![3, 99]);
+    }
+
+    #[test]
+    fn protection_follows_what_a_process_is_not_only_its_name() {
+        let proc = |pid, name: &str| Proc {
+            pid, ppid: 0, name: name.into(), exe: None, cmd: String::new(), start_time: 0, cpu: 0.0, avg: 0.0,
+            mem: 0, commit: 0, disk: 0.0, net: 0.0, gpu: 0.0,
+            reasons: vec![], title: None, user: String::new(),
+        };
+        // 1 the real lsass, 2 a program of that name in Temp, 3 csrss whose path may not be read,
+        // 4 a service host Windows marks critical, 5 an ordinary one
+        let procs = vec![proc(1, "lsass.exe"), proc(2, "LSASS.EXE"), proc(3, "csrss.exe"), proc(4, "svchost.exe"), proc(5, "svchost.exe")];
+        let image = |pid| match pid {
+            1 => Some(r"C:\WINDOWS\System32\lsass.exe".to_string()),
+            2 => Some(r"C:\Users\me\AppData\Local\Temp\System32\lsass.exe".to_string()),
+            3 => None,
+            _ => Some(r"C:\Windows\System32\svchost.exe".to_string()),
+        };
+        let mut pids = vec![1, 2, 3, 4, 5, 99];
+        row_actions::filter_protected(&procs, &mut pids, r"C:\Windows\system32", image, |pid| pid == 4);
+        assert_eq!(pids, vec![2, 5, 99]);
     }
 
     #[test]

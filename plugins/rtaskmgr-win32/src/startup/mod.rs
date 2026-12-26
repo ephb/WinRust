@@ -150,7 +150,8 @@ pub fn set_enabled(it: &Item, on: bool) -> Result<(), u32> {
 /// Код 5 (нет прав), если команда не удалась: schtasks и sc без администратора отказывают именно так.
 fn cmd_ok(prog: &str, args: &[&str]) -> Result<(), u32> {
     use std::os::windows::process::CommandExt;
-    match std::process::Command::new(prog).args(args).creation_flags(0x0800_0000 /*CREATE_NO_WINDOW*/).output() {
+    // the tool from System32 by its full path: a bare name is searched for, the program's own folder first
+    match std::process::Command::new(winrust_common::launch::system_program(prog)).args(args).creation_flags(0x0800_0000 /*CREATE_NO_WINDOW*/).output() {
         Ok(o) if o.status.success() => Ok(()),
         Ok(_) => Err(5),
         Err(e) => Err(e.raw_os_error().unwrap_or(1) as u32),

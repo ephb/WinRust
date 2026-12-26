@@ -6,7 +6,11 @@
 #[macro_use]
 extern crate winrust_common;
 mod clean;
+mod wipe;
 use winrust_common::mft::*;
+use wipe::wipe;
+#[cfg(test)]
+use wipe::older;
 // Reads the NTFS MFT (see mft.rs), or walks folders on ReFS and other file systems, sums sizes up the parent chain, prints the biggest folders and files. Needs admin for the MFT (raw volume handle).
 // shortcuts: on NTFS attribute lists are not followed; extension records found in the MFT are merged, but data outside the read MFT
 // range can be missed (very fragmented files may be undercounted); folder index sizes are not counted.
@@ -43,40 +47,6 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// Empties a folder. Entries touched within `min_age` stay: running programs and installers still need them.
-fn wipe(p: &Path, min_age: std::time::Duration) {
-    if let Ok(rd) = fs::read_dir(p) {
-        for e in rd.flatten() {
-            let q = e.path();
-            if !min_age.is_zero() && !older(&q, min_age) {
-                if e.file_type().is_ok_and(|t| t.is_dir()) { wipe(&q, min_age); } // it, or something in it, is new: it stays, even if empty now
-                continue;
-            }
-            let _ = match e.file_type() {
-                Ok(t) if t.is_dir() => fs::remove_dir_all(&q),
-                Ok(t) if std::os::windows::fs::FileTypeExt::is_symlink_dir(&t) => fs::remove_dir(&q), // the link, not its target
-                _ => fs::remove_file(&q),
-            }; // locked/in-use: skipped
-        }
-    }
-}
-
-/// Neither written nor created within `age` (a folder: nothing inside it either).
-fn older(p: &Path, age: std::time::Duration) -> bool { older_depth(p, age, 64) }
-
-fn older_depth(p: &Path, age: std::time::Duration, depth: usize) -> bool {
-    let Ok(m) = p.symlink_metadata() else { return false };
-    let own = [m.modified(), m.created()].into_iter().all(|t| t.is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age)));
-    if !own || m.file_type().is_symlink() || !m.is_dir() { return own; }
-    if depth == 0 { return false; }
-    let Ok(rd) = fs::read_dir(p) else { return false };
-    for e in rd {
-        let Ok(e) = e else { return false };
-        if !older_depth(&e.path(), age, depth - 1) { return false; }
-    }
-    true
-}
-
 /// `path_of(recs, id, _).1`, capped at `cap`, without building the path: stops walking once `cap` parts are counted.
 fn depth_of(recs: &HashMap<u32, Rec>, mut id: u32, cap: usize) -> usize {
     let mut d = 0;
@@ -110,6 +80,7 @@ fn scan_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<(Option<char
 }
 
 fn main() {
+    winrust_common::secure::system_dlls_only(); // runs elevated: no DLL by bare name from the current folder or PATH
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let flag = |f: &str| a.iter().any(|x| x == f);

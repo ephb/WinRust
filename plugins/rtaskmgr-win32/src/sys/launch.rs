@@ -2,52 +2,30 @@ use std::ptr::null_mut;
 use winapi::um::{
     errhandlingapi::GetLastError,
     handleapi::CloseHandle,
-    winnt::{HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_ELEVATION_TYPE, TokenElevationTypeLimited},
+    winnt::{HANDLE, PROCESS_QUERY_LIMITED_INFORMATION},
 };
 use super::{wide, process::with_proc};
 
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn IsUserAnAdmin() -> i32;
-}
-
 // ---------- администратор ----------
+/// By the token of this process (`secure::elevated`: elevated, or High integrity and above), not by group membership.
 pub fn is_admin() -> bool {
-    unsafe { IsUserAnAdmin() != 0 }
+    winrust_common::secure::elevated()
 }
 
-fn elevation_type() -> Option<TOKEN_ELEVATION_TYPE> {
-    use winapi::um::{processthreadsapi::{GetCurrentProcess, OpenProcessToken}, securitybaseapi::GetTokenInformation, winnt::{TOKEN_QUERY, TokenElevationType}};
-    let mut token = null_mut();
-    let mut kind: TOKEN_ELEVATION_TYPE = 0;
-    let mut len = 0;
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return None;
-        }
-        let ok = GetTokenInformation(token, TokenElevationType, (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(), size_of::<TOKEN_ELEVATION_TYPE>() as u32, &mut len);
-        CloseHandle(token);
-        (ok != 0).then_some(kind)
-    }
-}
+/// Marks the instance started by "Restart as administrator": it waits for the one that asked to leave.
+pub const HANDOVER: &str = "--handover";
 
-// For a standard user "Highest" starts another standard instance, which would request the task again.
-fn can_elevate_via_task(kind: Option<TOKEN_ELEVATION_TYPE>) -> bool {
-    kind == Some(TokenElevationTypeLimited)
-}
-
-/// Запускает задачу `rtaskmgr` только для администратора с ограниченным токеном.
-pub fn run_elevated_task() -> bool {
-    use std::os::windows::process::CommandExt;
-    if !can_elevate_via_task(elevation_type()) {
-        return false;
-    }
-    std::process::Command::new("schtasks").args(["/run", "/tn", "rtaskmgr"]).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+/// Our own exe as a path the shell can be handed: absolute, an existing file, and without a quote that could end the
+/// path early. It comes from Windows (the module this process runs from), not from the command line or environment.
+fn own_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    (exe.is_absolute() && exe.is_file() && !exe.to_string_lossy().contains('"')).then_some(exe)
 }
 
 /// Запускает себя заново с запросом UAC и аргументами `args`. true — пользователь согласился.
+/// Elevation always goes through this prompt: there is no task or other way around it.
 pub fn relaunch_as_admin(args: &str) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(exe) = own_exe() else { return false };
     let (verb, path, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(args));
     unsafe { winapi::um::shellapi::ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), params.as_ptr(), std::ptr::null(), 1) as usize > 32 }
 }
@@ -85,8 +63,8 @@ pub(super) fn spawn_past_ifeo(exe: &str, cmdline: &str) -> Result<HANDLE, u32> {
 /// Без прав администратора Taskmgr.exe не стартует (ERROR_ELEVATION_REQUIRED): тогда просим UAC для себя
 /// с `--real-taskmgr` и делаем это уже оттуда; `elevate` = false не даёт этому зациклиться.
 pub fn start_real_taskmgr(args: &str, elevate: bool) -> bool {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let exe = format!(r"{root}\System32\Taskmgr.exe");
+    // the Windows folder as Windows reports it: an elevated process must not take it from %SystemRoot%
+    let exe = format!(r"{}\Taskmgr.exe", winrust_common::launch::system32_dir());
     match spawn_past_ifeo(&exe, &format!("\"{exe}\" {args}")) {
         Ok(h) => {
             unsafe { CloseHandle(h) };
@@ -155,11 +133,12 @@ fn expand(s: &str) -> String {
 // ---------- запуск с обычными правами ----------
 /// Запускает `cmdline` с токеном процесса-донора из нашего сеанса (sihost.exe: есть всегда и работает без повышения).
 /// Иначе программа, закрытая профилем и запущенная обратно отсюда, унаследовала бы права администратора.
+/// A donor whose own token is elevated is passed over: false then, and the caller starts the program another way.
 pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
     use winapi::um::{
         processthreadsapi::{OpenProcessToken, PROCESS_INFORMATION, ProcessIdToSessionId, STARTUPINFOW},
-        securitybaseapi::DuplicateTokenEx,
-        winnt::{SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, MAXIMUM_ALLOWED},
+        securitybaseapi::{DuplicateTokenEx, GetTokenInformation},
+        winnt::{SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenElevation, TokenPrimary, MAXIMUM_ALLOWED},
     };
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -177,8 +156,15 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
             if OpenProcessToken(h, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut tok) == 0 {
                 return false;
             }
+            // The donor was picked by name from a list that is a moment old: a program of that name started "as
+            // administrator", or another one that got the number since, must not lend its rights. Fail closed.
+            let (mut raised, mut len) = (1u32, 0u32);
+            if GetTokenInformation(tok, TokenElevation, (&mut raised as *mut u32).cast(), size_of::<u32>() as u32, &mut len) == 0 || raised != 0 {
+                CloseHandle(tok);
+                return false;
+            }
             let mut prim: HANDLE = null_mut();
-            let dup = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, null_mut(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
+            let dup =DuplicateTokenEx(tok, MAXIMUM_ALLOWED, null_mut(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
             CloseHandle(tok);
             if !dup {
                 return false;
@@ -207,12 +193,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_limited_split_token_can_use_the_highest_task() {
-        use winapi::um::winnt::{TokenElevationTypeDefault, TokenElevationTypeFull};
-        assert!(!can_elevate_via_task(Some(TokenElevationTypeDefault)));
-        assert!(!can_elevate_via_task(Some(TokenElevationTypeFull)));
-        assert!(!can_elevate_via_task(None));
-        assert!(can_elevate_via_task(Some(TokenElevationTypeLimited)));
+    fn the_exe_asked_to_elevate_is_this_one() {
+        let exe = own_exe().expect("the test binary");
+        assert!(exe.is_absolute() && exe.is_file());
+        assert_eq!(exe, std::env::current_exe().unwrap());
     }
 
     #[test]

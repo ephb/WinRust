@@ -39,7 +39,8 @@ impl App {
                 }
             }
             Act::EndTree => {
-                let all = tree_pids(&self.data.borrow().procs, &pids);
+                let mut all = tree_pids(&self.data.borrow().procs, &pids);
+                all.retain(|&p| !sys::is_critical(p)); // a child that Windows marks critical, whatever it is called
                 let ok = all.iter().filter(|&&p| sys::end(p)).count();
                 self.toast(&tf!("Завершено {ok} из {} (с потомками)", "Ended {ok} of {} (with children)", ja: "{} 件中 {ok} 件を終了しました (子プロセス含む)", pt: "Finalizados {ok} de {} (com os filhos)", zh: "已结束 {ok} 个，共 {} 个（含子进程）", es: "Finalizados {ok} de {} (con sus hijos)", de: "{ok} von {} beendet (mit untergeordneten Prozessen)", fr: "{ok} sur {} terminés (avec les enfants)", tr: "{ok} / {} işlem sonlandırıldı (alt işlemleriyle)", tw: "已結束 {ok}/{} 個（含子處理程序）", uk: "Завершено {ok} із {} (із дочірніми)", all.len()));
             }
@@ -184,7 +185,20 @@ impl App {
 }
 
 pub(super) fn filter_non_critical(procs: &[Proc], pids: &mut Vec<u32>) {
-    pids.retain(|&p| procs.iter().find(|x| x.pid == p).is_none_or(|x| !CRITICAL.contains(&x.name.to_lowercase().as_str())));
+    filter_protected(procs, pids, &winrust_common::launch::system32_dir(), sys::image_path, sys::is_critical);
+}
+
+/// Drops what must not be ended or suspended, by what a process is and not only by its name:
+/// - Windows' own processes of the `CRITICAL` names, running from System32 itself (or with a path that may not be
+///   read, as for a protected process). A program that merely carries such a name somewhere else stays in the list:
+///   malware called lsass.exe can be ended;
+/// - whatever Windows marks critical, under any name: ending it stops the system with a bug check.
+pub(super) fn filter_protected(procs: &[Proc], pids: &mut Vec<u32>, system32: &str, image: impl Fn(u32) -> Option<String>, critical: impl Fn(u32) -> bool) {
+    let in_system32 = |path: &str| std::path::Path::new(path).parent().is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(system32));
+    pids.retain(|&p| {
+        let named = procs.iter().find(|x| x.pid == p).is_some_and(|x| CRITICAL.contains(&x.name.to_lowercase().as_str()));
+        !(named && image(p).is_none_or(|path| in_system32(&path))) && !critical(p)
+    });
 }
 
 pub(super) fn tree_pids(procs: &[Proc], roots: &[u32]) -> Vec<u32> {

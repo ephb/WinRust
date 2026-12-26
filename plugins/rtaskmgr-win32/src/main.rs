@@ -18,6 +18,7 @@ mod startup;
 mod store;
 mod suspect;
 mod sys;
+mod trusted;
 mod typeahead;
 mod ui;
 
@@ -64,7 +65,8 @@ fn net_selftest(out: &str) {
         let (rx, tx) = all.get(&me).copied().unwrap_or((0, 0));
         Ok(tf!("pid={me} принято={rx} отправлено={tx} процессов_в_данных={}", "pid={me} received={rx} sent={tx} processes_in_data={}", ja: "pid={me} 受信={rx} 送信={tx} データ内のプロセス={}", pt: "pid={me} recebido={rx} enviado={tx} processos_nos_dados={}", zh: "pid={me} received={rx} sent={tx} processes_in_data={}", es: "pid={me} recibido={rx} enviado={tx} procesos_en_datos={}", de: "pid={me} empfangen={rx} gesendet={tx} Prozesse_in_Daten={}", tr: "pid={me} alınan={rx} gönderilen={tx} veri_işlemleri={}", tw: "pid={me} 已接收={rx} 已傳送={tx} 資料中的處理程序數={}", uk: "pid={me} отримано={rx} надіслано={tx} процесів_у_даних={}", all.len()))
     })();
-    let _ = std::fs::write(out, report.unwrap_or_else(|e| tf!("ОШИБКА: {e}", "ERROR: {e}", ja: "エラー: {e}", pt: "ERRO: {e}", zh: "错误：{e}", es: "ERROR: {e}", de: "FEHLER: {e}", fr: "ERREUR : {e}", tr: "HATA: {e}", tw: "錯誤：{e}", uk: "ПОМИЛКА: {e}")));
+    // the self-check runs elevated and `out` comes from the command line: written without following a link
+    let _ = winrust_common::secure::user_write(std::path::Path::new(out), report.unwrap_or_else(|e| tf!("ОШИБКА: {e}", "ERROR: {e}", ja: "エラー: {e}", pt: "ERRO: {e}", zh: "错误：{e}", es: "ERROR: {e}", de: "FEHLER: {e}", fr: "ERREUR : {e}", tr: "HATA: {e}", tw: "錯誤：{e}", uk: "ПОМИЛКА: {e}")).as_bytes());
 }
 
 /// (Re)registers the global "show the task manager" hotkey from the shortcut settings (none = off).
@@ -93,12 +95,15 @@ fn bring_running_forward(hidden: bool) -> bool {
 }
 
 fn main() {
-    if let Some(i) = winrust_common::launch::args().position(|a| a == "--net-selftest") {
-        if let Some(out) = winrust_common::launch::args().nth(i + 1) {
-            return net_selftest(&out);
-        }
-    }
+    // this program may run elevated: a DLL asked for by bare name comes from System32, not from PATH or the current folder
+    winrust_common::secure::system_dlls_only();
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
+    // Only as the first argument, like the other commands below: started in place of taskmgr.exe (IFEO) the first
+    // argument is that program's path and the rest is whatever its caller passed, which must not be able to make an
+    // elevated instance write a file somewhere.
+    if let [first, out, ..] = &args[..] && first == "--net-selftest" {
+        return net_selftest(out);
+    }
     // установщик при удалении: вернуть всё, что включили на странице «Ускорение» (код выхода 1 = что-то не вернулось)
     if args.first().is_some_and(|a| a == "--undo-speed") {
         let errs = boost::undo_all();
@@ -112,27 +117,28 @@ fn main() {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
         return;
     }
-    // Без прав администратора диспетчер не закроет защищённые процессы (Malwarebytes и т.п.): перезапускаемся через
-    // задачу планировщика — с правами и без UAC. "--tray" передаём файлом: у задачи нет аргументов.
-    let tray_flag = store::dir().join("tray.flag");
-    if !sys::is_admin() {
-        if args.iter().any(|a| a == "--tray") {
-            let _ = std::fs::create_dir_all(store::dir());
-            let _ = std::fs::write(&tray_flag, "");
-        }
-        if sys::run_elevated_task() {
-            return;
-        }
-        let _ = std::fs::remove_file(&tray_flag);
+    // The program runs with the rights it was started with and never raises them by itself: administrator rights are
+    // asked for through a UAC prompt ("Restart as administrator" in the menu, `sys::relaunch_as_admin`). It may still
+    // be started elevated by others, so everything below treats arguments, environment and the user's files as untrusted.
+    let tray = args.iter().any(|a| a == "--tray");
+    if !sys::is_admin() && let Some(d) = store::dir() {
+        let _ = std::fs::remove_file(d.join("tray.flag")); // left by a version that passed "--tray" through a file
     }
     // Только один экземпляр: второй запуск (Ctrl+Shift+Esc, ярлык, «Параметры» → автозагрузка) поднимает уже
     // открытое окно. Из автозагрузки — молча выходим, чтобы вход в систему не открывал окно сам.
-    // Мьютекс берём после перезапуска с правами администратора: иначе его держал бы промежуточный процесс.
     let title = t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器", es: "Administrador de tareas", de: "Task-Manager", fr: "Gestionnaire des tâches", tr: "Görev Yöneticisi", tw: "工作管理員", uk: "Диспетчер завдань");
-    if !single::claim() {
-        // consumed here too: a flag left behind would keep every later launch hidden
-        let from_tray = sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok();
-        if !args.iter().any(|a| a == "--tray") && !from_tray && !tray_flag.exists() {
+    // "Restart as administrator": the instance that asked is still closing, its place is free in a moment
+    let handover = args.iter().any(|a| a == sys::HANDOVER);
+    let mut claimed = single::claim();
+    for _ in 0..50 {
+        if claimed || !handover {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        claimed = single::claim();
+    }
+    if !claimed {
+        if !tray {
             single::activate_existing(title);
         }
         return;
@@ -142,10 +148,12 @@ fn main() {
     // (panic = "abort" всё равно сначала вызывает этот хук.)
     let fallback_args = ifeo.clone().unwrap_or_default();
     std::panic::set_hook(Box::new(move |info| {
-        winrust_common::crash::record(&store::dir().join("crash.log"), info);
+        if let Some(d) = store::dir() {
+            winrust_common::crash::record(&d.join("crash.log"), info); // link-safe when elevated (`secure::user_append`)
+        }
         sys::start_real_taskmgr(&fallback_args, true);
     }));
-    let hidden = args.iter().any(|a| a == "--tray") || (sys::is_admin() && std::fs::remove_file(&tray_flag).is_ok()); // запуск из автозагрузки: сразу в трей
+    let hidden = tray; // запуск из автозагрузки: сразу в трей
     if bring_running_forward(hidden) {
         return; // одно окно, как у системного диспетчера: каждый Ctrl+Shift+Esc не плодит копии (#172)
     }

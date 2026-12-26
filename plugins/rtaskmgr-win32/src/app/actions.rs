@@ -9,7 +9,7 @@ impl App {
             Act::Exit => return self.quit(),
             Act::RelaunchAdmin => {
                 self.save_settings(); // the new instance reads them at start: same page, same columns
-                if sys::relaunch_as_admin("") {
+                if sys::relaunch_as_admin(sys::HANDOVER) {
                     return self.quit();
                 }
                 return self.toast(t!("Запуск от имени администратора отменён", "Running as administrator was cancelled", ja: "管理者としての実行がキャンセルされました", pt: "A execução como administrador foi cancelada", zh: "已取消以管理员身份运行", es: "Se canceló la ejecución como administrador", de: "Das Ausführen als Administrator wurde abgebrochen", fr: "Le lancement en tant qu’administrateur a été annulé", tr: "Yönetici olarak çalıştırma iptal edildi", tw: "已取消以系統管理員身分執行", uk: "Запуск від імені адміністратора скасовано"));
@@ -196,11 +196,13 @@ impl App {
             out += &cols.iter().map(|&i| esc(r.cells.get(i).map_or("", String::as_str))).collect::<Vec<_>>().join(";");
         }
         let (y, mo, d, h, mi, s) = sys::local_time();
-        let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default().join("Desktop");
+        // where the dialog opens: the profile of this account as Windows records it, not as the environment says
+        let dir = winrust_common::launch::profile_dir().unwrap_or_default().join("Desktop");
         let name = format!("rtaskmgr-{}-{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}.csv", page_title(ui.page));
         drop(ui); // the dialog pumps messages: nothing may stay borrowed
         let Some(path) = save_csv_as(self.win.handle.hwnd().unwrap_or(std::ptr::null_mut()) as _, &dir, &name) else { return };
-        match std::fs::write(&path, out) {
+        // an elevated instance writes into the user's folders without following a link
+        match winrust_common::secure::user_write(&path, out.as_bytes()) {
             Ok(()) => self.toast(&tf!("Сохранено: {}", "Saved: {}", ja: "保存しました: {}", pt: "Salvo: {}", zh: "已保存：{}", es: "Guardado: {}", de: "Gespeichert: {}", fr: "Enregistré : {}", tr: "Kaydedildi: {}", tw: "已儲存：{}", uk: "Збережено: {}", path.display())),
             Err(e) => self.toast(&tf!("Не удалось сохранить CSV: {e}", "Could not save CSV: {e}", ja: "CSV を保存できませんでした: {e}", pt: "Não foi possível salvar o CSV: {e}", zh: "无法保存 CSV：{e}", es: "No se pudo guardar el CSV: {e}", de: "CSV konnte nicht gespeichert werden: {e}", fr: "Impossible d’enregistrer le CSV : {e}", tr: "CSV kaydedilemedi: {e}", tw: "無法儲存 CSV：{e}", uk: "Не вдалося зберегти CSV: {e}")),
         }
