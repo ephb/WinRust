@@ -28,7 +28,12 @@ fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String
     let mut dir = [0u16; 260];
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
     let exe = PathBuf::from(String::from_utf16_lossy(&dir[..n.min(260)])).join("curl.exe"); // not by PATH: the bar runs elevated
-    let mut child = Command::new(exe).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    // curl obeys its environment (proxies, a file to log keys to): an elevated bar gives it a fresh one
+    if winrust_common::secure::elevated() {
+        crate::trusted::clean_env(&mut cmd);
+    }
+    let mut child = cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
     let mut pipe = child.stdin.take();
     let writer = std::thread::spawn(move || pipe.take().map(|mut p| p.write_all(&input)));
     let out = child.wait_with_output().map_err(|e| e.to_string())?;

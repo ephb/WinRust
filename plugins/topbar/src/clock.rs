@@ -114,7 +114,7 @@ fn seconds_change_time_without_changing_date() {
 /// time); absent or not a whole number from -12 to 14 = the system's local time. clock-24h.txt: "1" = 24-hour HH:mm,
 /// "0" = the locale's format; absent = 24-hour when a fixed offset is set, the locale's format otherwise.
 pub(super) fn clock_cfg_file(name: &str) -> Option<PathBuf> {
-    std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("WinRust").join(name))
+    winrust_common::style::data_file(name) // the real %ProgramData%, not the environment's
 }
 
 pub(super) fn clock_offset_of(s: &str) -> Option<i32> {

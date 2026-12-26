@@ -60,10 +60,9 @@ pub fn load_apps() {
     let folder_worker = std::thread::Builder::new().spawn(catalog);
     let mut born = std::collections::HashMap::new();
     let mut v = Vec::new();
-    for (var, sub) in [("ProgramData", r"Microsoft\Windows\Start Menu\Programs"), ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")] {
-        if let Some(b) = std::env::var_os(var) {
-            walk(&PathBuf::from(b).join(sub), 0, &mut v, &mut born);
-        }
+    // the machine's and the user's Start menu folders, asked of Windows and not of the environment
+    for base in [PathBuf::from(winrust_common::launch::program_data_dir()), crate::trusted::appdata()] {
+        walk(&base.join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut v, &mut born);
     }
     let like = crate::opt(crate::Opt::StartAll) == 0;
     // like Windows' Start: a shortcut the Apps folder also lists (by its target) is one entry, under the Apps folder's name
@@ -138,7 +137,7 @@ pub fn load_apps() {
         }
     }
     // the classic panels Windows' own search finds and neither list above has (#307)
-    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let sys32 = winrust_common::launch::system32_dir();
     for (name, file) in [
         (t!("Программы и компоненты", "Programs and Features", ja: "プログラムと機能", pt: "Programas e Recursos", zh: "程序和功能", es: "Programas y características", de: "Programme und Features", fr: "Programmes et fonctionnalités", tr: "Programlar ve Özellikler", tw: "程式和功能", uk: "Програми та засоби"), "appwiz.cpl"),
         (t!("Диспетчер устройств", "Device Manager", ja: "デバイス マネージャー", pt: "Gerenciador de Dispositivos", zh: "设备管理器", es: "Administrador de dispositivos", de: "Geräte-Manager", fr: "Gestionnaire de périphériques", tr: "Aygıt Yöneticisi", tw: "裝置管理員", uk: "Диспетчер пристроїв"), "devmgmt.msc"),
@@ -146,15 +145,15 @@ pub fn load_apps() {
         (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接", es: "Conexiones de red", de: "Netzwerkverbindungen", fr: "Connexions réseau", tr: "Ağ Bağlantıları", tw: "網路連線", uk: "Мережеві підключення"), "ncpa.cpl"),
         (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性", es: "Propiedades del sistema", de: "Systemeigenschaften", fr: "Propriétés système", tr: "Sistem Özellikleri", tw: "系統內容", uk: "Властивості системи"), "sysdm.cpl"),
     ] {
-        v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys}\System32\{file}")), false));
+        v.push(AppEntry::new(name.to_string(), wide(&format!(r"{sys32}\{file}")), false));
     }
     // with wintools installed, list its programs instead of the ones it replaces
-    if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"wintools\wintools.exe").is_file()) {
+    if crate::trusted::installed(r"wintools\wintools.exe").is_some() {
         v.retain(|a| !replaced_by_wintools(&a.path_str));
     }
     // what Windows' own Start lists: no manuals, web links, installers or uninstallers; its own tools in one Windows Tools folder
     if like {
-        let windir = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
+        let windir = winrust_common::launch::windows_dir().to_lowercase();
         v.retain_mut(|a| {
             let shortcut = a.path_str.to_lowercase().ends_with(".lnk");
             let target = if let Some(id) = a.path_str.strip_prefix(r"shell:AppsFolder\") {

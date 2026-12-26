@@ -47,6 +47,7 @@ mod shot;
 mod lang;
 mod settings;
 mod shared; // the look files other programs may write
+mod trusted; // Windows' tools, our programs and the user's folder: asked of Windows, not of the environment
 mod second; // a bar on every other monitor
 mod drop_target; // files dropped on the bar as an OLE drop target: a file opens with the app under the button
 mod workarea; // the strip a monitor's bar reserves: pure geometry, testable on the host
@@ -212,6 +213,10 @@ const WINX_POWER: [(&str, &str, &str, &str, &str, &str); 5] = [
 const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "uh", "ur", "uu"];
 
 fn main() {
+    // before anything loads a library by name (the graphics stack, the shell): from System32 only, never from the
+    // current folder or one on PATH. The bar may run elevated.
+    winrust_common::secure::system_dlls_only();
+    trusted::clean_own_env(); // elevated: no switch of the environment is obeyed, system folders are what Windows says
     winrust_common::crash::log_panics("topbar");
     if std::env::args().len() == 1 && winrust_common::launch::leave_job() {
         return; // the bar of an account without admin rights, from its logon task

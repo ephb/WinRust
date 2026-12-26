@@ -43,7 +43,7 @@ thread_local! {
 type Listing = (usize, SystemTime);
 
 fn dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Recent\CustomDestinations"))
+    Some(winrust_common::launch::roaming_app_data_dir().filter(|p| p.is_absolute())?.join(r"Microsoft\Windows\Recent\CustomDestinations"))
 }
 
 /// The jump list of the app started by `exe` (a full path), newest file first when several match. Empty when it has none.

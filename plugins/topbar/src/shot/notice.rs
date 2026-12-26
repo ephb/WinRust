@@ -203,9 +203,10 @@ pub(crate) unsafe fn notice_btn(bar: HWND, b: NoticeBtn) {
     match b {
         NoticeBtn::Folder => {
             let Some(file) = notice_sel_path() else { return };
-            // explorer.exe /select: the folder opens with the new picture highlighted; folder windows are hosted
-            // by the user's own shell, so the bar's elevation does not spread to them
-            ShellExecuteW(null_mut(), wide("open").as_ptr(), wide("explorer.exe").as_ptr(), wide(&format!("/select,\"{}\"", file.to_string_lossy())).as_ptr(), null(), SW_SHOWNORMAL);
+            // explorer.exe /select: the folder opens with the new picture highlighted. Explorer by its full path and
+            // with the desktop user's token (`explorer_select`): an Explorer with the bar's rights would be an
+            // administrator's file manager when no normal shell is there to host the window
+            let _ = winrust_common::launch::explorer_select(&file.to_string_lossy());
         }
         NoticeBtn::Copy => {
             if notice_video() {

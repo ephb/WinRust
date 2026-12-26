@@ -56,7 +56,7 @@ pub(crate) fn power_shown() -> bool {
 }
 
 pub(crate) fn set_power_shown(on: bool) {
-    let _ = if on { std::fs::remove_file(power_off_marker()) } else { std::fs::write(power_off_marker(), "1") };
+    let _ = if on { crate::trusted::remove_file(power_off_marker()) } else { crate::trusted::write(power_off_marker(), "1") };
 }
 
 /// Start's power buttons, left to right: lock, switch user (with other accounts on the PC), sign out, sleep, hibernate (where
@@ -131,7 +131,7 @@ pub(crate) unsafe fn power_click(key: i32) {
     }
     if key == POW_H {
         if winrust_common::power::can_hibernate() && ask_power(4) {
-            let _ = Command::new("shutdown.exe").arg("/h").creation_flags(NO_WINDOW).spawn();
+            crate::trusted::run_hidden("shutdown", &["/h"]);
         }
         return;
     }
@@ -158,7 +158,7 @@ pub(crate) unsafe fn restart_menu(x: i32) {
             return; // both entries restart the PC
         }
         let args: &[&str] = if i == 0 { &["/r", "/o", "/t", "0"] } else { &["/r", "/fw", "/t", "0"] };
-        let ok = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
+        let ok = crate::trusted::tool("shutdown").is_some_and(|exe| Command::new(exe).args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success()));
         if !ok {
             let t = t!("Windows отказала в такой перезагрузке (нужны UEFI и права администратора)", "Windows refused this restart (it needs UEFI and administrator rights)", ja: "この再起動は拒否されました (UEFI と管理者権限が必要です)", pt: "O Windows recusou (precisa de UEFI e direitos de administrador)", zh: "Windows 拒绝了此重启（需要 UEFI 和管理员权限）", es: "Windows rechazó este reinicio (necesita UEFI y permisos de administrador)", de: "Windows hat diesen Neustart verweigert (UEFI und Administratorrechte sind nötig)", fr: "Windows a refusé ce redémarrage (UEFI et des droits d’administrateur sont nécessaires)", tr: "Windows yeniden başlatmayı reddetti (UEFI ve yönetici izni gerekiyor)", tw: "Windows 拒絕此重新啟動（需要 UEFI 與系統管理員權限）", uk: "Windows відмовила у такому перезавантаженні (потрібні UEFI та права адміністратора)");
             MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
@@ -174,7 +174,7 @@ pub(crate) unsafe fn sleep_menu(x: i32) {
     let items = vec![fly::MItem::new(t!("Гибернация", "Hibernate", ja: "休止状態", pt: "Hibernar", zh: "休眠", es: "Hibernar", de: "Ruhezustand", fr: "Mettre en veille prolongée", tr: "Hazırda beklet", tw: "休眠", uk: "Гібернація"))];
     fly::menu(x, None, items, |_| {
         if ask_power(4) {
-            let _ = Command::new("shutdown").arg("/h").creation_flags(NO_WINDOW).spawn();
+            crate::trusted::run_hidden("shutdown", &["/h"]);
         }
     });
 }

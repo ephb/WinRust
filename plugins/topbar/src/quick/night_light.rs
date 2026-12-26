@@ -71,7 +71,17 @@ pub fn set_night_kelvin(k: u32) -> bool {
     }
     let Some(exe) = own_filter() else { return false };
     set_windows_night_light(false); // only one filter at a time
-    std::process::Command::new(exe).args(["--nightset", &k.to_string()]).status().is_ok()
+    night_set(&exe, k)
+}
+
+/// `rust-settings --nightset <k>` sets the filter. It works on the user's own settings, so it never gets the bar's
+/// rights: an elevated bar starts it with the desktop user's normal token (or not at all), a normal one waits for it.
+fn night_set(exe: &std::path::Path, k: u32) -> bool {
+    let k = k.to_string();
+    if winrust_common::secure::elevated() {
+        return winrust_common::launch::executable_args(exe, &["--nightset", &k]);
+    }
+    std::process::Command::new(exe).args(["--nightset", &k]).status().is_ok()
 }
 
 pub fn night_light() -> Option<bool> {
@@ -94,7 +104,7 @@ pub fn set_night_light(on: bool) -> bool {
     }
     // back on at the strength chosen last, not a fixed light one; 4800 K the first time
     let k = if on { winrust_common::reg::get_dword(NIGHT_KEY, "LastKelvin").filter(|&k| k > 0).unwrap_or(4800) } else { 0 };
-    std::process::Command::new(exe).args(["--nightset", &k.to_string()]).status().is_ok()
+    night_set(&exe, k)
 }
 
 fn set_windows_night_light(on: bool) -> bool {

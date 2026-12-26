@@ -34,13 +34,13 @@ pub(crate) unsafe fn open_editor(file: &std::path::Path) {
     AllowSetForegroundWindow(u32::MAX);
     // An elevated bar with a non-elevated session token hands opening to a short-lived `topbar --edit` helper running
     // with the desktop user's token (Store apps cannot activate properly under an elevated or runas basic-user token).
-    if winrust_common::proc::elevated() && winrust_common::launch::has_session_user_token() {
-        let own = std::env::current_exe()
-            .map(|exe| winrust_common::launch::executable_args(&exe, &["--edit", &file.to_string_lossy()]))
-            .unwrap_or(false);
-        if own {
-            return;
+    // Nothing else when that helper cannot be started: which program opens a picture is the user's registry to say
+    // (file types, "open with" lists), and whatever it names must never run with an administrator's rights.
+    if winrust_common::secure::elevated() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = winrust_common::launch::executable_args(&exe, &["--edit", &file.to_string_lossy()]);
         }
+        return;
     }
     if BAR.load(Relaxed) != 0 {
         let owned = file.to_path_buf();
@@ -54,6 +54,9 @@ pub(crate) unsafe fn open_editor(file: &std::path::Path) {
 /// Opens a picture for editing: in Snipping Tool (its window is made for marking a screenshot up, copying and sharing
 /// it), else in Paint, else in whatever edits or opens such a file. A recording opens in the video player. `topbar --edit <file>` does the same.
 pub(crate) unsafe fn edit(file: &std::path::Path) -> bool {
+    if !may_open_here(winrust_common::secure::elevated()) {
+        return false;
+    }
     let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let ok = edit_inner(file);
     if com.is_ok() {
@@ -78,6 +81,12 @@ unsafe fn edit_inner(file: &std::path::Path) -> bool {
     }
     let verbs: &[&str] = if video { &["open"] } else { &["edit", "open"] };
     verbs.iter().any(|verb| shell_execute_sync(file, verb, None))
+}
+
+/// The editor is found through the user's own registry and started with this process's token: only a process that
+/// is not elevated does that (`topbar --edit` started elevated opens nothing).
+fn may_open_here(elevated: bool) -> bool {
+    !elevated
 }
 
 /// Activates a Store app synchronously for `file` via `IApplicationActivationManager::ActivateForFile`.
@@ -218,6 +227,12 @@ mod tests {
         assert_eq!(editor_candidates(&webp), vec![app("AppXpaint", "Microsoft.Paint_8wekyb3d8bbwe!App")]);
         // Only viewers present -> empty
         assert!(editor_candidates(&webp[..1]).is_empty());
+    }
+
+    #[test]
+    fn an_elevated_process_never_opens_the_editor_itself() {
+        assert!(may_open_here(false));
+        assert!(!may_open_here(true));
     }
 
     #[test]

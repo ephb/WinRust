@@ -279,5 +279,6 @@ pub fn note(s: &str) {
 /// Shared by the projection tile and Win+P.
 pub(super) unsafe fn project() {
     close();
-    let _ = std::process::Command::new("DisplaySwitch.exe").spawn();
+    // with the desktop user's token (never the bar's own, should that be elevated), and by its full path
+    let _ = winrust_common::launch::program(&crate::trusted::system32("DisplaySwitch.exe").to_string_lossy());
 }

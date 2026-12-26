@@ -3,9 +3,10 @@ use super::*;
 pub(super) static VPN: AtomicI8 = AtomicI8::new(-2);
 pub(super) static VPN_BUSY: AtomicBool = AtomicBool::new(false);
 
+/// In the real Program Files folder, which only administrators can change: Mullvad's client runs with the bar's own
+/// token (its answer is read), so it is never looked for where the environment's %ProgramFiles% points.
 fn program_files(rel: &str) -> Option<std::path::PathBuf> {
-    let p = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join(rel);
-    p.is_file().then_some(p)
+    crate::trusted::installed(rel)
 }
 
 /// Mullvad's command line client, there whenever the app is installed.
@@ -22,7 +23,7 @@ fn mullvad_window() -> Option<std::path::PathBuf> {
 pub fn vpn_app() -> Option<std::path::PathBuf> {
     let p = mullvad_window()?;
     if !running(MULLVAD_DAEMON) {
-        crate::shared::spawn(|| _ = quiet(&system32("net.exe"), &["start", MULLVAD_SERVICE]));
+        crate::shared::spawn(start_mullvad_service);
     }
     Some(p)
 }
@@ -44,7 +45,8 @@ pub(super) fn may_stop_mullvad(status: &str, lockdown: &str) -> bool {
 }
 
 /// Ends everything Mullvad runs once the VPN is off: the window and its child processes, then the service (about 450 MB
-/// together). The bar is elevated, so it may stop the service; the tile and its corner button start it again.
+/// together). Only an elevated bar may stop the service (a normal one leaves it running, without asking for rights each
+/// time the VPN goes off); the tile and its corner button start it again.
 fn close_mullvad(cli: &std::path::Path) {
     if running(MULLVAD_DAEMON) {
         // `disconnect` returns before the tunnel is down
@@ -62,8 +64,19 @@ fn close_mullvad(cli: &std::path::Path) {
     if let Some(w) = mullvad_window() {
         winrust_common::proc::kill_exe(&w);
     }
-    if running(MULLVAD_DAEMON) {
+    if running(MULLVAD_DAEMON) && winrust_common::secure::elevated() {
         quiet(&system32("net.exe"), &["stop", MULLVAD_SERVICE]); // returns once it has stopped
+    }
+}
+
+/// Starts Mullvad's service, which needs admin rights: an elevated bar has them, a normal one asks Windows for them
+/// (the usual prompt, after the user's click on the tile) and waits for `net` to end.
+fn start_mullvad_service() {
+    let net = system32("net.exe");
+    if winrust_common::secure::elevated() {
+        quiet(&net, &["start", MULLVAD_SERVICE]);
+    } else {
+        crate::trusted::run_admin_wait(&net, &format!("start {MULLVAD_SERVICE}"), 30_000);
     }
 }
 
@@ -77,13 +90,18 @@ pub fn quit_vpn() {
 }
 
 fn system32(exe: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join(exe)
+    crate::trusted::system32(exe)
 }
 
 /// Runs a console program without a window and returns what it printed.
 fn quiet(exe: &std::path::Path, args: &[&str]) -> Option<String> {
     use std::os::windows::process::CommandExt;
-    let o = std::process::Command::new(exe).args(args).creation_flags(0x0800_0000).output().ok()?;
+    let mut cmd = std::process::Command::new(exe);
+    // with the bar's own token (the answer is read): an elevated bar gives the tool a fresh environment, not its own
+    if winrust_common::secure::elevated() {
+        crate::trusted::clean_env(&mut cmd);
+    }
+    let o = cmd.args(args).creation_flags(0x0800_0000).output().ok()?;
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -101,10 +119,10 @@ pub(super) fn mullvad_state(out: &str) -> i8 {
 
 /// The VPN connections set up in Windows: the [sections] of the user's and the machine's phone books.
 fn ras_entries() -> Vec<String> {
-    let books = [std::env::var_os("APPDATA"), std::env::var_os("ProgramData")];
+    let books = [crate::trusted::appdata(), std::path::PathBuf::from(winrust_common::launch::program_data_dir())];
     let mut out: Vec<String> = vec![];
-    for b in books.into_iter().flatten() {
-        let p = std::path::PathBuf::from(b).join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
+    for b in books {
+        let p = b.join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
         for l in std::fs::read_to_string(p).unwrap_or_default().lines() {
             if let Some(n) = l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).filter(|n| !n.is_empty()) {
                 if !out.iter().any(|o| o == n) {
@@ -117,7 +135,34 @@ fn ras_entries() -> Vec<String> {
 }
 
 pub(super) fn rasdial() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join(r"System32\rasdial.exe")
+    crate::trusted::system32("rasdial.exe")
+}
+
+/// A phone book entry's name as rasdial's first argument: never one rasdial would read as a switch (`/disconnect`,
+/// `/phonebook:` naming another book), since the user's phone book is a file any program of the user can write.
+pub(super) fn dialable(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(['/', '-']) && !name.chars().any(|c| c.is_control() || c == '"')
+}
+
+/// Dials or hangs up a Windows VPN connection. The entry is the user's own, so an elevated bar has rasdial run with
+/// the desktop user's normal token and waits for the state to change instead of for rasdial.
+fn ras_dial(name: &str, hang_up: bool) {
+    if !dialable(name) {
+        return;
+    }
+    let args: &[&str] = if hang_up { &[name, "/disconnect"] } else { &[name] };
+    if !winrust_common::secure::elevated() {
+        quiet(&rasdial(), args);
+        return;
+    }
+    if winrust_common::launch::executable_args(&rasdial(), args) {
+        for _ in 0..40 {
+            if ras_up().iter().any(|n| n == name) != hang_up {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
 }
 
 /// The names of Windows' VPN connections that are up. Asked of rasapi32, not read from `rasdial`'s text: that comes in
@@ -215,7 +260,7 @@ pub fn toggle_vpn() -> bool {
             }
             Some(m) => {
                 if !running(MULLVAD_DAEMON) {
-                    quiet(&system32("net.exe"), &["start", MULLVAD_SERVICE]);
+                    start_mullvad_service();
                     // started is not ready yet: the client fails until the service answers
                     for _ in 0..40 {
                         if quiet(m, &["status"]).is_some_and(|o| !o.trim().is_empty()) {
@@ -228,8 +273,8 @@ pub fn toggle_vpn() -> bool {
             }
             None => {
                 match ras_up().iter().find(|n| entries.contains(n)) {
-                    Some(name) => _ = quiet(&rasdial(), &[name, "/disconnect"]),
-                    None => _ = quiet(&rasdial(), &[&entries[0]]), // with the credentials Windows saved for it
+                    Some(name) => ras_dial(name, true),
+                    None => ras_dial(&entries[0], false), // with the credentials Windows saved for it
                 }
             }
         }
@@ -243,4 +288,13 @@ pub fn toggle_vpn() -> bool {
         }
     });
     true
+}
+
+#[test]
+fn a_phone_book_name_is_never_a_switch_of_rasdial() {
+    assert!(dialable("Work VPN"));
+    assert!(dialable("büro"));
+    for bad in ["", "/disconnect", "/phonebook:C:\\Users\\me\\x.pbk", "-x", "a\"b", "a\nb"] {
+        assert!(!dialable(bad), "{bad:?}");
+    }
 }
