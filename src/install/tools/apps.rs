@@ -125,7 +125,12 @@ pub(crate) fn db_uninstall() -> Result<(), String> {
     // undo file is in ProgramData, not next to the exe. On failure the exe and the undo file stay, so it can be repeated.
     let exe = db_dir().join("debloat.exe");
     if exe.is_file() {
-        match helper_or_payload(&exe, "debloat.exe", &[], &["--undo"]) {
+        // The optional groups (Defender exclusions, the weekly winget task, VBS, DNS, NTFS, background apps) are applied
+        // with this exe too, and nothing could undo them once it is gone: `--all` plays every group's undo file back. While
+        // the task manager is installed its Speed page owns those groups (same undo files, its own copy of the exe, undone
+        // by its uninstall), so only the base group goes here.
+        let args: &[&str] = if tm_dir().join("debloat.exe").is_file() { &["--undo"] } else { &["--undo", "--all"] };
+        match helper_or_payload(&exe, "debloat.exe", &[], args) {
             Helper::Done => {}
             Helper::Failed(e) | Helper::Broken(e) => return Err(e),
         }
