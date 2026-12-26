@@ -5,7 +5,7 @@
 //! same file again, not a neighbour that really has U+FFFD in its name.
 use std::{borrow::Cow, ffi::{OsStr, OsString}, io, os::windows::ffi::{OsStrExt, OsStringExt}, path::{Component, Path, PathBuf, Prefix}};
 pub(crate) use std::fs::OpenOptions; // its open() needs exact() by hand
-use std::fs::{Metadata, Permissions, ReadDir};
+use std::fs::{Metadata, ReadDir};
 
 fn odd(name: &OsStr) -> bool {
     let b = name.as_encoded_bytes();
@@ -56,7 +56,6 @@ impl File {
     }
 }
 
-pub(crate) fn set_permissions(p: &Path, perm: Permissions) -> io::Result<()> { std::fs::set_permissions(exact(p), perm) }
 pub(crate) fn is_dir(p: &Path) -> bool { metadata(p).is_ok_and(|m| m.is_dir()) }
 
 /// Renames inside its folder what the shell cannot; never onto another file.

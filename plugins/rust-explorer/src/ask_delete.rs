@@ -39,9 +39,14 @@ fn question(paths: &[PathBuf]) -> String {
 /// the shell need not ask again for each file; Some(false) = nothing was asked. Not while ST is borrowed.
 pub(super) fn confirm(h: HWND, paths: &[PathBuf]) -> Option<bool> {
     if !on() { return Some(false); }
+    ask(h, paths).then_some(true)
+}
+
+/// The question itself, whatever the switch says: for what the user may not expect to go (undoing a copy that was
+/// worked in since). True = yes.
+pub(super) fn ask(h: HWND, paths: &[PathBuf]) -> bool {
     let title = t!("Удаление файлов", "Delete File", ja: "ファイルの削除", pt: "Excluir arquivo", zh: "删除文件", es: "Eliminar archivo", de: "Datei löschen", fr: "Supprimer le fichier", tr: "Dosyayı sil", tw: "刪除檔案", ko: "파일 삭제", uk: "Видалення файлу");
-    let yes = unsafe { MessageBoxW(h, w(&question(paths)).as_ptr(), w(title).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) } == IDYES;
-    yes.then_some(true)
+    unsafe { MessageBoxW(h, w(&question(paths)).as_ptr(), w(title).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES }
 }
 
 #[cfg(test)]

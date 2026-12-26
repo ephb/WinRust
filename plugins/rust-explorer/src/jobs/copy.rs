@@ -1,5 +1,6 @@
 use super::*;
 use super::volume::{copy_file, io_threads, long_path};
+use super::below::Below;
 use super::under::Under;
 use super::walk::{Entry, folder_link_in, free_name_beside, is_folder_link, path_inside, walk_in};
 use crate::exact as fs;
@@ -39,6 +40,7 @@ pub(super) struct CopyError {
 /// that does not match its source (someone else's, or changed since), a copy whose source is gone, and a folder that
 /// still holds anything.
 fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry]) {
+    let Ok(below) = Below::of(tops.iter().map(|(_, dst)| dst.as_path())) else { return }; // when in doubt everything stays
     let under = Under::new(entries, tops.len());
     for (root, dst) in tops {
         for (src, _, size) in under.of(root).into_iter().map(|i| &entries[i]) {
@@ -46,7 +48,7 @@ fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry]) {
             let copy = if relative.as_os_str().is_empty() { dst.to_owned() } else { dst.join(relative) };
             // the source is looked for last: `changed_since_copy` calls a missing one unchanged
             if (size.is_some() && changed_since_copy(src, &copy)) || fs::metadata(src).is_err() { continue; }
-            let _ = remove_entry(&copy, size.is_none());
+            let _ = below.remove(&copy);
         }
     }
 }
@@ -59,19 +61,6 @@ fn rollback(tops: &[(PathBuf, PathBuf)], entries: &[Entry]) {
 /// removed again, so nothing stays duplicated.
 fn finish_move(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p: &Progress) -> Result<Copied, MoveError> {
     finish_move_with(tops, entries, p, || p.wait())
-}
-
-/// `remove_file` / `remove_dir` that also takes read-only items.
-#[allow(clippy::permissions_set_readonly_false)] // Windows only: it clears the read-only attribute
-pub(super) fn remove_entry(p: &Path, dir: bool) -> std::io::Result<()> {
-    let remove = || if dir { fs::remove_dir(p) } else { fs::remove_file(p) };
-    remove().or_else(|e| {
-        if e.kind() != std::io::ErrorKind::PermissionDenied { return Err(e); }
-        let mut perm = fs::symlink_metadata(p)?.permissions();
-        perm.set_readonly(false);
-        fs::set_permissions(p, perm)?;
-        remove()
-    })
 }
 
 /// The source no longer matches its copy (which kept its time): another size, or written to since. FAT rounds times to 2 s,
@@ -90,6 +79,23 @@ pub(super) fn changed_since_copy(src: &Path, copy: &Path) -> bool {
     !same_bytes(src, copy).unwrap_or(false) // unreadable: keep it
 }
 
+/// For Ctrl+Z after a copy: `copy` is still nothing but what was copied from `src`. Every file in it has its source
+/// with the same content, every folder its source folder. A copy that was worked in since, another file that took
+/// its name, a source that is gone (nothing to compare with) or a tree too big to look through: false.
+pub(crate) fn still_the_copy(src: &Path, copy: &Path) -> bool {
+    const MOST: usize = 50_000;
+    let mut entries = vec![];
+    if walk_in(copy, PathBuf::new(), &mut entries, None, true).is_err() || entries.len() > MOST { return false; }
+    entries.iter().all(|(path, rel, size)| {
+        let from = if rel.as_os_str().is_empty() { src.to_path_buf() } else { src.join(rel) };
+        match (size, fs::symlink_metadata(&from)) {
+            (Some(_), Ok(m)) => !m.is_dir() && !changed_since_copy(&from, path),
+            (None, Ok(m)) => m.is_dir(),
+            (_, Err(_)) => false,
+        }
+    })
+}
+
 fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
@@ -104,7 +110,7 @@ fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
 
 /// Removes from the source what was copied to `dst`; what could not be removed goes into `left`.
 /// Returns `true` when every walked entry under `root` was removed (or already gone).
-fn remove_copied(root: &Path, dst: &Path, under: &Under, entries: &[Entry], left: &mut Vec<(PathBuf, std::io::Error)>) -> bool {
+fn remove_copied(root: &Path, dst: &Path, under: &Under, entries: &[Entry], below: &Below, left: &mut Vec<(PathBuf, std::io::Error)>) -> bool {
     let before = left.len();
     // A skipped descendant splits a top-level move into smaller complete subtrees.
     // Match source paths, including when the destination got a free name.
@@ -114,7 +120,7 @@ fn remove_copied(root: &Path, dst: &Path, under: &Under, entries: &[Entry], left
         let r = if size.is_some() && changed_since_copy(src, &copy) {
             Err(std::io::Error::other(t!("файл изменился во время копирования", "the file changed while it was being copied", ja: "コピー中にファイルが変更されました", pt: "o arquivo mudou durante a cópia", zh: "文件在复制过程中发生了变化", es: "el archivo cambió durante la copia", de: "die Datei wurde während des Kopierens geändert", fr: "le fichier a changé pendant la copie", tr: "dosya kopyalanırken değişti", tw: "檔案在複製期間已變更", uk: "файл змінився під час копіювання")))
         } else {
-            remove_entry(src, size.is_none())
+            below.remove(src)
         };
         if let Err(e) = r {
             if e.kind() != std::io::ErrorKind::NotFound { left.push((src.clone(), e)); }
@@ -128,14 +134,20 @@ pub(super) fn finish_move_with(tops: &[(PathBuf, PathBuf)], entries: &[Entry], p
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut cancelled = false;
     let under = Under::new(entries, tops.len());
+    // where the sources are: what is removed from them has to be below that very place (`Below`)
+    let below = match Below::of(tops.iter().map(|(src, _)| src.as_path())) {
+        Ok(below) => Some(below),
+        Err(e) => { left.extend(tops.first().map(|(src, _)| (src.clone(), e))); None }
+    };
     for (i, (src, dst)) in tops.iter().enumerate() {
+        let Some(below) = &below else { break };
         if !wait() {
             rollback(&tops[i..], entries);
             cancelled = true;
             break;
         }
         p.set_current(src);
-        if remove_copied(src, dst, &under, entries, &mut left) {
+        if remove_copied(src, dst, &under, entries, below, &mut left) {
             moved.push((src.clone(), dst.clone()));
         }
     }

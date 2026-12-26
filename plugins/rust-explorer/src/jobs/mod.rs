@@ -247,6 +247,7 @@ mod copy;
 mod delete;
 mod tar_rar;
 mod under;
+mod below;
 mod volume;
 mod walk;
 pub use archive::{zip, is_archive, extract, extract_names, take_out};
@@ -256,12 +257,15 @@ use archive::{extract_one, zip_name, zip_now};
 use copy::{Copied, changed_since_copy, copy_now, finish_move_with};
 pub use delete::{delete, recycle_delete};
 pub(crate) use delete::{recycle_modal};
+pub(crate) use copy::still_the_copy;
 #[cfg(test)]
 use delete::{recycle_with};
 #[cfg(test)]
 use under::Under;
 #[cfg(test)]
 mod marks_tests;
+#[cfg(test)]
+mod still_copy_tests;
 pub use volume::{copy};
 pub(crate) use volume::{clear_seek_cache, seek_penalty, long_path};
 #[cfg(test)]
