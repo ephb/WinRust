@@ -106,8 +106,11 @@ pub(crate) unsafe fn load_scripts() {
     let mut out = vec![];
     for (p, t) in files {
         let src = fs::read_to_string(&p).map_err(|e| e.to_string());
+        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // a loaded mod stays only as the same bytes, and one that can start programs only while the signed list of
+        // this moment still names it (a newer list may have dropped it)
         let same = |sc: &Option<std::sync::Arc<script::Script>>| match (sc, &src) {
-            (Some(sc), Ok(src)) => sc.sha256 == signed::sha256_hex(src.as_bytes()),
+            (Some(sc), Ok(src)) => sc.sha256 == signed::sha256_hex(src.as_bytes()) && (!sc.perms.runs_programs() || checked::has(&signed_list, &file, src.as_bytes())),
             (Some(_), Err(_)) => false,
             (None, _) => true, // it failed and said why: out until the file is edited
         };
@@ -115,7 +118,6 @@ pub(crate) unsafe fn load_scripts() {
             out.push(keep.clone());
             continue;
         }
-        let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let ctx = script::Ctx { name: p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), dir: d.clone() };
         let loaded = src.and_then(|src| script::load(&src, std::sync::Arc::new(script_host::WinHost), ctx, checked::has(&signed_list, &file, src.as_bytes())));
         match loaded {

@@ -187,8 +187,7 @@ fn rescan() {
 /// Opens a text file of a mod in Notepad (a .log / .ini / .rhai may have no app of its own), making it first if needed.
 unsafe fn edit(path: &std::path::Path, default: &str) {
     if !path.exists() {
-        let _ = fs::create_dir_all(path.parent().unwrap());
-        let _ = fs::write(path, default);
+        let _ = winrust_common::secure::user_write(path, default.as_bytes()); // makes the folder too
     }
     ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&crate::run::past_alias("notepad.exe")).as_ptr(), wide(&format!("\"{}\"", path.display())).as_ptr(), null(), SW_SHOWNORMAL);
 }

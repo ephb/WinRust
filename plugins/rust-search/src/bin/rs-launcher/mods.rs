@@ -221,7 +221,7 @@ pub(crate) unsafe fn quick_act(h: HWND, act: &str) {
         apps_win::open(h);
     } else if act == "mods" {
         if let Some(d) = winrust_common::mods::dir() {
-            let _ = fs::create_dir_all(&d);
+            let _ = winrust_common::secure::user_create_dir_all(&d);
             open_path(d.to_string_lossy().into_owned());
         }
     }

@@ -95,9 +95,8 @@ pub(crate) fn backup_path(p: &str) -> std::path::PathBuf {
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
     let t: windows_sys::Win32::Foundation::SYSTEMTIME = t;
     let name: String = p.rsplit('\\').next().unwrap_or("item").chars().map(|c| if c.is_alphanumeric() || " .-_".contains(c) { c } else { '_' }).take(60).collect();
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
-    std::path::Path::new(&base)
-        .join(r"rs-search\registry-backups")
+    let base = winrust_common::launch::local_app_data_dir().unwrap_or_else(std::env::temp_dir);
+    base.join(r"rs-search\registry-backups")
         .join(format!("{:04}-{:02}-{:02} {:02}-{:02}-{:02}  {name}.reg", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond))
 }
 

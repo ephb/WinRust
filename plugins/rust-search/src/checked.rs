@@ -53,12 +53,14 @@ fn kept_in(dir: &Path, key: &str) -> List {
 
 static LIST: Mutex<Option<List>> = Mutex::new(None);
 
-/// Both lists together, read once and again after `keep`.
+/// Both lists together, read once and again after `keep`. The kept list counts only while the store may download
+/// (`store::DOWNLOADS_ENABLED`): with the store switched off nothing writes it, so a file found there was put there
+/// by something else, and an old list that still verifies would bring back what a newer one dropped.
 pub fn list() -> List {
     let mut l = LIST.lock().unwrap();
     l.get_or_insert_with(|| {
         let mut all = built_in();
-        if let Some(d) = keep_dir() {
+        if let Some(d) = keep_dir().filter(|_| winrust_common::store::DOWNLOADS_ENABLED) {
             all.extend(kept_in(&d, signed::KEY));
         }
         all

@@ -296,6 +296,21 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_folder_does_not_come_from_the_environment() {
+        let profile = || Some(PathBuf::from(r"C:\Users\me\AppData\Local"));
+        // SYSTEM: its own profile under the Windows folder, whatever anything else says
+        assert_eq!(snapshot_dir(Runner::System, || Some(PathBuf::from(r"D:\planted"))), Some(system_cache_dir()));
+        assert_eq!(snapshot_dir(Runner::System, || None), Some(system_cache_dir()));
+        assert_eq!(snapshot_dir(Runner::Elevated, profile), Some(PathBuf::from(r"C:\Users\me\AppData\Local\rs-search")));
+        assert_eq!(snapshot_dir(Runner::Normal, profile), Some(PathBuf::from(r"C:\Users\me\AppData\Local\rs-search")));
+        // no folder known, or one relative to wherever the program was started: no snapshot
+        assert_eq!(snapshot_dir(Runner::Elevated, || None), None);
+        assert_eq!(snapshot_dir(Runner::Elevated, || Some(PathBuf::from("AppData"))), None);
+        // this test is not SYSTEM; an unelevated run is Normal
+        assert!(runner() != Runner::System);
+    }
+
+    #[test]
     fn the_journal_is_waited_for_only_at_its_end() {
         assert!(caught_up(5000, 5200, 65536));
         assert!(!caught_up(5000, 5000 + 65536, 65536)); // a full buffer: more is there already

@@ -19,7 +19,7 @@ pub(crate) fn menu_labels() -> [&'static str; 9] {
 
 /// topbar's Start list: one path per line (the same file topbar reads when its Start panel opens).
 pub(crate) fn start_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("topbar-start.txt")
+    winrust_common::launch::roaming_app_data_dir().unwrap_or_default().join("topbar-start.txt")
 }
 
 pub(crate) fn start_pins() -> Vec<String> {
@@ -36,7 +36,7 @@ pub(crate) fn start_toggle(p: &str) {
         Some(i) => drop(v.remove(i)),
         None => v.push(p.to_string()),
     }
-    let _ = fs::write(start_file(), v.join("\n"));
+    let _ = Some(start_file()).filter(|f| f.is_absolute()).map(|f| winrust_common::secure::user_write(&f, v.join("\n").as_bytes())); // no APPDATA: no file beside the card
 }
 pub(crate) const MENU_W: i32 = 270;
 pub(crate) const MENU_ITEM_H: i32 = 32;
@@ -78,22 +78,22 @@ pub(crate) fn protected(p: &str) -> bool {
     if [Some(program_files_dir()), program_files_x86_dir(), Some(program_data_dir())].into_iter().flatten().map(known).any(|d| l == d || l == format!("{d}\\windowsapps")) {
         return true;
     }
-    let profile = var("USERPROFILE");
-    let users = profile.as_ref().and_then(|p| p.rsplit_once('\\').map(|(d, _)| d.to_string()));
+    let profiles: Vec<String> = [winrust_common::launch::profile_dir().map(|p| known(p.to_string_lossy().into_owned())), var("USERPROFILE")].into_iter().flatten().collect(); // as Windows records it, and as the environment says
+    let users: Vec<String> = profiles.iter().filter_map(|p| p.rsplit_once('\\').map(|(d, _)| d.to_string())).collect();
     // any user's profile, Public and Default included
-    if users.as_ref().is_some_and(|u| l.rsplit_once('\\').is_some_and(|(d, _)| d == u.as_str())) {
+    if users.iter().any(|u| l.rsplit_once('\\').is_some_and(|(d, _)| d == u.as_str())) {
         return true;
     }
     // the folders themselves, not what is in them
     const OWN: [&str; 13] = ["appdata", r"appdata\local", r"appdata\local\programs", r"appdata\locallow", r"appdata\roaming", "desktop", "documents", "downloads", "pictures", "music", "videos", "favorites", "onedrive"];
-    let homes = [profile.clone(), var("OneDrive"), var("PUBLIC")];
-    if homes.iter().flatten().any(|h| l.strip_prefix(h.as_str()).and_then(|r| r.strip_prefix('\\')).is_some_and(|r| OWN.contains(&r))) {
+    let homes = profiles.iter().cloned().chain([var("OneDrive"), var("PUBLIC")].into_iter().flatten());
+    if homes.into_iter().any(|h| l.strip_prefix(h.as_str()).and_then(|r| r.strip_prefix('\\')).is_some_and(|r| OWN.contains(&r))) {
         return true;
     }
     if var("ProgramFiles").is_some_and(|p| l == format!("{p}\\windowsapps")) {
         return true;
     }
-    ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OneDrive", "PUBLIC"].iter().filter_map(|k| var(k)).chain(profile).chain(users).any(|x| l == x)
+    ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OneDrive", "PUBLIC"].iter().filter_map(|k| var(k)).chain(profiles).chain(users).any(|x| l == x)
 }
 
 // The menu is drawn inside the card (no system popup: that one is light-themed and its modal loop

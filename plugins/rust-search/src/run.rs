@@ -74,7 +74,7 @@ pub fn expand(s: &str) -> String {
 
 fn history_file() -> Option<PathBuf> {
     // per user (it is what this person typed), not the shared ProgramData
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("WinRust").join("run-history.txt"))
+    winrust_common::launch::local_app_data_dir().map(|p| p.join("WinRust").join("run-history.txt"))
 }
 
 pub fn history() -> Vec<String> {
@@ -93,8 +93,7 @@ pub fn remember(line: &str) {
     let mut h = history();
     remember_in(&mut h, line);
     if let Some(f) = history_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, h.join("\n"));
+        let _ = winrust_common::secure::user_write(&f, h.join("\n").as_bytes()); // makes the folder; link-safe if elevated
     }
 }
 
