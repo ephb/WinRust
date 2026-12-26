@@ -136,6 +136,26 @@ pub fn cmdline(pid: u32) -> Option<String> {
     }
 }
 
+/// Ends the process `pid` when `same` agrees with what its open handle says of it: the lower-case image path and the
+/// creation time (100 ns units). A process id found in an earlier list may belong to another program by now; the check
+/// and the ending are done on one handle, so that program is not the one that ends. True when it was ended.
+pub fn kill_if(pid: u32, same: impl FnOnce(&str, Option<u64>) -> bool) -> bool {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::{GetProcessTimes, QueryFullProcessImageNameW}};
+    unsafe {
+        let h = OpenProcess(0x1001, 0, pid); // TERMINATE | QUERY_LIMITED_INFORMATION
+        if h.is_null() {
+            return false;
+        }
+        let (mut b, mut n) = ([0u16; 1024], 1024u32);
+        let path = (QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n) != 0).then(|| String::from_utf16_lossy(&b[..n as usize]).to_lowercase());
+        let (mut created, mut exit, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+        let born = (GetProcessTimes(h, &mut created, &mut exit, &mut kernel, &mut user) != 0).then_some((created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64);
+        let ok = path.is_some_and(|p| same(&p, born)) && TerminateProcess(h, 1) != 0;
+        CloseHandle(h);
+        ok
+    }
+}
+
 pub fn kill(pid: u32) {
     unsafe {
         let h = OpenProcess(1, 0, pid); // PROCESS_TERMINATE
@@ -184,10 +204,9 @@ fn is_folder_host_cmdline(c: &str) -> bool {
     split_exe(c).is_some_and(|(exe, rest)| is_explorer(exe) && !is_shell_args(rest))
 }
 
-/// Whether `path` is the real Windows `explorer.exe` under `%SystemRoot%`.
+/// Whether `path` is the real Windows `explorer.exe`, in the Windows folder as Windows reports it.
 fn is_windows_explorer_path(path: &str) -> bool {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    path.eq_ignore_ascii_case(&format!(r"{}\explorer.exe", root.trim_end_matches('\\')))
+    path.eq_ignore_ascii_case(&crate::launch::system_program("explorer.exe"))
 }
 
 /// Whether `pid` is such a folder host: the real `%SystemRoot%\explorer.exe` whose command line is not the shell's.
@@ -227,18 +246,10 @@ pub fn kill_shell_explorers() -> usize {
     v.len()
 }
 
-/// Whether this process runs with an elevated (administrator) token.
+/// Whether this process runs with more rights than a program started from the desktop: an elevated token or High
+/// integrity (see [`crate::secure::elevated`], which this is).
 pub fn elevated() -> bool {
-    use windows_sys::Win32::{Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation}, System::Threading::{GetCurrentProcess, OpenProcessToken}};
-    let (mut t, mut e, mut n) = (null_mut(), TOKEN_ELEVATION { TokenIsElevated: 0 }, 0u32);
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
-            return false;
-        }
-        let ok = GetTokenInformation(t, TokenElevation, &mut e as *mut _ as _, size_of::<TOKEN_ELEVATION>() as u32, &mut n);
-        CloseHandle(t);
-        ok != 0 && e.TokenIsElevated != 0
-    }
+    crate::secure::elevated()
 }
 
 /// Starts Explorer as the shell with the user's normal token. From an elevated caller (the installer's uninstall, the bar)
@@ -247,7 +258,7 @@ pub fn elevated() -> bool {
 pub fn start_shell_explorer() -> std::io::Result<()> {
     // rs-shell's stand-in shell (#242) would keep the shell window and stop Explorer from taking the desktop (#498)
     pids("ShellAppRuntime.exe").into_iter().for_each(kill);
-    crate::launch::executable_args(std::path::Path::new(r"C:\Windows\explorer.exe"), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
+    crate::launch::executable_args(std::path::Path::new(&crate::launch::system_program("explorer.exe")), &[]).then_some(()).ok_or_else(|| std::io::Error::other("explorer.exe was not started"))
 }
 
 #[cfg(test)]
@@ -283,6 +294,24 @@ mod tests {
         assert!(!is_folder_host_cmdline(r"C:\Windows\explorer.exe /NoUACCheck"));
         assert!(!is_folder_host_cmdline(r"C:\Program Files\Not Explorer\myexplorer.exe C:\Users"));
         assert!(!is_folder_host_cmdline(r"C:\Windows\notepad.exe C:\Users"));
+    }
+
+    #[test]
+    fn a_process_is_ended_only_while_it_is_still_the_one_that_was_seen() {
+        let mut child = std::process::Command::new(crate::launch::system_program("cmd")).args(["/c", "ping -n 30 127.0.0.1 >nul"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let cmd = crate::launch::system_program("cmd").to_lowercase();
+        let mut seen = None;
+        assert!(!super::kill_if(child.id(), |path, born| { seen = Some((path.to_string(), born)); false }), "the rule said no");
+        let (path, born) = seen.expect("asked");
+        assert_eq!(path, cmd);
+        assert!(born.is_some());
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        assert!(!super::kill_if(child.id(), |path, _| path.ends_with("notepad.exe")), "another program");
+        assert!(!super::kill_if(child.id(), |_, b| b == born.map(|t| t + 1)), "another start time: a reused id");
+        assert!(child.try_wait().unwrap().is_none());
+        assert!(super::kill_if(child.id(), |p, b| p == cmd && b == born));
+        let _ = child.wait();
+        assert!(!super::kill_if(0x7FFF_FFF0, |_, _| true), "no such process");
     }
 
     #[test]
