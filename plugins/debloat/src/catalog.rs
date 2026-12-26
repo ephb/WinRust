@@ -50,14 +50,14 @@ pub(crate) fn regs() -> Vec<(&'static str, &'static str, u32, &'static str)> {
 
 // ---------- optional groups ----------
 
-/// Updater services of non-browser apps; winget updates the apps instead.
+/// Updater services of non-browser apps; winget updates the apps instead. A browser keeps its own updater: it has to
+/// patch itself quickly.
 pub(crate) fn upd_services() -> Vec<(&'static str, &'static str)> {
     vec![
         ("AdobeARMservice", t!("Обновлятор Adobe Acrobat", "Adobe Acrobat updater", ja: "Adobe Acrobat のアップデーター", pt: "Atualizador do Adobe Acrobat", zh: "Adobe Acrobat 更新程序", es: "actualizador de Adobe Acrobat", de: "Adobe-Acrobat-Updater", fr: "Programme de mise à jour d’Adobe Acrobat", tr: "Adobe Acrobat güncelleyici", tw: "Adobe Acrobat 更新程式", uk: "Засіб оновлення Adobe Acrobat")),
         ("AdobeUpdateService", t!("Обновлятор Adobe", "Adobe updater", ja: "Adobe のアップデーター", pt: "Atualizador da Adobe", zh: "Adobe 更新程序", es: "actualizador de Adobe", de: "Adobe-Updater", fr: "Programme de mise à jour d’Adobe", tr: "Adobe güncelleyici", tw: "Adobe 更新程式", uk: "Засіб оновлення Adobe")),
         ("AGSService", t!("Проверка подлинности Adobe", "Adobe Genuine Software check", ja: "Adobe 正規品チェック", pt: "Verificação de software genuíno da Adobe", zh: "Adobe 正版软件检查", es: "comprobación de software original de Adobe", de: "Adobe-Echtheitsprüfung", fr: "Vérification des logiciels Adobe authentiques", tr: "Adobe Genuine Software kontrolü", tw: "Adobe 正版軟體檢查", uk: "Перевірка автентичності Adobe")),
         ("AGMService", t!("Монитор подлинности Adobe", "Adobe Genuine Monitor", ja: "Adobe 正規品モニター", pt: "Monitor de genuinidade da Adobe", zh: "Adobe 正版监视器", es: "Adobe Genuine Monitor", de: "Adobe-Echtheitsüberwachung", fr: "Moniteur Adobe Genuine", tw: "Adobe 正版監視器", uk: "Монітор автентичності Adobe")),
-        ("MozillaMaintenance", t!("Обслуживание Mozilla (Firefox обновляется сам, пока запущен)", "Mozilla maintenance (Firefox still updates itself while it runs)", ja: "Mozilla メンテナンス (Firefox は実行中に自身を更新します)", pt: "Manutenção da Mozilla (o Firefox ainda se atualiza enquanto está aberto)", zh: "Mozilla 维护服务（Firefox 运行时仍会自行更新）", es: "mantenimiento de Mozilla (Firefox se sigue actualizando mientras está abierto)", de: "Mozilla-Wartung (Firefox aktualisiert sich selbst, solange er läuft)", fr: "Maintenance Mozilla (Firefox continue de se mettre à jour pendant son exécution)", tr: "Mozilla bakım hizmeti (Firefox çalışırken kendini günceller)", tw: "Mozilla 維護服務（Firefox 執行時仍會自行更新）", uk: "Обслуговування Mozilla (Firefox і далі оновлюється сам, поки запущений)")),
         ("dbupdate", t!("Обновлятор Dropbox", "Dropbox updater", ja: "Dropbox のアップデーター", pt: "Atualizador do Dropbox", zh: "Dropbox 更新程序", es: "actualizador de Dropbox", de: "Dropbox-Updater", fr: "Programme de mise à jour de Dropbox", tr: "Dropbox güncelleyici", tw: "Dropbox 更新程式", uk: "Засіб оновлення Dropbox")),
         ("dbupdatem", t!("Обновлятор Dropbox", "Dropbox updater", ja: "Dropbox のアップデーター", pt: "Atualizador do Dropbox", zh: "Dropbox 更新程序", es: "actualizador de Dropbox", de: "Dropbox-Updater", fr: "Programme de mise à jour de Dropbox", tr: "Dropbox güncelleyici", tw: "Dropbox 更新程式", uk: "Засіб оновлення Dropbox")),
         ("ccleaner", t!("Обновлятор CCleaner", "CCleaner updater", ja: "CCleaner のアップデーター", pt: "Atualizador do CCleaner", zh: "CCleaner 更新程序", es: "actualizador de CCleaner", de: "CCleaner-Updater", fr: "Programme de mise à jour de CCleaner", tr: "CCleaner güncelleyici", tw: "CCleaner 更新程式", uk: "Засіб оновлення CCleaner")),
@@ -69,23 +69,46 @@ pub(crate) fn upd_services() -> Vec<(&'static str, &'static str)> {
 pub(crate) const UPD_TASKS: &[&str] = &[
     r"\Adobe Acrobat Update Task",
     r"\AdobeGCInvoker",
-    r"\Mozilla\Firefox Background Update",
-    r"\Mozilla\Firefox Default Browser Agent",
     r"\DropboxUpdateTaskMachine",
     r"\CCleaner Update",
     r"\CCleanerSkipUAC",
-    r"\Opera scheduled Autoupdate",
-    r"\Opera GX scheduled Autoupdate",
-    r"\Opera scheduled assistant Autoupdate",
     r"\AppleSoftwareUpdate",
     r"\OneDrive Standalone Update Task",
     r"\OneDrive Reporting Task",
     r"\ZoomUpdateTask",
 ];
 
+/// What older versions also switched off (browser updaters). No longer touched, but their undo files still name them.
+pub(crate) const OLD_UPD_SERVICES: &[&str] = &["MozillaMaintenance"];
+pub(crate) const OLD_UPD_TASKS: &[&str] = &[
+    r"\Mozilla\Firefox Background Update",
+    r"\Mozilla\Firefox Default Browser Agent",
+    r"\Opera scheduled Autoupdate",
+    r"\Opera GX scheduled Autoupdate",
+    r"\Opera scheduled assistant Autoupdate",
+];
+
 pub(crate) const WINGET_TASK: &str = r"\WinRust\Update apps";
 
-pub(crate) const DEF_PROCS: &[&str] = &["cargo.exe", "rustc.exe"];
+/// Download and package caches below the user's profile folder: what a build reads by the thousand. Folders of
+/// programs that get started (`.cargo\bin`, the toolchains in `.rustup`) are left to Defender.
+pub(crate) const DEF_PROFILE: &[&str] = &[r".cargo\registry", r".cargo\git", r".nuget\packages", r".gradle\caches", r".m2\repository"];
+/// The same below %LOCALAPPDATA%.
+pub(crate) const DEF_LOCAL: &[&str] = &["npm-cache", r"pip\cache", r"Yarn\Cache", r"pnpm\store"];
+/// Game libraries below %ProgramFiles%, which only administrators can write to.
+pub(crate) const DEF_PROGRAMS: &[&str] = &["Epic Games"];
+
+/// How an excluded folder may end, in lower case: the lists above, and what older versions excluded (all of `.cargo`
+/// and `.rustup`, Steam libraries) so that their undo files still take those back.
+pub(crate) const EXCLUSION_TAILS: &[&str] = &[
+    r"\.cargo\registry", r"\.cargo\git", r"\.nuget\packages", r"\.gradle\caches", r"\.m2\repository",
+    r"\npm-cache", r"\pip\cache", r"\yarn\cache", r"\pnpm\store", r"\epic games",
+    r"\.cargo", r"\.rustup", r"\steamapps\common",
+];
+
+/// Process exclusions of older versions. A process is excluded by its bare file name, wherever the file is: any
+/// program called cargo.exe would go unscanned, so none is added any more.
+pub(crate) const OLD_DEF_PROCS: &[&str] = &["cargo.exe", "rustc.exe"];
 
 pub(crate) const HOSTS_BEGIN: &str = "# >>> WinRust DNS block >>>";
 pub(crate) const HOSTS_END: &str = "# <<< WinRust DNS block <<<";
@@ -133,6 +156,9 @@ pub(crate) enum Group {
 }
 
 impl Group {
+    /// Every group in the order an uninstall undoes them: the optional ones, then the base.
+    pub(crate) const ALL: [Group; 7] = [Group::Updaters, Group::Defender, Group::Ntfs, Group::Dns, Group::Background, Group::Vbs, Group::Base];
+
     pub(crate) fn parse(s: &str) -> Option<Group> {
         Some(match s.to_ascii_lowercase().as_str() {
             "updaters" => Group::Updaters,

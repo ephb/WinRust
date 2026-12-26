@@ -1,30 +1,12 @@
-use crate::catalog::{BLOCK, Group, HOSTS_BEGIN, HOSTS_END};
+use crate::allow;
+use crate::catalog::{BLOCK, DEF_LOCAL, DEF_PROFILE, DEF_PROGRAMS, HOSTS_BEGIN, HOSTS_END};
+use crate::tools::{ps, run};
 use std::{
-    env,
     fs,
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
-use winrust_common::{reg, t};
-
-pub(crate) fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(prog).args(args).output() {
-        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
-        Err(e) => (false, e.to_string()),
-    }
-}
-
-pub(crate) fn ps(script: &str) -> (bool, String) {
-    // -ErrorAction does not cover a missing cmdlet: without this the script goes on and exits 0
-    let script = format!("$ErrorActionPreference='Stop'; {script}");
-    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &script])
-}
-
-/// A PowerShell single-quoted string.
-pub(crate) fn psq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
+use winrust_common::{launch, reg, t};
 
 /// Current start mode as `sc config` spells it. None = service missing, or boot/system driver (never touched).
 pub(crate) fn start_mode(svc: &str) -> Option<&'static str> {
@@ -52,12 +34,9 @@ pub(crate) fn reg_set(key: &str, value: &str, data: u32) -> bool {
     reg::set_dword(&reg::user_path(key), value, data)
 }
 
-pub(crate) fn undo_path(g: Group) -> PathBuf {
-    PathBuf::from(env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("winrust-debloat").join(g.file())
-}
-
+/// The hosts file, in the system folder Windows reports (not the one the environment names).
 pub(crate) fn hosts_path() -> PathBuf {
-    PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\drivers\etc\hosts")
+    PathBuf::from(launch::system32_dir()).join(r"drivers\etc\hosts")
 }
 
 /// Task paths (`\Folder\Name`) from `schtasks /query /fo csv /nh`: the first column, quoted.
@@ -67,76 +46,67 @@ pub(crate) fn parse_task_names(csv: &str) -> Vec<String> {
     v
 }
 
-pub(crate) fn starts_with_any(name: &str, list: &[&str]) -> bool {
-    let name = name.to_lowercase();
-    list.iter().any(|p| name.starts_with(&p.to_lowercase()))
-}
-
-/// The tasks of this Windows whose path starts with an entry of `list`.
+/// The tasks of this Windows that an entry of `list` stands for (see `allow::task_matches`): exactly those an undo
+/// file is allowed to name again.
 pub(crate) fn tasks(list: &[&str]) -> Vec<String> {
     let (_, out) = run("schtasks.exe", &["/query", "/fo", "csv", "/nh"]);
-    parse_task_names(&out).into_iter().filter(|n| starts_with_any(n, list)).collect()
+    parse_task_names(&out).into_iter().filter(|n| allow::task_matches(n, list)).collect()
+}
+
+/// The task as XML; None when there is no such task (or it cannot be read).
+pub(crate) fn task_xml(name: &str) -> Option<String> {
+    let (ok, xml) = run("schtasks.exe", &["/query", "/tn", name, "/xml"]);
+    ok.then_some(xml)
 }
 
 /// The task's own Enabled flag (inside <Settings>; triggers carry their own flags).
-pub(crate) fn task_enabled(name: &str) -> Option<bool> {
-    let (ok, xml) = run("schtasks.exe", &["/query", "/tn", name, "/xml"]);
-    if !ok {
-        return None;
-    }
+pub(crate) fn xml_enabled(xml: &str) -> Option<bool> {
     let settings = xml.split("<Settings>").nth(1)?.split("</Settings>").next()?;
     Some(!settings.contains("<Enabled>false</Enabled>"))
 }
 
+pub(crate) fn task_enabled(name: &str) -> Option<bool> {
+    xml_enabled(&task_xml(name)?)
+}
+
+/// The task runs with the highest rights of its user, with no question asked.
+pub(crate) fn xml_elevated(xml: &str) -> bool {
+    xml.contains("<RunLevel>HighestAvailable</RunLevel>")
+}
+
+/// winget (the App Installer package) is installed for this account. Asked of the package list, not looked up along
+/// PATH; the script takes nothing from outside.
 pub(crate) fn has_winget() -> bool {
-    run("where.exe", &["winget"]).0
+    let (ok, out) = ps(HAS_WINGET);
+    ok && out.trim() == "present"
 }
 
-/// Folders where a build or a game reads thousands of files: caches of cargo, rustup, npm, pip, NuGet, and game libraries.
+pub(crate) const HAS_WINGET: &str = "$p=Get-AppxPackage Microsoft.DesktopAppInstaller | Where-Object {$_.PackageFamilyName -eq 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe'} | Select-Object -First 1; if ($p -and $p.InstallLocation) { 'present' }";
+
+/// A real folder, not a link to one: what is excluded is the folder that is named.
+fn plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+}
+
+/// Folders where a build reads thousands of files (the download caches of cargo, npm, pip, NuGet, Gradle, Maven) and
+/// the game library in Program Files. The profile is the one Windows records for this account, not what the
+/// environment says. Steam's libraries are not among them: where they are is read from data any user can write, and
+/// Steam leaves the folders themselves writable for everybody.
 pub(crate) fn defender_paths() -> Vec<String> {
-    let mut v = vec![];
-    if let Some(home) = env::var_os("USERPROFILE").map(PathBuf::from) {
-        for d in [".cargo", ".rustup", r".nuget\packages", r".gradle\caches", r".m2\repository"] {
-            v.push(home.join(d));
-        }
-    }
-    if let Some(la) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        v.push(la.join("npm-cache"));
-        v.push(la.join(r"pip\cache"));
-        v.push(la.join(r"Yarn\Cache"));
-        v.push(la.join(r"pnpm\store"));
-    }
-    if let Some(pf) = env::var_os("ProgramFiles").map(PathBuf::from) {
-        v.push(pf.join("Epic Games"));
-    }
-    v.extend(steam_libraries());
-    // SteamPath is stored with forward slashes and in lower case: one spelling per folder
+    let below = |root: Option<PathBuf>, list: &'static [&'static str]| list.iter().filter_map(move |d| Some(root.as_ref()?.join(d))).collect::<Vec<_>>();
+    let mut v = below(launch::profile_dir(), DEF_PROFILE);
+    v.extend(below(launch::local_app_data_dir(), DEF_LOCAL));
+    v.extend(below(Some(PathBuf::from(launch::program_files_dir())), DEF_PROGRAMS));
     let mut seen = std::collections::HashSet::new();
-    v.into_iter().filter(|p| p.is_dir()).map(|p| p.display().to_string().replace('/', "\\")).filter(|p| seen.insert(p.to_lowercase())).collect()
+    // only what an undo file may name again is ever excluded
+    v.into_iter().filter(|p| plain_dir(p)).map(|p| p.display().to_string()).filter(|p| allow::exclusion_path(p) && seen.insert(p.to_lowercase())).collect()
 }
 
-pub(crate) fn steam_libraries() -> Vec<PathBuf> {
-    let Some(root) = reg::get_text(&reg::user_path(r"HKCU\Software\Valve\Steam"), "SteamPath") else { return vec![] };
-    let root = root.as_str();
-    let vdf = fs::read_to_string(Path::new(root).join(r"steamapps\libraryfolders.vdf")).unwrap_or_default();
-    let mut libs = vec![PathBuf::from(root)];
-    libs.extend(parse_vdf_paths(&vdf).into_iter().map(PathBuf::from));
-    libs.into_iter().map(|l| l.join(r"steamapps\common")).collect()
-}
-
-/// `"path"		"D:\\SteamLibrary"` lines of libraryfolders.vdf (backslashes are escaped there).
-pub(crate) fn parse_vdf_paths(vdf: &str) -> Vec<String> {
-    vdf.lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split('"').collect();
-            (f.len() >= 4 && f[1] == "path").then(|| f[3].replace(r"\\", r"\"))
-        })
-        .collect()
-}
+pub(crate) const LIST_EXCLUSIONS: &str = "$p=Get-MpPreference -ErrorAction Stop; $p.ExclusionPath; $p.ExclusionProcess";
 
 /// Current Defender exclusions (paths and processes), lower case. Err when Defender is not running (another antivirus).
 pub(crate) fn defender_exclusions() -> Result<Vec<String>, String> {
-    let (ok, out) = ps("$p=Get-MpPreference -ErrorAction Stop; $p.ExclusionPath; $p.ExclusionProcess");
+    let (ok, out) = ps(LIST_EXCLUSIONS);
     if !ok {
         return Err(t!("Microsoft Defender здесь не активен (другой антивирус?): исключать нечего", "Microsoft Defender is not active here (another antivirus?): nothing to exclude", ja: "ここでは Microsoft Defender が動作していません (別のウイルス対策ソフト?)。除外するものはありません", pt: "O Microsoft Defender não está ativo aqui (outro antivírus?): nada a excluir", zh: "此处 Microsoft Defender 未启用（装了其他杀毒软件？）：没有可添加的排除项", es: "Microsoft Defender no está activo aquí (¿otro antivirus?): no hay nada que excluir", de: "Microsoft Defender ist hier nicht aktiv (anderes Antivirenprogramm?): nichts auszuschließen", fr: "Microsoft Defender n’est pas actif ici (un autre antivirus ?) : rien à exclure", tr: "Microsoft Defender burada etkin değil (başka antivirüs mü var?): istisna eklenecek bir şey yok", tw: "Microsoft Defender 在此未啟用（是否安裝了其他防毒軟體？）：無項目可排除", uk: "Microsoft Defender тут не активний (інший антивірус?): виключати нічого").into());
     }

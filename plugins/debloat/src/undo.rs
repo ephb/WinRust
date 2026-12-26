@@ -1,10 +1,9 @@
-use crate::catalog::{Group, UPD_TASKS, WINGET_TASK, regs, services, upd_services};
-use crate::probe::{
-    hosts_path, ps, psq, read_hosts, reg_set, run, starts_with_any, strip_block, task_enabled, undo_path,
-    write_hosts,
-};
+use crate::allow;
+use crate::catalog::{Group, OLD_UPD_SERVICES, OLD_UPD_TASKS, UPD_TASKS, WINGET_TASK, regs, services, upd_services};
+use crate::journal;
+use crate::probe::{hosts_path, read_hosts, reg_set, strip_block, task_enabled, write_hosts};
+use crate::tools::{ps_with, run};
 use std::{
-    fs,
     io,
     path::Path,
 };
@@ -71,58 +70,90 @@ pub(crate) fn powershell_confirms_absence((ok, output): (bool, String)) -> bool 
     ok && output.trim() == "absent"
 }
 
-pub(crate) fn task_is_missing(path: &str, powershell: impl FnOnce(&str) -> (bool, String)) -> bool {
+/// A PowerShell script and the variables it reads its data from (see `tools::ps_with`): what the scripts below are
+/// run through, so that a test can stand in for PowerShell.
+pub(crate) type Script<'a> = (&'static str, &'a [(&'a str, &'a str)]);
+
+/// The names of the variables the scripts read. No text of an undo file is ever part of a script.
+pub(crate) const VAR_FOLDER: &str = "WINRUST_TASK_FOLDER";
+pub(crate) const VAR_TASK: &str = "WINRUST_TASK_NAME";
+pub(crate) const VAR_VALUE: &str = "WINRUST_EXCLUSION";
+
+// Ask for the exact task. Only file/path-not-found from the lookup proves absence.
+pub(crate) const TASK_MISSING: &str = "$s=New-Object -ComObject Schedule.Service -ErrorAction Stop; $s.Connect(); \
+    try { $null=$s.GetFolder($env:WINRUST_TASK_FOLDER).GetTask($env:WINRUST_TASK_NAME) } catch { \
+        $e=$_.Exception; while ($null -ne $e) { \
+            if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) { 'absent'; return } \
+            $e=$e.InnerException \
+        }; throw \
+    }";
+
+pub(crate) fn task_is_missing(path: &str, powershell: impl FnOnce(Script<'_>) -> (bool, String)) -> bool {
     let Some((folder, task)) = path.rsplit_once('\\') else { return false };
     if task.is_empty() {
         return false;
     }
-    let folder = psq(if folder.is_empty() { r"\" } else { folder });
-    let task = psq(task);
-    // Ask for the exact task. Only file/path-not-found from the lookup proves absence.
-    let script = format!(
-        "$s=New-Object -ComObject Schedule.Service -ErrorAction Stop; $s.Connect(); \
-         try {{ $null=$s.GetFolder({folder}).GetTask({task}) }} catch {{ \
-             $e=$_.Exception; while ($null -ne $e) {{ \
-                 if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) {{ 'absent'; return }} \
-                 $e=$e.InnerException \
-             }}; throw \
-         }}"
-    );
-    powershell_confirms_absence(powershell(&script))
+    let folder = if folder.is_empty() { r"\" } else { folder };
+    powershell_confirms_absence(powershell((TASK_MISSING, &[(VAR_FOLDER, folder), (VAR_TASK, task)])))
+}
+
+/// (take the exclusion off the list, tell whether it is off the list) for a folder or a process.
+pub(crate) fn exclusion_scripts(kind: &str) -> (&'static str, &'static str) {
+    // A prior attempt can have removed it. A hidden or unverifiable list cannot prove absence.
+    if kind == "Path" {
+        (
+            "Remove-MpPreference -ErrorAction Stop -ExclusionPath $env:WINRUST_EXCLUSION",
+            "$p=Get-MpPreference -ErrorAction Stop; \
+             if ($null -ne $p) { \
+                 $visibility = $p.PSObject.Properties['HideExclusionsFromLocalAdmins']; \
+                 if ($null -ne $visibility -and $null -ne $visibility.Value -and $visibility.Value -eq 0 \
+                     -and $p.ExclusionPath -notcontains $env:WINRUST_EXCLUSION) { 'absent' } \
+             }",
+        )
+    } else {
+        (
+            "Remove-MpPreference -ErrorAction Stop -ExclusionProcess $env:WINRUST_EXCLUSION",
+            "$p=Get-MpPreference -ErrorAction Stop; \
+             if ($null -ne $p) { \
+                 $visibility = $p.PSObject.Properties['HideExclusionsFromLocalAdmins']; \
+                 if ($null -ne $visibility -and $null -ne $visibility.Value -and $visibility.Value -eq 0 \
+                     -and $p.ExclusionProcess -notcontains $env:WINRUST_EXCLUSION) { 'absent' } \
+             }",
+        )
+    }
 }
 
 pub(crate) fn restore_defender_exclusion(
     kind: &str,
     value: &str,
-    mut powershell: impl FnMut(&str) -> (bool, String),
+    mut powershell: impl FnMut(Script<'_>) -> (bool, String),
 ) -> bool {
-    let value = psq(value);
-    if powershell(&format!("Remove-MpPreference -ErrorAction Stop -Exclusion{kind} {value}")).0 {
+    let (remove, absent) = exclusion_scripts(kind);
+    let vars = [(VAR_VALUE, value)];
+    if powershell((remove, &vars)).0 {
         return true;
     }
-
-    // A prior attempt can have removed it. A hidden or unverifiable list cannot prove absence.
-    powershell_confirms_absence(powershell(&format!(
-        "$p=Get-MpPreference -ErrorAction Stop; \
-         if ($null -ne $p) {{ \
-             $visibility = $p.PSObject.Properties['HideExclusionsFromLocalAdmins']; \
-             if ($null -ne $visibility -and $null -ne $visibility.Value -and $visibility.Value -eq 0 \
-                 -and $p.Exclusion{kind} -notcontains {value}) {{ 'absent' }} \
-         }}"
-    )))
+    powershell_confirms_absence(powershell((absent, &vars)))
 }
 
-/// An undo file sits in ProgramData, where another user could have planted one: only what debloat itself changes is put back.
+/// Only what debloat itself changes is put back, and only in the shape it writes: an undo file is replayed with
+/// administrator rights, and it is no more than a text file.
 pub(crate) fn known(entry: &UndoEntry<'_>) -> bool {
     match *entry {
-        UndoEntry::Service { name, .. } => services().iter().chain(&upd_services()).any(|s| s.0.eq_ignore_ascii_case(name)),
+        UndoEntry::Service { name, .. } => services().iter().chain(&upd_services()).map(|s| s.0).chain(OLD_UPD_SERVICES.iter().copied()).any(|s| s.eq_ignore_ascii_case(name)),
         // debloat up to 0.8.8 wrote SubscribedContent-<id>Value, a name Windows does not read: its undo files must still work
         UndoEntry::Registry { key, value, .. } if value.starts_with("SubscribedContent-") && value.ends_with("Value") => known(&UndoEntry::Registry { key, value: &value.replace("Value", "Enabled"), previous: "-" }),
         UndoEntry::Registry { key, value, .. } => regs().into_iter().chain(ntfs_regs()).chain(bg_regs()).chain(vbs_regs()).any(|r| r.0.eq_ignore_ascii_case(key) && r.1.eq_ignore_ascii_case(value)),
-        UndoEntry::EnableTask(name) => starts_with_any(name, UPD_TASKS) || starts_with_any(name, TELEMETRY_TASKS),
+        UndoEntry::EnableTask(name) => [UPD_TASKS, OLD_UPD_TASKS, TELEMETRY_TASKS].iter().any(|list| allow::task_matches(name, list)),
         UndoEntry::DeleteTask(name) => name == WINGET_TASK,
-        UndoEntry::DefenderExclusion { .. } | UndoEntry::HostsBlock => true,
+        UndoEntry::DefenderExclusion { kind: "Path", value } => allow::exclusion_path(value),
+        UndoEntry::DefenderExclusion { value, .. } => allow::exclusion_process(value),
+        UndoEntry::HostsBlock => true,
     }
+}
+
+fn powershell((script, vars): Script<'_>) -> (bool, String) {
+    ps_with(script, vars)
 }
 
 pub(crate) fn restore_entry(entry: UndoEntry<'_>) -> bool {
@@ -137,17 +168,17 @@ pub(crate) fn restore_entry(entry: UndoEntry<'_>) -> bool {
             previous.parse().is_ok_and(|data| reg_set(key, value, data))
         }
         UndoEntry::EnableTask(name) => {
-            run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_enabled(name) == Some(true) || task_is_missing(name, ps)
+            run("schtasks.exe", &["/change", "/tn", name, "/enable"]).0 || task_enabled(name) == Some(true) || task_is_missing(name, powershell)
         }
         UndoEntry::DeleteTask(name) => {
-            run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, ps)
+            run("schtasks.exe", &["/delete", "/tn", name, "/f"]).0 || task_is_missing(name, powershell)
         }
         // Defender was removed from Windows: its cmdlets are gone too, only the registry can still hold the exclusion
         UndoEntry::DefenderExclusion { kind, value } if !winrust_common::svc::exists("WinDefend") => {
             let key = if kind == "Path" { "Paths" } else { "Processes" };
             reg::delete_value(&format!(r"HKLM\SOFTWARE\Microsoft\Windows Defender\Exclusions\{key}"), value)
         }
-        UndoEntry::DefenderExclusion { kind, value } => restore_defender_exclusion(kind, value, ps),
+        UndoEntry::DefenderExclusion { kind, value } => restore_defender_exclusion(kind, value, powershell),
         UndoEntry::HostsBlock => {
             let path = hosts_path();
             let ok = read_hosts(&path).is_ok_and(|text| {
@@ -160,7 +191,10 @@ pub(crate) fn restore_entry(entry: UndoEntry<'_>) -> bool {
     }
 }
 
-pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: impl FnMut(UndoEntry<'_>) -> bool) -> Result<(), String> {
+/// Replays the undo file whose text is `read`; `path` is for messages only. Every line is checked before the first
+/// one is acted on: a file with a line debloat cannot have written is not replayed at all. `remove` deletes the file
+/// once everything is back.
+pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: impl FnMut(UndoEntry<'_>) -> bool, remove: impl FnOnce() -> io::Result<()>) -> Result<(), String> {
     let text = match read {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -171,7 +205,7 @@ pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: i
     };
     let invalid = |line| tf!("Неверная строка {line} в файле отмены {}; файл сохранён", "Invalid line {line} in undo file {}; the file was kept", ja: "元に戻すファイル {} の {line} 行目が無効です。ファイルは保持されました", pt: "Linha {line} inválida no arquivo de desfazer {}; o arquivo foi mantido", zh: "撤销文件 {} 的第 {line} 行无效，文件已保留", es: "Línea {line} no válida en el archivo para deshacer {}; el archivo se conservó", de: "Ungültige Zeile {line} in der Rückgängig-Datei {}; die Datei wurde beibehalten", fr: "Ligne {line} invalide dans le fichier d’annulation {} ; le fichier a été conservé", tr: "Geri alma dosyasında geçersiz satır {line}: {}; dosya korundu", tw: "還原檔案 {} 的第 {line} 行無效；檔案已保留", uk: "Неправильний рядок {line} у файлі скасування {}; файл збережено", path.display());
     let entries: Vec<_> = text.lines().enumerate().map(|(index, line)| {
-        parse_undo_line(line).map(|entry| (line, entry)).ok_or_else(|| invalid(index + 1))
+        parse_undo_line(line).filter(known).map(|entry| (line, entry)).ok_or_else(|| invalid(index + 1))
     }).collect::<Result<_, _>>()?;
     // The writer terminates each record before applying its change. A torn final record can still look valid.
     if !text.is_empty() && !text.ends_with('\n') {
@@ -188,13 +222,18 @@ pub(crate) fn undo_journal(path: &Path, read: io::Result<String>, mut restore: i
     if failed > 0 {
         return Err(tf!("{failed} элемент(ов) не восстановлено; файл отмены сохранён в {}", "{failed} item(s) not restored; the undo file is kept at {}", ja: "{failed} 件を元に戻せませんでした。元に戻すファイルは {} に残っています", pt: "{failed} item(ns) não restaurado(s); o arquivo de desfazer foi mantido em {}", zh: "{failed} 项未能恢复；撤销文件保留在 {}", es: "{failed} elemento(s) sin restaurar; el archivo para deshacer se conserva en {}", de: "{failed} Element(e) nicht wiederhergestellt; die Rückgängig-Datei bleibt unter {} erhalten", fr: "{failed} élément(s) non restauré(s) ; le fichier d’annulation est conservé dans {}", tr: "{failed} öğe geri yüklenemedi; geri alma dosyası burada: {}", tw: "{failed} 個項目未能還原；還原檔案已保留於 {}", uk: "{failed} ел. не відновлено; файл скасування збережено в {}", path.display()));
     }
-    fs::remove_file(path).map_err(|e| e.to_string())?;
+    remove().map_err(|e| e.to_string())?;
     println!("{}", t!("\nВсё восстановлено (службы снова запустятся после перезагрузки или вручную).", "\nRestored (services start again after a reboot or by hand).", ja: "\n復元しました (サービスは再起動後、または手動で再び開始されます)。", pt: "\nRestaurado (os serviços voltam a iniciar após reiniciar ou manualmente).", zh: "\n已恢复（服务会在重启后或手动启动时重新运行）。", es: "\nRestaurado (los servicios vuelven a iniciarse tras reiniciar o a mano).", de: "\nWiederhergestellt (Dienste starten nach einem Neustart oder von Hand wieder).", fr: "\nRestauré (les services redémarreront après un redémarrage ou manuellement).", tr: "\nGeri yüklendi (hizmetler yeniden başlatınca veya elle çalışır).", tw: "\n已全部還原（服務將在重新啟動或手動啟動後再次執行）。", uk: "\nУсе відновлено (служби знову запустяться після перезавантаження або вручну)."));
     Ok(())
 }
 
 pub(crate) fn undo(g: Group) -> Result<(), String> {
-    let path = undo_path(g);
-    undo_journal(&path, fs::read_to_string(&path), restore_entry)
+    let path = journal::path(g);
+    // the folder is checked (and a planted one replaced) before a line of it is believed
+    let dir = match journal::open(false) {
+        Ok(dir) => dir,
+        Err(error) => return undo_journal(&path, Err(error), restore_entry, || Ok(())),
+    };
+    undo_journal(&path, journal::read(&dir, g.file()), restore_entry, || dir.remove_file(g.file()))
 }
 
