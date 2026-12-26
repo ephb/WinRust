@@ -4,15 +4,23 @@
 // rs-shell --disable    back to the normal shell (deletes that one value)
 // rs-shell --dry-run    print what it would start, change nothing
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
+// rs-shell --guard <pid> <--overlay|--shell>   started by rs-shell itself: waits for that rs-shell and, when it ends without
+//                       having seen to a shell (a crash, a forced end), starts the overlay again or gives Explorer back (guard.rs)
 // Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
+// While the overlay replaces Explorer it ends every shell Explorer that comes back. To get Explorer back in a running
+// session set HKCU\Software\rs-shell\ReplaceExplorer to 0: the overlay sees it within seconds and starts Explorer itself.
+// Explorer also comes back by itself when the bar or our desktop will not stay up, or when rs-shell itself is gone.
 // Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
 // Win+E = file manager (rust-explorer.exe if next to us). Put rust-explorer.exe next to rs-shell.exe.
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run .exe entries are started directly via winrust_common::launch::new_instance (CreateProcessW / ShellExecuteW; Task Manager's disabled list in StartupApproved is honoured; no
 // RunOnce, no startup-delay rules), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 mod autostart;
+mod giveback;
+mod guard;
 mod lnk;
+mod other_entry;
 mod overlay;
 mod overlay_boot;
 mod restarts;
@@ -20,7 +28,7 @@ mod schedule;
 mod shell;
 
 use autostart::{autostart, night_light_cmd, split_exe_command, startup_run};
-use overlay::{DesktopPolicy, bootstrap, overlay, replace_on};
+use overlay::{DesktopPolicy, overlay, replace_on};
 use shell::{find_exe, run_shell};
 use std::{os::windows::process::CommandExt, process::Command};
 use winrust_common::{reg, startup};
@@ -36,16 +44,27 @@ pub(crate) fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// Starts one of our own programs or a Windows one, by full path. A process that holds more rights than the desktop's
+/// programs (it is never meant to, but may be started so) hands none of them on: the start then goes through the
+/// session user's token or does not happen.
+pub(crate) fn start(exe: &std::path::Path, args: &[&str]) -> bool {
+    if winrust_common::secure::elevated() { return winrust_common::launch::executable_args(exe, args); }
+    quiet(exe).args(args).creation_flags(NO_WINDOW).spawn().is_ok()
+}
+
 fn reg(args: &[&str]) -> Option<String> {
-    let o = Command::new("reg").args(args).creation_flags(NO_WINDOW).output().ok()?;
+    // reg.exe of this Windows, not whatever is called so in our own folder or on the PATH
+    let o = Command::new(winrust_common::launch::system_tool("reg")?).args(args).creation_flags(NO_WINDOW).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 
 fn main() {
+    winrust_common::secure::system_dlls_only(); // nothing is loaded from our own folder or the current one
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => { if !bootstrap() { run_shell(); } 0 }
+        [] => { run_shell(); 0 }
+        ["--guard", pid, mode] => guard::run(pid, mode),
         ["--overlay"] => { if !winrust_common::launch::leave_job() { overlay(); } 0 }
         ["--dry-run"] => {
             println!("{}", winrust_common::tf!("desktop policy: {:?}", "desktop policy: {:?}", tw: "桌面原則：{:?}", uk: "політика робочого столу: {:?}", es: "política del escritorio: {:?}", DesktopPolicy::new(replace_on(), reg::get_dword(r"HKCU\Software\rs-shell", "NativeDesktop") == Some(1))));

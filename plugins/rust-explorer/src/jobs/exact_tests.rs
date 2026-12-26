@@ -1,4 +1,4 @@
-use super::{Progress, archive::zip_now, copy::{copy_now, remove_entry}, walk::walk_in};
+use super::{Progress, archive::zip_now, below::Below, copy::copy_now, walk::walk_in};
 use crate::exact::*;
 use std::{ffi::OsString, fs, io, os::windows::ffi::OsStringExt, path::{Path, PathBuf}};
 
@@ -28,7 +28,7 @@ fn deleting_foo_dot_leaves_foo() {
     let (plain, dot) = (d.0.join("foo"), d.0.join("foo."));
     put(&plain, "plain");
     put(&dot, "dot");
-    remove_entry(&dot, false).unwrap();
+    Below::of([dot.as_path()]).unwrap().remove(&dot).unwrap();
     assert_eq!((text(&plain).as_deref(), text(&dot)), (Some("plain"), None));
     // a folder: the walk stays in it too
     create_dir_all(d.0.join("proj")).unwrap();

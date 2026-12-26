@@ -129,7 +129,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 if c.dwData == TAB_MOVE_MAGIC {
                     let Some((slot, dir)) = parse_tab_move(&s) else { return 0 };
                     // later: a slow folder must not hold up the sender
-                    PostMessageW(h, WM_TAB_MOVE, Box::into_raw(Box::new((slot, dir))) as usize, 0);
+                    let _ = wm::TAB_MOVE.post(h as isize, (slot, dir));
                     return 1;
                 }
                 // later: a slow folder must not hold up the sender
@@ -141,8 +141,8 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 ui::remote_tab_drag(h, sx, sy).map_or(0, |slot| slot as isize + 1)
             }
             WM_TAB_DRAG_LEAVE if !desk() => { ui::clear_remote_tab_drag(h); 0 }
-            WM_TAB_MOVE => {
-                let (slot, dir) = *Box::from_raw(wp as *mut (usize, PathBuf));
+            WM_TAB_MOVE if !desk() => {
+                let Some((slot, dir)) = wm::TAB_MOVE.take(wp) else { return 0 };
                 ui::clear_remote_tab_drag(h);
                 tab_insert(h, slot, dir, true);
                 if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
@@ -150,7 +150,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_TAB => {
-                let s = wm::TAB.take(wp);
+                let Some(s) = wm::TAB.take(wp) else { return 0 };
                 if let Some((dir, name)) = parse_tab(s.strip_suffix('\0').unwrap_or(&s)) {
                     tab_open_front(h, dir, move || if let Some(n) = name { select_row(&n) });
                     if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
@@ -184,11 +184,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_SETFOCUS => { SetFocus(ST.with_borrow(|st| st.list)); 0 }
             WM_APP => { reload(h); 0 }
             WM_RETRY => { retry_rename(h); 0 }
-            WM_RENAMED => { show_renamed(wm::RENAMED.take(wp)); 0 }
-            wm::WM_ROWS => { listing::answered(h, wm::ROWS.take(wp)); 0 }
-            WM_SELECT => { select_row(&wm::SELECT.take(wp)); 0 }
+            WM_RENAMED => { if let Some(renamed) = wm::RENAMED.take(wp) { show_renamed(renamed); } 0 }
+            wm::WM_ROWS => { if let Some(answer) = wm::ROWS.take(wp) { listing::answered(h, answer); } 0 }
+            WM_SELECT => { if let Some(name) = wm::SELECT.take(wp) { select_row(&name); } 0 }
             WM_NET => {
-                let (request, p, result) = wm::NET.take(wp);
+                let Some((request, p, result)) = wm::NET.take(wp) else { return 0 };
                 if !wm::NETWORK_NAV.is_live(request) { return 0; }
                 match result {
                     Ok(()) => go(h, p),
@@ -203,9 +203,9 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 }
                 0
             }
-            wm::WM_SHELL_SELECT => { keep_open(h); shell_select(h as isize, wm::SHELL_SELECT.take(wp)); 0 }
+            wm::WM_SHELL_SELECT => { if let Some(path) = wm::SHELL_SELECT.take(wp) { keep_open(h); shell_select(h as isize, path); } 0 }
             WM_JOB => {
-                let done = wm::JOB.take(wp);
+                let Some(done) = wm::JOB.take(wp) else { return 0 };
                 if done.invalidate_undo { record_unsupported(); }
                 if let Some(undo) = done.undo { record(undo); }
                 after_job(h);
@@ -230,7 +230,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_DIRSIZE => {
-                let (era, name, walked_time, n) = wm::DIRSIZE.take(wp);
+                let Some((era, name, walked_time, n)) = wm::DIRSIZE.take(wp) else { return 0 };
                 if !ui::searching() && era == dir_size_era() {
                     let (list, main, row, known) = ST.with_borrow_mut(|st| {
                         let dir = st.dir.clone();
@@ -257,7 +257,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                                 }
                             }
                         }
-                        (st.list, st.main_list, row, time.map(|t| (dir.join(&name), t)))
+                        (st.list, st.main_list, row, time.map(|t| (crate::exact::row_path(&dir, &name), t)))
                     });
                     if let Some((path, time)) = known {
                         remember_size(&path, time, n); // the next listing shows it at once
@@ -273,17 +273,17 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 0
             }
             WM_ICON => { on_found(wp); 0 }
-            WM_SEARCH => { on_search_step(h, wm::SEARCH.take(wp)); 0 }
-            wm::WM_GONE => { drop_hits(h, wm::GONE.take(wp)); 0 }
+            WM_SEARCH => { if let Some(step) = wm::SEARCH.take(wp) { on_search_step(h, step); } 0 }
+            wm::WM_GONE => { if let Some(gone) = wm::GONE.take(wp) { drop_hits(h, gone); } 0 }
             WM_LOOK => { look(wp); 0 }
             WM_THUMB => {
-                let (era, row, bmp) = wm::THUMB.take(wp);
+                let Some((era, row, bmp)) = wm::THUMB.take(wp) else { return 0 };
                 listing::pictures::arrived(era, row, bmp);
                 windows_sys::Win32::Graphics::Gdi::DeleteObject(bmp as _);
                 0
             }
             WM_DESTHUMB => {
-                let res = wm::DESTHUMB.take(wp);
+                let Some(res) = wm::DESTHUMB.take(wp) else { return 0 };
                 let list = ST.with_borrow(|st| st.list);
                 desk_thumbs::on_result(list, res);
                 0

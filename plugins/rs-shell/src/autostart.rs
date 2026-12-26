@@ -1,8 +1,6 @@
 use crate::lnk::lnk_target_name;
 use crate::shell::{log, wide};
-use crate::{NO_WINDOW, quiet};
 use std::{
-    os::windows::process::CommandExt,
     ptr,
     time::{Duration, Instant},
 };
@@ -24,7 +22,8 @@ pub(crate) fn night_light_cmd(run: &Values, approved: &Values) -> Option<String>
 pub(crate) fn start_night_light() {
     let Some(c) = night_light_cmd(&reg::values(&format!(r"HKCU\{}", startup::RUN_KEY)), &reg::values(&startup::Scope::HkcuRun.approved_path())) else { return };
     let Some((exe, args)) = split_exe_command(&c) else { return };
-    log(&format!("night light spawn -> {:?}", quiet(exe).raw_arg(&args).creation_flags(NO_WINDOW).spawn().map(|p| p.id())));
+    // the entry is the user's own: started with the desktop's rights, whatever ours are
+    log(&format!("night light spawn -> {}", winrust_common::launch::executable_cmdline(std::path::Path::new(&exe), &args)));
 }
 
 /// Expands `%VAR%` references present in the environment; unknown names are left untouched.
@@ -186,11 +185,16 @@ pub(crate) fn launch(c: &str) {
         }
         // Uses CreateProcessW -> ShellExecuteW (or as_session_user when elevated), avoiding `cmd /c start` space/metacharacter parsing
         let ok = winrust_common::launch::new_instance(&exe, &args, "");
-        log(&format!("start {c} -> {ok}"));
+        log(&format!("start {exe} -> {ok}"));
         return;
     }
-    let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-    log(&format!("start {c} -> {:?}", r.map(|_| ())));
+    // A shortcut, a script, an address: opened by the shell as it stands, the way Explorer runs such an entry. Not
+    // through `cmd /c start`: cmd read the value once more, and `&`, `%` or `^` in it meant something there.
+    let (file, args) = crate::other_entry::split_other_command(c, |p| std::path::Path::new(p).exists());
+    // without arguments it is also handed over as a shortcut: that is how it still opens when we hold more rights
+    // than the desktop (through Explorer with the session's token, never with ours)
+    let ok = !file.is_empty() && winrust_common::launch::new_instance(&file, &args, if args.is_empty() { &file } else { "" });
+    log(&format!("start {file} -> {ok}"));
 }
 
 

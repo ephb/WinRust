@@ -2,8 +2,8 @@
 use std::time::{Duration, Instant};
 
 /// So many starts are allowed within `WINDOW`; rare crashes do not add up.
-const MAX: u32 = 3;
-const WINDOW: Duration = Duration::from_secs(120);
+pub(crate) const MAX: u32 = 3;
+pub(crate) const WINDOW: Duration = Duration::from_secs(120);
 /// How long the desktop is left alone after that.
 pub(crate) const PAUSE: Duration = Duration::from_secs(300);
 

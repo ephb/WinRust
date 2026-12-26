@@ -3,6 +3,7 @@
 //! manager: a painted header (bin icon, title, summary, search box, pill buttons) over a list whose rows are drawn by hand.
 #![allow(unsafe_op_in_unsafe_fn)] // Win32 calls throughout, as in main.rs
 
+mod origin;
 mod paint;
 mod ui;
 mod window;
@@ -24,7 +25,8 @@ pub(super) const BTNS: [usize; 4] = [RESTORE, DELETE, RESTORE_ALL, EMPTY];
 pub(super) const HEAD_H: i32 = 136;
 pub(super) const EDIT_ID: usize = 200;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
-pub(super) const WM_BIN_LOADED: u32 = WM_APP + 50; // loader worker -> UI: wp = generation, lp = Box<Vec<Item>>
+pub(super) const WM_BIN_LOADED: u32 = WM_APP + 50; // loader worker -> UI: wp = Box<(generation, Vec<Item>)>
+pub(super) const BIN_LOADED: crate::wm::Msg<(u64, Vec<Item>)> = crate::wm::Msg::new(WM_BIN_LOADED);
 pub(super) const TIMER_LOAD: usize = 1;
 
 // how far the background scan of `list()` is: the header shows it while the window is still responsive
@@ -220,6 +222,7 @@ pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Puts an item back where it was deleted from (the $R file is on the same drive: a rename).
 pub fn restore(it: &Item) -> io::Result<PathBuf> {
+    if !origin::restorable(&it.orig, &it.data) { return Err(io::ErrorKind::InvalidInput.into()); }
     let mut to = free_name(&it.orig, |p| fs::symlink_metadata(p).is_ok());
     for _ in 0..100 {
         if let Some(d) = to.parent() { fs::create_dir_all(d)?; }

@@ -1,6 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
-use windows_sys::Win32::{Graphics::{Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute}}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}}};
+use windows_sys::Win32::{Graphics::{Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute}}, System::{LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW}}};
 
 // ---------- window frame ----------
 
@@ -35,7 +35,7 @@ pub fn dark_mode() {
     type Flush = extern "system" fn();
     static FNS: std::sync::OnceLock<(Option<SetMode>, Option<Flush>)> = std::sync::OnceLock::new();
     let (set_mode, flush) = *FNS.get_or_init(|| unsafe {
-        let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
+        let m = LoadLibraryExW(w("uxtheme.dll").as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32); // Windows' own, never one from our folder
         if m.is_null() { return (None, None); }
         let s = GetProcAddress(m, 135usize as *const u8).map(|f| std::mem::transmute::<_, SetMode>(f)); // SetPreferredAppMode (#547)
         let fl = GetProcAddress(m, 136usize as *const u8).map(|f| std::mem::transmute::<_, Flush>(f)); // FlushMenuThemes

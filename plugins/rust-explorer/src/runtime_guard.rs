@@ -51,14 +51,16 @@ unsafe extern "system" fn native_crash_log(ei: *const windows::Win32::System::Di
 /// Guarantees the log directory exists before any hook is installed: a crash handler cannot create a directory tree
 /// safely on a corrupted or exhausted heap, so the eager setup happens here, on the normal startup path.
 fn ensure_log_dir(dir: &Path) -> Option<PathBuf> {
-    std::fs::create_dir_all(dir).ok()?;
+    winrust_common::secure::user_create_dir_all(dir).ok()?; // an elevated window makes it without following a link
     Some(dir.to_path_buf())
 }
 
 fn prepare_log_dir() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    ensure_log_dir(&PathBuf::from(appdata).join("WinRust"))
+    ensure_log_dir(&winrust_common::launch::roaming_app_data_dir()?.join("WinRust"))
 }
+
+/// The panic log starts anew once it is this long.
+const PANIC_LOG_MAX: u64 = 1 << 20;
 
 /// Installs the panic and native-crash breadcrumb hooks. Call once at the start of `main`.
 pub(super) fn install() {
@@ -74,16 +76,16 @@ pub(super) fn install() {
             else if let Some(s) = info.payload().downcast_ref::<String>() { s.clone() } else { "panic".into() };
         let bt = std::backtrace::Backtrace::capture().to_string();
         let line = format!("{} panic at {}: {}\nbacktrace:\n{}\n----\n", std::env::var("RX_PANIC_TAG").unwrap_or_default(), info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default(), msg, bt);
-        use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(line.as_bytes()); }
+        let _ = winrust_common::secure::user_append(path, line.as_bytes(), PANIC_LOG_MAX);
         // Keep the shared crash log added with the upstream merge as well as the custom detailed breadcrumb.
-        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            winrust_common::crash::record(&Path::new(&base).join("WinRust").join("rust-explorer-crash.log"), info);
+        if let Some(base) = winrust_common::launch::local_app_data_dir() {
+            winrust_common::crash::record(&base.join("WinRust").join("rust-explorer-crash.log"), info);
         }
     }));
     // native crashes (access violations in unsafe code) skip the Rust panic hook: record code + address relative to
     // this exe, then keep the normal crash flow
-    if let Some(dir) = log_dir {
+    // not from an elevated window: the filter can only write by path, into a folder the user's other programs own
+    if let Some(dir) = log_dir.filter(|_| !winrust_common::secure::elevated()) {
         let mut path: Vec<u16> = dir.join("native-crash.log").to_string_lossy().encode_utf16().collect();
         path.push(0); // CreateFileW expects a NUL-terminated path
         let _ = NATIVE_CRASH_LOG_PATH.set(path);

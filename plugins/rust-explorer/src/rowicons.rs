@@ -11,6 +11,7 @@ pub(super) const ICON_ASKED: i32 = -2;
 
 /// One row's icon: the folder and row it was asked for, and the index in the system image list.
 pub(super) struct Found { dir: PathBuf, i: usize, name: String, is_dir: bool, icon: i32 }
+const ICON: wm::Msg<Found> = wm::Msg::new(WM_ICON);
 
 type Ask = (u32, isize, PathBuf, usize, String, bool); // era (GEN), window, then the row as in `Found`
 
@@ -48,7 +49,7 @@ pub(super) fn icon_soon(h: HWND, dir: &Path, i: usize, name: &str, is_dir: bool)
     }
     // asked once: the row is marked, and unmarked by forget_asked when the rows are replaced
     if mark_asked(dir, i, name) && !ask((wm::LISTING.current(), h as isize, dir.to_path_buf(), i, name.to_string(), is_dir)) {
-        let icon = icon_of(&dir.join(name), is_dir); // no worker
+        let icon = icon_of(&crate::exact::row_path(dir, name), is_dir); // no worker
         store_row_icon(dir, i, name, is_dir, icon);
         return icon;
     }
@@ -94,9 +95,8 @@ fn ask(a: Ask) -> bool {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         loop {
             let (_, h, dir, i, name, is_dir) = WORK.next(|| wm::LISTING.current());
-            let icon = icon_of(&dir.join(&name), is_dir);
-            let found = Box::into_raw(Box::new(Found { dir, i, name, is_dir, icon }));
-            if PostMessageW(h as HWND, WM_ICON, found as usize, 0) == 0 { drop(Box::from_raw(found)); }
+            let icon = icon_of(&crate::exact::row_path(&dir, &name), is_dir);
+            let _ = ICON.post(h, Found { dir, i, name, is_dir, icon });
         }
     }).is_ok()).count() > 0);
     if reading { WORK.push(a); }
@@ -116,7 +116,7 @@ fn place(st: &mut State, f: &Found) -> Option<usize> {
 
 /// WM_ICON.
 pub(super) unsafe fn on_found(wp: WPARAM) {
-    let f = unsafe { Box::from_raw(wp as *mut Found) };
+    let Some(f) = ICON.take(wp) else { return }; // not from our worker
     let (list, at) = ST.with_borrow_mut(|st| (st.list, place(st, &f)));
     // the row shows the general icon (or the one from before a reload): most folders need no second drawing
     let shown = BEFORE.with_borrow(|m| m.get(&f.name).copied()).unwrap_or_else(|| type_icon(&f.name, f.is_dir));

@@ -3,12 +3,13 @@ use crate::*;
 
 /// Opens a command prompt in `dir`.
 pub(crate) fn open_cmd(dir: &Path) {
-    let comspec = env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+    // cmd.exe of this Windows, not what COMSPEC or the PATH names
+    let Some(comspec) = winrust_common::launch::system_tool("cmd") else { return };
     let d = dir.to_string_lossy();
     // cmd refuses a network folder as its current folder and opens in C:\Windows: `pushd` gives the folder a drive letter
     let _ = match system32().filter(|_| d.starts_with(r"\\") && !d.starts_with(r"\\?\")) {
-        Some(sys) => spawn_console(Path::new(&comspec), &cmd_args(&d), &sys, SW_SHOWNORMAL),
-        None => spawn_console(Path::new(&comspec), "", dir, SW_SHOWNORMAL),
+        Some(sys) => spawn_console(&comspec, &cmd_args(&d), &sys, SW_SHOWNORMAL),
+        None => spawn_console(&comspec, "", dir, SW_SHOWNORMAL),
     };
 }
 
@@ -37,7 +38,39 @@ pub(crate) fn console_dir(dir: &Path) -> bool { dir.is_absolute() && dir.is_dir(
 
 /// cmd's arguments to start in `dir`. Inside quotes only `%` still means something to cmd (file names cannot hold `"`):
 /// each one goes outside the quotes as `^%`, so a folder named `%x%` is not expanded; /V:OFF keeps `!` plain.
-pub(crate) fn cmd_args(dir: &str) -> String { format!("/V:OFF /k pushd \"{}\"", dir.replace('%', "\"^%\"")) }
+/// cmd looks for `%name%` before it looks at quotes and carets, so the name it then looks up is `"x"^`: no such
+/// variable exists, unless someone made one to have its value run in this (perhaps elevated) console. Then the
+/// folder is not put on the command line at all, and cmd opens where Windows starts it.
+pub(crate) fn cmd_args(dir: &str) -> String { cmd_args_in(dir, |name| env::var_os(name).is_some()) }
+
+fn cmd_args_in(dir: &str, defined: impl Fn(&str) -> bool) -> String {
+    let quoted = dir.replace('%', "\"^%\"");
+    if expandable(&quoted, defined) { "/V:OFF".into() } else { format!("/V:OFF /k pushd \"{quoted}\"") }
+}
+
+/// Whether cmd would put the value of a variable in place of some `%...%` of `line`: any stretch between two `%`
+/// (up to a `:`, where cmd's substring and replace forms begin) that is the name of a variable that is `defined`.
+fn expandable(line: &str, defined: impl Fn(&str) -> bool) -> bool {
+    let at: Vec<usize> = line.match_indices('%').map(|(i, _)| i).collect();
+    at.iter().enumerate().any(|(k, &i)| at[k + 1..].iter().any(|&j| {
+        let name = line[i + 1..j].split(':').next().unwrap_or("");
+        !name.is_empty() && !name.contains(['=', '\0']) && defined(name)
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn a_folder_name_cannot_borrow_a_variable_made_for_it() {
+    let none = |_: &str| false;
+    assert_eq!(cmd_args_in(r"C:\a b", none), "/V:OFF /k pushd \"C:\\a b\"");
+    assert_eq!(cmd_args_in(r"C:\a%x%b", none), "/V:OFF /k pushd \"C:\\a\"^%\"x\"^%\"b\"");
+    // the name cmd really looks up for that folder, and its substring form
+    assert_eq!(cmd_args_in(r"C:\a%x%b", |n| n == "\"x\"^"), "/V:OFF");
+    assert_eq!(cmd_args_in(r"C:\a%x:~0,1%b", |n| n == "\"x"), "/V:OFF");
+    // across more than one pair
+    assert_eq!(cmd_args_in(r"C:\%a%b%c", |n| n == "\"a\"^%\"b\"^"), "/V:OFF");
+    assert_eq!(cmd_args_in(r"C:\%a%b%c", |n| n == "a"), "/V:OFF /k pushd \"C:\\\"^%\"a\"^%\"b\"^%\"c\"");
+}
 
 /// PowerShell's command to go to `dir`: a single-quoted literal path, PowerShell's four single-quote characters doubled.
 pub(crate) fn ps_cd(dir: &str) -> String {

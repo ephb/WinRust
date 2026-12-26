@@ -3,10 +3,12 @@
 #![allow(unsafe_op_in_unsafe_fn)] // the arms sat inside an unsafe block
 
 mod keys;
+mod no_files;
 mod notify;
 
 use super::*;
 pub(super) use keys::{allow_close_tab_globally, allow_fullscreen_key, handle_list_key};
+pub(crate) use no_files::no_files_in;
 pub(super) use notify::{keyboard_menu, on_notify, under_selected};
 
 thread_local! { static LOOKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; } // a WM_LOOK is on its way
@@ -38,6 +40,7 @@ pub(super) unsafe fn look(row: usize) {
 fn ask_picture(dir: &Path, r: &mut Row, i: usize) {
     if r.thumb != -2 || r.hdr { return; }
     r.thumb = -1;
+    if no_files_in(dir) { return; } // an archive's entry: its name is no path to read a picture from
     thumbq::THUMBS.push(thumbq::Ask { era: wm::LISTING.current(), row: i, path: crate::exact::row_path(dir, &r.name), make: false });
 }
 

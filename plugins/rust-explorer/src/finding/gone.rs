@@ -84,7 +84,7 @@ mod tests {
         assert!(ui::searching(), "the results stay on screen");
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         for _ in 0..500 {
-            if unsafe { PeekMessageW(&mut msg, h, wm::WM_GONE, wm::WM_GONE, PM_REMOVE) } != 0 { return drop_hits(h, unsafe { wm::GONE.take(msg.wParam) }); }
+            if unsafe { PeekMessageW(&mut msg, h, wm::WM_GONE, wm::WM_GONE, PM_REMOVE) } != 0 { return drop_hits(h, wm::GONE.take(msg.wParam).expect("posted by this process")); }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("no answer about the hits");

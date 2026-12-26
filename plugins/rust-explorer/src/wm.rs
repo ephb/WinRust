@@ -3,11 +3,14 @@
 //! Every `WM_APP + N` ID in rust-explorer is declared once here so IDs cannot collide across modules.
 //! Boxed cross-thread and deferred UI payloads travel through `Msg<T>`, which boxes on post, reclaims
 //! the allocation automatically if `PostMessageW` fails, and unboxes with the matching type on receipt.
+//! Any program on the desktop can post a `WM_APP` message with a number of its choosing: `Msg::take` only turns a
+//! `WPARAM` back into a box when this process posted exactly that pointer under exactly that message, and has not
+//! taken it yet. Anything else is no payload and is ignored.
 
 use std::{
     marker::PhantomData,
     path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{Mutex, atomic::{AtomicU32, Ordering}},
 };
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -44,6 +47,12 @@ pub(crate) const WM_ROWS: u32 = WM_APP + 48; // folder reader -> UI: wp = Box<li
 pub(crate) const WM_LINK_MADE: u32 = WM_APP + 49; // worker of the New shortcut dialog -> dialog: wp = Box<Result<file, error text>>
 pub(crate) const WM_PREVIEW: u32 = WM_APP + 47; // details preview worker -> pane: picture or icon waiting in PREVIEW_DONE
 
+/// The payloads on their way: (message, pointer). One message always carries one type, so a pair found here is a
+/// live `Box` of the type its `Msg` names.
+static POSTED: Mutex<std::collections::BTreeSet<(u32, usize)>> = Mutex::new(std::collections::BTreeSet::new());
+
+fn posted() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<(u32, usize)>> { POSTED.lock().unwrap_or_else(|e| e.into_inner()) }
+
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
     pub(crate) id: u32,
@@ -72,19 +81,21 @@ impl<T> Msg<T> {
     /// Core delivery seam: boxes `payload`, invokes `send(id, raw)`, and reclaims the box on failure.
     fn post_with<F: FnOnce(u32, usize) -> bool>(self, payload: T, send: F) -> Result<(), T> {
         let raw = Box::into_raw(Box::new(payload));
+        posted().insert((self.id, raw as usize)); // before it is sent: the receiver may be quicker than this thread
         if send(self.id, raw as usize) {
             Ok(())
         } else {
+            posted().remove(&(self.id, raw as usize));
             Err(unsafe { *Box::from_raw(raw) })
         }
     }
 
-    /// Reclaims the `Box<T>` posted via `self.post(...)` from the message handler's `WPARAM`.
-    ///
-    /// # Safety
-    /// `raw` must be the exact `WPARAM` delivered by a matching `self.post` call and must be taken once.
-    pub(crate) unsafe fn take(self, raw: usize) -> T {
-        unsafe { *Box::from_raw(raw as *mut T) }
+    /// The payload a message handler got in its `WPARAM`; None for a number that is no payload of this message on
+    /// its way (a message from another program, or one taken already): there is nothing to do for it then.
+    pub(crate) fn take(self, raw: usize) -> Option<T> {
+        if !posted().remove(&(self.id, raw)) { return None; }
+        // SAFETY: the pair was put there by `post_with` for a `Box<T>` of this very `Msg`, and is taken once
+        Some(unsafe { *Box::from_raw(raw as *mut T) })
     }
 }
 
@@ -94,6 +105,7 @@ pub(crate) const SHELL_SELECT: Msg<PathBuf> = Msg::new(WM_SHELL_SELECT);
 pub(crate) const DIRSIZE: Msg<(u32, String, u64, u64)> = Msg::new(WM_DIRSIZE);
 pub(crate) const SELECT: Msg<String> = Msg::new(WM_SELECT);
 pub(crate) const TAB: Msg<String> = Msg::new(WM_TAB);
+pub(crate) const TAB_MOVE: Msg<(usize, PathBuf)> = Msg::new(WM_TAB_MOVE);
 pub(crate) const RENAMED: Msg<(usize, String)> = Msg::new(WM_RENAMED);
 pub(crate) const SEARCH: Msg<crate::finding::SearchStep> = Msg::new(WM_SEARCH);
 pub(crate) const GONE: Msg<std::collections::HashSet<PathBuf>> = Msg::new(WM_GONE);
@@ -184,8 +196,22 @@ mod tests {
         assert!(res.is_ok());
         let (id, raw) = delivered.expect("sink should receive message");
         assert_eq!(id, WM_SELECT);
-        let got = unsafe { SELECT.take(raw) };
-        assert_eq!(got, "hello.txt");
+        assert_eq!(SELECT.take(raw).as_deref(), Some("hello.txt"));
+        assert_eq!(SELECT.take(raw), None, "taken once");
+    }
+
+    #[test]
+    fn a_number_this_process_did_not_post_is_no_payload() {
+        // what any program can send: an address of its choosing, here even a real String of ours
+        let stray = Box::into_raw(Box::new("not posted".to_string()));
+        assert_eq!(SELECT.take(stray as usize), None);
+        assert_eq!(SELECT.take(0x4141_4141), None);
+        assert_eq!(unsafe { *Box::from_raw(stray) }, "not posted", "and it was not freed");
+        // a payload of another message is not one of this message
+        let mut sent = 0;
+        TAB.post_with("for WM_TAB".to_string(), |_, raw| { sent = raw; true }).unwrap();
+        assert_eq!(SELECT.take(sent), None);
+        assert_eq!(TAB.take(sent).as_deref(), Some("for WM_TAB"));
     }
 
     #[test]
