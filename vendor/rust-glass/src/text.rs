@@ -249,6 +249,16 @@ pub struct TextEngine {
     grown: bool,
 }
 
+static FONT_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Loads fonts from the folder `dir` only (the Fonts folder of Windows) instead of every folder the platform knows.
+/// For a program that runs with more rights than the user's other programs: the per-user font folders, and the
+/// environment variables that say where they are, are theirs to fill, and every file in them would be opened and
+/// parsed here. Call it before the first window or [`Headless`](crate::headless::Headless). Added for WinRust.
+pub fn system_fonts_only(dir: impl Into<std::path::PathBuf>) {
+    let _ = FONT_DIR.set(dir.into());
+}
+
 impl Default for TextEngine {
     fn default() -> Self {
         Self::new()
@@ -259,7 +269,10 @@ impl TextEngine {
     /// Loads the system fonts and picks the interface font of the platform.
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
-        db.load_system_fonts();
+        match FONT_DIR.get() {
+            Some(dir) => db.load_fonts_dir(dir),
+            None => db.load_system_fonts(),
+        }
         let has =
             |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
         let pick =

@@ -2,6 +2,8 @@ mod saver;
 mod watchdog;
 
 fn main() {
+    // before anything loads a library by name: from System32 only, never from the current folder or one on PATH
+    winrust_common::secure::system_dlls_only();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["saver", m @ ("on" | "off")] => saver::run(*m == "on"),
@@ -26,10 +28,22 @@ fn main() {
 }
 
 /// `%LOCALAPPDATA%\reshell`: the saver's saved refresh rate and the watchdog's log.
+/// The folder Windows names for the account (never one relative to the current folder when the variable is not
+/// set, and not the environment's when reshell runs elevated), made link-safe then: see `secure::user_create_dir_all`.
 fn data_dir() -> std::path::PathBuf {
-    let dir = std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("reshell");
-    let _ = std::fs::create_dir_all(&dir);
+    let base = winrust_common::launch::local_app_data_dir()
+        .filter(|p| p.is_absolute())
+        .or_else(|| winrust_common::launch::profile_dir().map(|p| p.join(r"AppData\Local")))
+        .unwrap_or_else(|| std::path::PathBuf::from("\0")); // no folder known: every file call on this fails
+    let dir = base.join("reshell");
+    let _ = winrust_common::secure::user_create_dir_all(&dir);
     dir
+}
+
+/// A tool of Windows by its full path in System32 (`launch::system_tool`), never by a bare name that is searched
+/// for in the program's own folder first. A tool this Windows lacks gives a path that does not start.
+fn tool(name: &str) -> std::path::PathBuf {
+    winrust_common::launch::system_tool(name).unwrap_or_else(|| std::path::PathBuf::from("\0"))
 }
 
 /// Leaves the console reshell was started with (the logon task and `launch::program` give a console exe one of its own).
@@ -54,6 +68,17 @@ mod tests {
 
     /// The watchdog's starts in a process that has left its console. Std handles belong to the whole process and the test
     /// harness prints through them, so the check runs in a child of this test binary.
+    #[test]
+    fn tools_are_started_by_their_full_path_or_not_at_all() {
+        let sys = winrust_common::launch::system32_dir();
+        for name in ["powercfg", "taskkill", "schtasks"] {
+            let p = super::tool(name);
+            assert!(p.is_absolute() && p.starts_with(&sys), "{name}: {}", p.display());
+        }
+        let none = super::tool(r".\powercfg.exe");
+        assert!(!none.is_absolute() && Command::new(&none).creation_flags(NO_WINDOW).status().is_err());
+    }
+
     #[test]
     fn programs_start_after_the_console_is_left() {
         if std::env::var_os("RESHELL_LEFT_CONSOLE").is_none() {
