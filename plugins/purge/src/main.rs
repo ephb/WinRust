@@ -11,8 +11,10 @@
 // The log folder, %ProgramData%\winrust-purge, is one only administrators can change (log.rs). A package name never
 // becomes part of a command: PowerShell reads it from a variable.
 mod log;
+mod tools;
 
-use std::{fs, io::Write, path::PathBuf, process::Command};
+use std::{fs, io::Write, path::PathBuf};
+use tools::{ps, ps_with, run, run_raw};
 use winrust_common::{t, tf, tweaks::TELEMETRY_TASKS};
 
 /// Apps to remove: exact package names (case-insensitive), or publisher prefixes ending with '.' ("Disney.", "AmazonVideo.", "king.com.").
@@ -59,50 +61,6 @@ fn is_junk(name: &str) -> bool {
 enum Item {
     Appx { full: String, name: String },
     Prov { pkg: String, name: String },
-}
-
-fn resolve_program(prog: &str) -> String {
-    winrust_common::launch::system_program(prog)
-}
-
-/// The system variables a child gets, whatever this process inherited: the tools look at them too, and the
-/// environment of an elevated process is whatever started it.
-fn system_vars() -> [(&'static str, String); 4] {
-    let (win, sys) = (winrust_common::launch::windows_dir(), winrust_common::launch::system32_dir());
-    [("SystemRoot", win.clone()), ("windir", win.clone()), ("ComSpec", format!(r"{sys}\cmd.exe")), ("PATH", format!(r"{sys};{win};{sys}\Wbem;{sys}\WindowsPowerShell\v1.0"))]
-}
-
-/// Whether the program succeeded and what it wrote to its output, as bytes; Err when it could not be started. Every
-/// argument is its own entry, and `vars` are added to the child's environment.
-fn run_raw(prog: &str, args: &[&str], vars: &[(&str, &str)]) -> Result<(bool, Vec<u8>), String> {
-    match Command::new(resolve_program(prog)).args(args).envs(system_vars()).envs(vars.iter().copied()).output() {
-        Ok(o) => Ok((o.status.success(), o.stdout)),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match run_raw(prog, args, &[]) {
-        Ok((ok, out)) => (ok, String::from_utf8_lossy(&out).into_owned()),
-        Err(e) => (false, e),
-    }
-}
-
-/// PowerShell loads modules from its own folder only: its default list starts with the user's Documents, where a
-/// planted module would be loaded into this elevated process first.
-const PS_HEAD: &str = r"$env:PSModulePath=$PSHOME+'\Modules'; ";
-
-/// Runs the constant `script`. What it works on is in `vars`, read there as `$env:NAME`: data never becomes script
-/// text, so no quoting rule of the language can be turned against it.
-fn ps_with(script: &'static str, vars: &[(&str, &str)]) -> (bool, String) {
-    match run_raw("powershell", &["-NoProfile", "-NonInteractive", "-Command", &format!("{PS_HEAD}{script}")], vars) {
-        Ok((ok, out)) => (ok, String::from_utf8_lossy(&out).into_owned()),
-        Err(e) => (false, e),
-    }
-}
-
-fn ps(script: &'static str) -> (bool, String) {
-    ps_with(script, &[])
 }
 
 /// The variable the removal scripts read the package from.
@@ -179,7 +137,7 @@ fn edge_setup() -> Option<PathBuf> {
 }
 
 fn log_dir() -> PathBuf {
-    PathBuf::from(winrust_common::launch::program_data_dir()).join("winrust-purge")
+    tools::program_data().unwrap_or_default().join(log::FOLDER)
 }
 
 fn plan(od: bool, edge: bool) {
@@ -227,11 +185,9 @@ fn apply(od: bool, edge: bool) -> Result<(), String> {
         }
     }
     for t in TELEMETRY_TASKS.iter().filter(|t| task_exists(t)) {
-        // what the task was, kept next to the log: the only way to get it back
-        if let Ok((true, xml)) = run_raw("schtasks.exe", &["/Query", "/TN", t, "/XML"], &[]) {
-            let _ = log.write(log::task_file(t), &xml);
-        }
-        did(tf!("задача {t}", "task {t}", ja: "タスク {t}", pt: "tarefa {t}", zh: "任务 {t}", es: "tarea {t}", de: "Aufgabe {t}", fr: "tâche {t}", tr: "görev {t}", tw: "排程工作 {t}", uk: "завдання {t}"), run("schtasks.exe", &["/Delete", "/TN", t, "/F"]).0);
+        // what the task was, kept next to the log: the only way to get it back, so a task that cannot be saved stays
+        let saved = matches!(run_raw("schtasks.exe", &["/Query", "/TN", t, "/XML"], &[]), Ok((true, xml)) if !xml.is_empty() && log.write(log::task_file(t), &xml).is_ok());
+        did(tf!("задача {t}", "task {t}", ja: "タスク {t}", pt: "tarefa {t}", zh: "任务 {t}", es: "tarea {t}", de: "Aufgabe {t}", fr: "tâche {t}", tr: "görev {t}", tw: "排程工作 {t}", uk: "завдання {t}"), saved && run("schtasks.exe", &["/Delete", "/TN", t, "/F"]).0);
     }
     if od {
         let _ = run("taskkill", &["/f", "/im", "OneDrive.exe"]);
@@ -301,6 +257,7 @@ Pulsa Enter para cerrar.", tw: "
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tools::resolve_program;
 
     #[test]
     fn junk_goes_and_the_system_stays() {
@@ -396,6 +353,10 @@ mod tests {
         let _g1 = EnvGuard::set("SystemRoot", bogus_root);
         let _g2 = EnvGuard::set("ProgramFiles(x86)", bogus_x86);
         let _g3 = EnvGuard::set("ProgramData", bogus_data);
+        // the known-folder call for ProgramData follows this one, when the folder it then names is there
+        let fake_drive = std::env::temp_dir().join(format!("winrust-purge-drive-{}", std::process::id()));
+        fs::create_dir_all(fake_drive.join("ProgramData")).unwrap();
+        let _g4 = EnvGuard::set("SystemDrive", &fake_drive.display().to_string());
 
         for (prog, suffix) in [
             ("powershell", r"\system32\windowspowershell\v1.0\powershell.exe"),
@@ -427,5 +388,7 @@ mod tests {
         assert!(!log.to_string_lossy().to_ascii_lowercase().starts_with(&bogus_data.to_ascii_lowercase()));
         assert!(log.parent().is_some_and(|p| p.is_dir()), "{}", log.display());
         assert!(log.to_string_lossy().to_ascii_lowercase().ends_with(r"\winrust-purge"), "{}", log.display());
+        assert!(!log.starts_with(&fake_drive), "{}", log.display());
+        let _ = fs::remove_dir_all(&fake_drive);
     }
 }

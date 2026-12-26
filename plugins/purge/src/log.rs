@@ -4,15 +4,16 @@
 //! link to somewhere else if they like. So the folder is made, or repaired, by `secure::MachineDir`: a real directory
 //! owned by Administrators that only administrators and SYSTEM can change (users may read the log). The files are then
 //! written through the open folder, never by path.
-use std::{io, path::PathBuf};
-use winrust_common::{launch, secure::{Dir, MachineDir}};
+use std::io;
+use winrust_common::secure::{Dir, MachineDir};
 
 pub(crate) const FOLDER: &str = "winrust-purge";
 pub(crate) const FILE: &str = "removed.txt";
 
 /// The log folder, made safe; an error when it cannot be (no administrator rights, or it would not stay ours).
 pub(crate) fn open() -> io::Result<Dir> {
-    let parent = PathBuf::from(launch::program_data_dir());
+    // not the known-folder call: that one follows the SystemDrive variable of whoever started this process
+    let parent = crate::tools::program_data()?;
     let folder = MachineDir { parent: &parent, name: FOLDER, users_read: true, user_writable: &[] };
     folder.harden()?;
     if !folder.trusted() {
