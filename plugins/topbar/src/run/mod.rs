@@ -5,6 +5,7 @@ use i18n::shortcuts::{self as sc, Action};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
 
 mod desktops;
+pub(crate) mod helper; // `topbar --run-dialog` / `--elevate`: what an elevated bar must not do with its own rights
 mod hook;
 mod hook_match;
 mod hook_shortcuts;

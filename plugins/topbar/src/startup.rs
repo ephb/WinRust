@@ -40,8 +40,8 @@ pub(super) fn run() {
     unsafe {
         // `topbar --activate <app id>`: the short-lived helper of an elevated bar (see activate_app); no bar, no hooks
         let argv: Vec<String> = winrust_common::launch::args().collect();
-        if crate::agent::command_line(&argv) {
-            return;
+        if crate::agent::command_line(&argv) || crate::run::helper::command_line(&argv) {
+            return; // `--run-dialog` / `--elevate`: the Run box and "Run as administrator" for an elevated bar (run/helper.rs)
         }
         if let Some(id) = activate_request(&argv) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -202,11 +202,11 @@ pub(super) fn run() {
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), class.as_ptr(), WS_POPUP, bx, by, br - bx, bar_h(), null_mut(), null_mut(), hi, null());
         create_host();
         // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (appbar callbacks).
-        ChangeWindowMessageFilterEx(hwnd, SH_MSG.get(), MSGFLT_ALLOW, null_mut());
+        // Not the shell's notices (SHELLHOOK: Windows' own arrive regardless, and one of them carries an address) and
+        // not WM_COPYDATA, which this window never reads: neither is let in from a program with fewer rights.
         for m in [CALLBACK, i18n::style::bar_settings_msg()] { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()); }
         register_bar_msgs(hwnd); // explorer restarted (it runs unelevated) and WinRust Settings Bar settings IPC
         drop_target::install(hwnd); // OLE drops: a file on an app's button opens with it; WM_DROPFILES stays as well
-        ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, null_mut());
         let fc = wide("topbar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
