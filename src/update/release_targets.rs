@@ -10,13 +10,9 @@ pub(super) fn targets(name: &str) -> Vec<PathBuf> {
         "rs-du.exe" => vec![tm_dir().join(name)],
         "debloat.exe" => vec![tm_dir().join(name), db_dir().join(name)],
         "topbar.exe" | "reshell.exe" | "oxid-settings.exe" => vec![bar_dir().join(name)],
-        "view-bar-spotify.exe" => {
-            let mut v = vec![];
-            if let Some(d) = crate::install::user_local_appdata() {
-                v.push(d.join(r"WinRust\spotify-widget\view-bar-spotify.exe"));
-            }
-            v
-        }
+        // view-bar-spotify.exe lives in a user's profile (%LOCALAPPDATA%\WinRust\spotify-widget). The updater runs as
+        // SYSTEM or elevated and must not read, replace or delete anything in a folder its user controls, so it has
+        // no target here: that copy is renewed by installing the widget again.
         "rust-explorer.exe" => vec![rx_dir().join(name), files_dir().join(FILES_EXE)],
         "rs-shell.exe" => vec![rx_dir().join(name)],
         "rs-wallpaper.exe" => vec![st_dir().join(name)],
@@ -33,13 +29,8 @@ pub(super) fn plugin_files(plugin: &str) -> Vec<(&'static str, PathBuf)> {
     match plugin {
         "rust-search" => vec![("rs.exe", prog_dir().join("rs.exe")), ("rs-launcher.exe", prog_dir().join("rs-launcher.exe"))],
         "rtaskmgr-win32" => vec![("Task manager.exe", tm_dir().join("rtaskmgr-win32.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe")), ("debloat.exe", tm_dir().join("debloat.exe"))],
-        "topbar" => {
-            let mut v = vec![("topbar.exe", bar_dir().join("topbar.exe")), ("reshell.exe", bar_dir().join("reshell.exe")), ("oxid-settings.exe", bar_dir().join("oxid-settings.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe"))];
-            if let Some(d) = crate::install::user_local_appdata() {
-                v.push(("view-bar-spotify.exe", d.join(r"WinRust\spotify-widget\view-bar-spotify.exe")));
-            }
-            v
-        }
+        // without the widget in the user's profile: see `targets`
+        "topbar" => vec![("topbar.exe", bar_dir().join("topbar.exe")), ("reshell.exe", bar_dir().join("reshell.exe")), ("oxid-settings.exe", bar_dir().join("oxid-settings.exe")), ("rs-du.exe", tm_dir().join("rs-du.exe"))],
         "rust-explorer" => vec![("rust-explorer.exe", rx_dir().join("rust-explorer.exe")), ("rs-shell.exe", rx_dir().join("rs-shell.exe"))],
         "wiztree" => vec![("wiztree.exe", wz_dir().join("wiztree.exe"))],
         "photoview" => vec![("photoview.exe", pv_dir().join("photoview.exe"))],
@@ -109,9 +100,23 @@ impl StaleCheck {
 pub(super) struct CurlTransport;
 
 impl ReleaseTransport for CurlTransport {
-    fn fetch(&self, url: &str, dst: &Path) -> Result<(), String> {
-        let o = Command::new(i18n::launch::system_program("curl.exe"))
-            .args(["-sSL", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o", &dst.to_string_lossy(), url])
+    fn fetch(&self, url: &str, dst: &Path, max: u64) -> Result<(), String> {
+        if !UPDATES_ENABLED {
+            return Err(updates_disabled());
+        }
+        if !plain_https_url(url) {
+            return Err(format!("not a plain https address: {url}"));
+        }
+        // by full path and only when it is there: a bare name would be searched for along PATH
+        let curl = i18n::launch::system_tool("curl").ok_or("curl.exe is not in the Windows folder")?;
+        let o = Command::new(curl)
+            .args(curl_args(url, dst, max))
+            // nothing from the caller's environment reaches curl (CURL_HOME, HOME, *_PROXY, SSLKEYLOGFILE, ...);
+            // SystemRoot is what Windows' own networking needs, taken from the system and not from a variable
+            .env_clear()
+            .env("SystemRoot", i18n::launch::windows_dir())
+            .env("windir", i18n::launch::windows_dir())
+            .current_dir(i18n::launch::system32_dir())
             .creation_flags(0x0800_0000)
             .output()
             .map_err(|e| i18n::install::friendly_update_error(&e.to_string()))?;
@@ -137,4 +142,3 @@ impl ReleaseTransport for CurlTransport {
         Ok(())
     }
 }
-

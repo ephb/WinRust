@@ -85,15 +85,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-fn localize_saved_note(note: &str) -> String {
+/// The saved note as this window shows it. The window runs elevated and the note comes from a file in
+/// `%ProgramData%\WinRust`: the two notes the updater itself writes are shown in the window's own words, a version
+/// only when it is one, and any other text only while that folder is one that nobody but administrators can write
+/// (`trusted`). Otherwise whoever wrote the file would be putting words into an administrator's window.
+fn localize_saved_note(note: &str, trusted: bool) -> String {
     if note.is_empty() {
         String::new()
     } else if note == "Up to date" {
         t!("Установлена последняя версия", "Everything is up to date", ja: "最新バージョンです", pt: "Tudo atualizado", zh: "已是最新版本", es: "Todo está actualizado", de: "Alles auf dem neuesten Stand", fr: "Tout est à jour", tr: "Her şey güncel", tw: "已是最新版本", ko: "최신 버전입니다", uk: "Усе оновлено до останньої версії").into()
     } else if let Some(v) = note.strip_prefix("Update available: ") {
+        if i18n::install::parse_ver(v).is_none() {
+            return String::new();
+        }
         tf!("Доступно обновление: {v}", "Update available: {v}", ja: "利用可能な更新: {v}", pt: "Atualização disponível: {v}", zh: "有可用更新：{v}", es: "Actualización disponible: {v}", de: "Update verfügbar: {v}", fr: "Mise à jour disponible : {v}", tr: "Güncelleme mevcut: {v}", tw: "有可用更新：{v}", ko: "업데이트 가능: {v}", uk: "Доступне оновлення: {v}")
-    } else {
+    } else if trusted {
         note.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -105,11 +114,16 @@ pub(crate) fn run(#[cfg_attr(not(debug_assertions), allow(unused_variables))] de
         (Some(_), None) => true,
         (None, _) => false,
     });
-    let note = if latest.is_none() && raw_note.starts_with("Update available:") {
-        localize_saved_note("Up to date")
+    let trusted = i18n::style::data_dir_trusted();
+    let note = if !i18n::install::UPDATES_ENABLED {
+        i18n::install::updates_disabled() // whatever an older build saved: this one does not update itself
+    } else if latest.is_none() && raw_note.starts_with("Update available:") {
+        localize_saved_note("Up to date", trusted)
     } else {
-        localize_saved_note(&raw_note)
+        localize_saved_note(&raw_note, trusted)
     };
+    // a version to offer comes from the same file: without updates there is none
+    let latest = latest.filter(|_| i18n::install::UPDATES_ENABLED);
     let components = i18n::install::installed_components();
     #[cfg(debug_assertions)]
     let stale = if demo { HashSet::new() } else { stale_components(&components) };
@@ -172,7 +186,9 @@ pub(crate) fn run(#[cfg_attr(not(debug_assertions), allow(unused_variables))] de
         let skip_auto_check = demo;
         #[cfg(not(debug_assertions))]
         let skip_auto_check = false;
-        if let Some(ver) = apply_now {
+        if !i18n::install::UPDATES_ENABLED {
+            // no check and no update is started; the window still lists the components and restarts stale ones
+        } else if let Some(ver) = apply_now {
             let already = i18n::install::parse_ver(&update::tracked_version())
                 .zip(i18n::install::parse_ver(&ver))
                 .is_some_and(|(cur, tgt)| cur >= tgt);

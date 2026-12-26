@@ -13,8 +13,22 @@ pub(crate) fn parse_apply_uri(uri: &str) -> Option<String> {
     i18n::install::parse_apply_uri(uri)
 }
 
-/// Opens `rust-settings` (`winrust-update://apply/<ver>`) when installed, or the standalone `WinRust Updater.exe` otherwise.
+/// What a `winrust-update://apply/<ver>` address leads to. Any web page, document or program can open such an
+/// address, so it only opens the update window: `rust-settings` when installed, or the updater window, which looks
+/// for the update itself and waits for a click on its Update button. It never starts an update by itself.
 pub(crate) fn launch_update(ver: &str) {
+    open_update(ver, false);
+}
+
+/// The Update button of the popup this program shows itself: the click is the consent, the update starts at once.
+pub(super) fn launch_update_now(ver: &str) {
+    open_update(ver, true);
+}
+
+fn open_update(ver: &str, start: bool) {
+    if !i18n::install::UPDATES_ENABLED || i18n::install::parse_ver(ver).is_none() {
+        return;
+    }
     if i18n::install::settings_installed() {
         let uri = format!("winrust-update://apply/{ver}");
         let _ = winrust_common::launch::executable_args(&i18n::install::settings_exe(), &[&uri]);
@@ -23,7 +37,8 @@ pub(crate) fn launch_update(ver: &str) {
             let u = i18n::install::updater_exe();
             if u.is_file() { u } else { i18n::install::self_exe() }
         };
-        let _ = Command::new(exe).args(["--updater", "--apply", ver]).creation_flags(0x0800_0000).spawn();
+        let args: &[&str] = if start { &["--updater", "--apply", ver] } else { &["--updater"] };
+        let _ = Command::new(exe).args(args).creation_flags(0x0800_0000).spawn();
     }
 }
 
@@ -32,11 +47,9 @@ fn toast_exe_path() -> PathBuf {
     if u.is_file() {
         return u;
     }
-    let s = i18n::install::self_exe();
-    if s.is_file() {
-        return s;
-    }
-    env::current_exe().unwrap_or(s)
+    // the installed copy or nothing: never the path this program happens to run from, which may be a folder the
+    // user can write and would end up in a per-user command
+    i18n::install::self_exe()
 }
 
 fn toast_command() -> String {
@@ -49,6 +62,9 @@ fn toast_command() -> String {
 }
 
 fn register_toast() {
+    if !i18n::install::UPDATES_ENABLED {
+        return; // no `winrust-update:` address in a build that does not update itself
+    }
     let cmd = toast_command();
     let _ = run("reg", &["add", AUMID_KEY, "/v", "DisplayName", "/t", "REG_SZ", "/d", "WinRust Updater", "/f"]);
     let _ = run("reg", &["add", AUMID_KEY, "/v", "ShowInSettings", "/t", "REG_DWORD", "/d", "1", "/f"]);
@@ -59,9 +75,10 @@ fn register_toast() {
 
 /// Keeps an existing `winrust-update://` protocol registration pointing at `rust-settings.exe` when Settings is
 /// installed, or at `WinRust Updater.exe` when Settings is removed.
+/// In a build that does not update itself a registration left by an older install is removed instead.
 pub(crate) fn refresh_toast_if_registered() {
-    if out("reg", &["query", PROTO_KEY]).is_ok() {
-        register_toast();
+    if out("reg", &["query", PROTO_KEY]).is_ok() || out("reg", &["query", AUMID_KEY]).is_ok() {
+        if i18n::install::UPDATES_ENABLED { register_toast() } else { unregister_toast() }
     }
 }
 

@@ -7,12 +7,18 @@ use std::{
 use winrust_common::tf;
 
 use super::{manifest, swap};
-use manifest::{Manifest, VersionAction, sha256_hex, ver, version_action, verify};
+use manifest::{Manifest, VersionAction, read_capped, sha256_file, sha256_hex, ver, version_action, verify};
 use swap::swap_all;
 
-/// Downloads a release artifact from `url` into `dst`.
+/// The most that is downloaded and read of each kind of release file. Both manifest files are fetched before any
+/// signature is checked, so whoever serves them must not be able to fill the disk or the memory.
+pub(crate) const MAX_MANIFEST: u64 = 1 << 20;
+pub(crate) const MAX_SIGNATURE: u64 = 4096;
+pub(crate) const MAX_ASSET: u64 = 512 << 20;
+
+/// Downloads a release artifact from `url` into `dst`, giving up when it is longer than `max` bytes.
 pub(crate) trait ReleaseTransport {
-    fn fetch(&self, url: &str, dst: &Path) -> Result<(), String>;
+    fn fetch(&self, url: &str, dst: &Path, max: u64) -> Result<(), String>;
 }
 
 /// Inputs for a single release check run.
@@ -23,6 +29,9 @@ pub(crate) struct ReleaseConfig<'a> {
     pub running_own: Option<&'a [u64]>,
     pub approved: Option<&'a str>, // manual updates must match the version shown to the user
     pub key: &'a str,
+    /// Unix seconds: the manifest must carry an `expires` line that has not passed (see `Manifest::fresh`). The
+    /// updater always gives the time; None (no check) is for tests of manifests in the old format.
+    pub now: Option<u64>,
 }
 
 /// Whether an installed target should be replaced, or (for newly bundled companions) installed alongside its host plugin.
@@ -92,18 +101,22 @@ pub(crate) fn place_own(me: &Path, dst: &Path, place_missing: &impl Fn(&Path, &P
     apply_targets(me, &[dst.to_path_buf()], place_missing)
 }
 
-fn fetch_manifest(base: &str, work: &Path, key: &str, transport: &impl ReleaseTransport) -> Result<Manifest, String> {
+fn fetch_manifest(base: &str, work: &Path, key: &str, now: Option<u64>, transport: &impl ReleaseTransport) -> Result<Manifest, String> {
     let (mt, ms) = (work.join("manifest.txt"), work.join("manifest.sig"));
-    transport.fetch(&format!("{base}/latest/download/manifest.txt"), &mt)?;
-    transport.fetch(&format!("{base}/latest/download/manifest.sig"), &ms)?;
-    let text = fs::read(&mt).map_err(|e| e.to_string())?;
-    let sig = fs::read_to_string(&ms).map_err(|e| e.to_string())?;
-    verify(&text, &sig, key)
+    transport.fetch(&format!("{base}/latest/download/manifest.txt"), &mt, MAX_MANIFEST)?;
+    transport.fetch(&format!("{base}/latest/download/manifest.sig"), &ms, MAX_SIGNATURE)?;
+    // the transport's limit is a request to it; what is read here is bounded whatever it wrote
+    let text = read_capped(&mt, MAX_MANIFEST)?;
+    let sig = String::from_utf8(read_capped(&ms, MAX_SIGNATURE)?).map_err(|_| "bad signature format")?;
+    let m = verify(&text, &sig, key)?;
+    m.fresh(now)?;
+    Ok(m)
 }
 
 /// Fetches and verifies the latest signed manifest, returning its version string only when newer than `current_ver`.
-pub(crate) fn available_version(base: &str, work: &Path, key: &str, current_ver: &str, transport: &impl ReleaseTransport) -> Result<Option<String>, String> {
-    let m = fetch_manifest(base, work, key, transport)?;
+/// `now`: see `ReleaseConfig::now`.
+pub(crate) fn available_version(base: &str, work: &Path, key: &str, current_ver: &str, now: Option<u64>, transport: &impl ReleaseTransport) -> Result<Option<String>, String> {
+    let m = fetch_manifest(base, work, key, now, transport)?;
     let parse = |v: &str| ver(v).ok_or_else(|| tf!("Неверная версия: {v}", "Invalid version: {v}", tw: "無法辨識版本 {v}", uk: "Неправильна версія: {v}", es: "Versión no válida: {v}"));
     Ok((parse(&m.version)? > parse(current_ver)?).then_some(m.version))
 }
@@ -127,7 +140,7 @@ pub(crate) fn check_release(
     resolve_targets: &impl Fn(&str) -> Vec<PathBuf>,
     place_missing: &impl Fn(&Path, &Path) -> Result<(), String>,
 ) -> Result<String, String> {
-    let m = fetch_manifest(cfg.base, cfg.work, cfg.key, transport)?;
+    let m = fetch_manifest(cfg.base, cfg.work, cfg.key, cfg.now, transport)?;
     if cfg.approved.is_some_and(|v| v != m.version) {
         return Err(winrust_common::t!("Версия изменилась. Проверьте снова.", "Release changed. Check again.", tw: "可用的版本已變更，請重新檢查更新。", uk: "Версія змінилася. Перевірте ще раз.", es: "La versión publicada cambió. Compruebe de nuevo.").into());
     }
@@ -164,9 +177,8 @@ pub(crate) fn check_release(
         }
         let tmp = cfg.work.join(name);
         // GitHub turns spaces in asset names into dots
-        let got = transport.fetch(&format!("{}/download/{}/{}", cfg.base, m.version, name.replace(' ', ".")), &tmp).and_then(|_| {
-            let b = fs::read(&tmp).map_err(|e| e.to_string())?;
-            if sha256_hex(&b) == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符", uk: "{name}: хеш не збігається з маніфестом")) }
+        let got = transport.fetch(&format!("{}/download/{}/{}", cfg.base, m.version, name.replace(' ', ".")), &tmp, MAX_ASSET).and_then(|_| {
+            if sha256_file(&tmp, MAX_ASSET)? == *sha { Ok(()) } else { Err(tf!("{name}: хеш не совпадает с манифестом", "{name}: hash does not match the manifest", ja: "{name}: ハッシュがマニフェストと一致しません", pt: "{name}: o hash não corresponde ao manifesto", zh: "{name}：哈希与清单不匹配", es: "{name}: el hash no coincide con el manifiesto", de: "{name}: Hash stimmt nicht mit dem Manifest überein", fr: "{name} : le hachage ne correspond pas au manifeste", tr: "{name}: hash değeri manifestoyla uyuşmuyor", tw: "{name}：雜湊值與資訊清單不符", uk: "{name}: хеш не збігається з маніфестом")) }
         });
         match got.and_then(|_| apply_targets(&tmp, &stale, place_missing)) {
             Ok(()) => done.push(name.as_str()),

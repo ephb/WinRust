@@ -1,4 +1,4 @@
-use super::toast::{label_not_now, label_update_now, launch_update, notify_body, notify_title};
+use super::toast::{label_not_now, label_update_now, launch_update_now, notify_body, notify_title};
 use crate::*;
 
 const NW: f32 = 368.0;
@@ -158,7 +158,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match id {
                     ID_NOT_NOW => { DestroyWindow(hwnd); }
                     ID_UPDATE_NOW => {
-                        launch_update(&ver);
+                        launch_update_now(&ver);
                         DestroyWindow(hwnd);
                     }
                     _ => {}

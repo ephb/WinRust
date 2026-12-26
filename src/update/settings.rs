@@ -1,6 +1,9 @@
 use super::*;
 
 pub(crate) fn probe_latest() -> Result<Option<String>, String> {
+    if !UPDATES_ENABLED {
+        return Err(updates_disabled()); // and no state is saved: nothing was checked
+    }
     let r = probe();
     match &r {
         Ok(Some(v)) => save_state(Some(v), &format!("Update available: {v}")),
@@ -23,15 +26,25 @@ pub(super) fn is_standalone_updater() -> bool {
 }
 
 pub(super) fn probe() -> Result<Option<String>, String> {
+    if !UPDATES_ENABLED {
+        return Err(updates_disabled()); // before anything else: no folder is made and nothing is asked of the network
+    }
     if !i18n::install::RELEASES_FIT_CPU {
         return Err(i18n::install::no_release_for_cpu());
     }
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let work = env::temp_dir().join(format!("winrust-vercheck-{}-{nonce}", std::process::id()));
-    fs::create_dir(&work).map_err(|e| e.to_string())?;
+    // Under Program Files like every other download, never in a temp folder: this runs elevated in the user's own
+    // session (their %TEMP%) and as SYSTEM (C:\Windows\Temp, where every user may create files), and a folder
+    // that somebody else can write could be turned into a link between making it and curl opening its file.
+    let fresh_home = !home().exists();
+    fs::create_dir_all(home()).map_err(|e| format!("{}: {e}", home().display()))?;
+    let work = home().join(format!("{CHECK_DIR}{}", i18n::secure::random_hex()));
+    fs::create_dir(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let base_ver = tracked_version();
-    let r = available_version(BASE, &work, KEY, &base_ver, &CurlTransport);
+    let r = available_version(BASE, &work, KEY, &base_ver, Some(now_secs()), &CurlTransport);
     let _ = fs::remove_dir_all(&work);
+    if fresh_home {
+        let _ = fs::remove_dir(home()); // a check from an installer that has installed nothing leaves nothing (fails when not empty)
+    }
     r
 }
 
@@ -56,7 +69,7 @@ pub(super) fn check(work: &Path, approved: Option<&str>) -> Result<String, Strin
     } else {
         None
     };
-    let cfg = ReleaseConfig { base: BASE, approved, work, home: &home(), running_own: running_own.as_deref(), key: KEY };
+    let cfg = ReleaseConfig { base: BASE, approved, work, home: &home(), running_own: running_own.as_deref(), key: KEY, now: Some(now_secs()) };
     check_release(&cfg, &CurlTransport, &targets, &put)
 }
 
@@ -66,8 +79,7 @@ pub(crate) fn updater_sync() {
     if PLUGINS.iter().any(|p| (p.installed)()) || leftovers("rust-search") {
         soft(t!("автообновление не включено", "automatic updates were not enabled", ja: "自動更新は有効になりませんでした", pt: "as atualizações automáticas não foram ativadas", zh: "未启用自动更新", es: "no se activaron las actualizaciones automáticas", de: "automatische Updates wurden nicht aktiviert", fr: "les mises à jour automatiques n’étaient pas activées", tr: "otomatik güncellemeler etkinleştirilmedi", tw: "未啟用自動更新", uk: "автооновлення не ввімкнено"), enable());
     } else {
-        let _ = crate::task::stop(TASK); // fails when the watcher is not running; what matters is that home() goes below
-        let _ = crate::task::delete(TASK);
+        remove_watch_task(); // stopping fails when the watcher is not running; what matters is that home() goes below
         let _ = fs::remove_file(start_lnk(UPDATER_LNK));
         let _ = fs::remove_file(i18n::install::updater_exe());
         notify_ui::unregister_toast();
@@ -83,6 +95,9 @@ pub(crate) fn updater_sync() {
 
 /// Switches between silent auto-install (default) and notify-only (popup with Not now / Update now).
 pub(crate) fn set_notify_only(on: bool) -> Result<String, String> {
+    if !UPDATES_ENABLED {
+        return Err(updates_disabled());
+    }
     run("reg", &["add", ARP, "/v", "AutoUpdateNotifyOnly", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
     let msg = if on {
         t!("уведомления перед установкой включены", "notify before installing enabled", ja: "インストール前の通知を有効にしました", pt: "notificação antes de instalar ativada", zh: "已启用安装前通知", es: "aviso antes de instalar activado", de: "Benachrichtigung vor der Installation aktiviert", fr: "notification avant installation activée", tr: "yüklemeden önce bildirim etkin", tw: "已啟用安裝前通知", ko: "설치 전 알림 사용", uk: "сповіщення перед встановленням увімкнено").to_string()
@@ -95,6 +110,13 @@ pub(crate) fn set_notify_only(on: bool) -> Result<String, String> {
 
 /// Turns automatic updates on or off: persists `AutoUpdate` in HKLM and enables or disables the scheduled task.
 pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
+    if !UPDATES_ENABLED {
+        remove_watch_task(); // whatever was asked: this build has no update task
+        if on {
+            return Err(updates_disabled());
+        }
+        // "off" goes on and records the choice, for a later build that can update itself
+    }
     run("reg", &["add", ARP, "/v", "AutoUpdate", "/t", "REG_DWORD", "/d", if on { "1" } else { "0" }, "/f"])?;
     if on {
         enable()?;
@@ -121,7 +143,9 @@ pub(crate) fn set_autoupdate(on: bool) -> Result<String, String> {
 pub(crate) fn sync_updater_presence(source_exe: &Path) {
     let upd_exe = i18n::install::updater_exe();
     let lnk = start_lnk(UPDATER_LNK);
-    if i18n::install::settings_installed() {
+    // A build that does not update itself has no use for the updater window: what an older install put there goes,
+    // together with the `winrust-update:` address that started it.
+    if i18n::install::settings_installed() || !UPDATES_ENABLED {
         let _ = fs::remove_file(&lnk);
         if upd_exe.is_file() && fs::remove_file(&upd_exe).is_err() {
             let old = PathBuf::from(format!("{}.old", upd_exe.display()));
@@ -147,7 +171,17 @@ pub(crate) fn sync_updater_presence(source_exe: &Path) {
     notify_ui::refresh_toast_if_registered();
 }
 
+/// Ends and removes the WinRust-update task. Missing is fine: both results are ignored.
+pub(super) fn remove_watch_task() {
+    let _ = crate::task::stop(TASK);
+    let _ = crate::task::delete(TASK);
+}
+
 pub(super) fn register_watch_task() -> Result<(), String> {
+    if !UPDATES_ENABLED {
+        remove_watch_task(); // never registered in this build, and one from an older install does not stay
+        return Ok(());
+    }
     let upd_exe = i18n::install::updater_exe();
     // On v0.8.8+ `WinRust.exe` itself carries `autoupdate watch`, so removing `WinRust Updater.exe` when
     // `rust-settings` is installed never breaks the scheduled task. Fall back to `WinRust Updater.exe` only
@@ -166,28 +200,37 @@ pub(super) fn enable() -> Result<(), String> {
     let me = env::current_exe().map_err(|e| e.to_string())?;
     fs::create_dir_all(home()).map_err(|e| e.to_string())?;
     let same = me.canonicalize().ok().zip(self_exe().canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    // a long-ago downloaded installer must not replace a newer updater: version.txt would go on calling it current
-    let newer = fs::read_to_string(version_file()).ok().filter(|s| self_exe().is_file() && marker_outdated(current(), s));
+    // a long-ago downloaded installer must not replace a newer updater: version.txt would go on calling it current.
+    // Only while there is an updater to keep: a build that does not update itself always installs itself, so that
+    // the copy in Program Files (which "Installed apps" runs to uninstall) is never a newer one from somewhere else.
+    let newer = fs::read_to_string(version_file()).ok().filter(|s| UPDATES_ENABLED && self_exe().is_file() && marker_outdated(current(), s));
     if !same && newer.is_none() {
-        place_own(&me, &self_exe(), &put)?;
+        // not `me` by path: the folder this installer was started from is the user's (see own_image.rs)
+        let own = own_image::stage(&home())?;
+        place_own(own.path(), &self_exe(), &put)?;
         // installed by hand over an older release (or fresh install with no marker yet): keep version.txt current (#836)
         let marker = version_file();
         let existing = fs::read_to_string(&marker).ok();
-        if existing.as_deref().is_none_or(|s| s.trim().is_empty() || marker_outdated(s, current())) {
+        if existing.as_deref().is_none_or(|s| s.trim().is_empty() || marker_outdated(s, current()) || (!UPDATES_ENABLED && s.trim() != current())) {
             soft("version.txt", fs::write(&marker, current()).map_err(|e| e.to_string()));
         }
     }
     let exe = self_exe().display().to_string();
     let uninstall = format!("\"{exe}\" rollback --yes");
-    let vals = [("DisplayName", "REG_SZ", "WinRust"), ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")), ("Publisher", "REG_SZ", "Lemxy"), ("DisplayIcon", "REG_SZ", &exe), ("UninstallString", "REG_SZ", &uninstall), ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1")];
+    let vals = [("DisplayName", "REG_SZ", "WinRust"), ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")), ("Publisher", "REG_SZ", "WinRust (self-built fork)"), ("DisplayIcon", "REG_SZ", &exe), ("UninstallString", "REG_SZ", &uninstall), ("NoModify", "REG_DWORD", "1"), ("NoRepair", "REG_DWORD", "1")];
     for (name, kind, data) in vals {
         soft(t!("нет записи в «Установленных приложениях»", "no entry in Installed apps", ja: "インストール済みアプリに登録されませんでした", pt: "sem entrada em Aplicativos instalados", zh: "未添加到“已安装的应用”", es: "no hay entrada en Aplicaciones instaladas", de: "kein Eintrag unter „Installierte Apps“", fr: "aucune entrée dans les applications installées", tr: "Yüklü uygulamalar listesinde kayıt yok", tw: "「已安裝的應用程式」中沒有項目", uk: "немає запису в «Установлених програмах»"), run("reg", &["add", ARP, "/v", name, "/t", kind, "/d", data, "/f"]));
     }
     if let Some(v) = &newer {
         sync_arp_version(v); // the loop above wrote this older copy's version
     }
-    let installed_self = self_exe();
-    sync_updater_presence(swap::updater_source(newer.is_some(), &installed_self, &me));
+    // The installed copy is now this program (placed above, or it runs from there) or a newer one that was kept:
+    // either way it is the source for `WinRust Updater.exe`, and it lies in a folder only administrators can write.
+    sync_updater_presence(&self_exe());
+    if !UPDATES_ENABLED {
+        remove_watch_task();
+        return Ok(());
+    }
     if !autoupdate_enabled() {
         return crate::task::set_enabled(TASK, false);
     }
