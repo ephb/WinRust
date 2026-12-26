@@ -34,11 +34,10 @@ fn saved_backup() -> Option<Backup> {
     swipes::decode(&std::fs::read_to_string(backup_file()).ok()?)
 }
 
-/// Replaces the backup file whole: written beside it, then renamed over it, so a kill never leaves half a file.
+/// Replaces the backup file whole (written beside it, then put in its place), so a kill never leaves half a file. From
+/// an elevated bar through no link: the file is in the user's profile, which any of the user's programs can rearrange.
 fn save_backup(user: Raw, settled: bool) -> bool {
-    let file = backup_file();
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, swipes::encode(Backup { user, settled })).is_ok() && std::fs::rename(&tmp, &file).is_ok()
+    winrust_common::secure::user_write_atomic(&backup_file(), swipes::encode(Backup { user, settled }).as_bytes()).is_ok()
 }
 
 fn read_windows() -> Raw {
@@ -116,7 +115,7 @@ unsafe fn put_back(user: Raw) {
             return;
         }
     }
-    let _ = std::fs::remove_file(backup_file());
+    let _ = winrust_common::secure::user_remove_file(&backup_file());
 }
 
 /// Takes the swipes the user's setting gives the bar, and listens to the pad only while it has something to do.
@@ -141,7 +140,9 @@ unsafe fn apply(bar: HWND, user: Raw) {
 /// At start. A backup left by a run that did not stop cleanly says what the user's setting is (swipes::recover).
 pub(crate) unsafe fn start(bar: HWND) {
     STOPPED.set(false);
-    ChangeWindowMessageFilterEx(bar, WM_SETTINGCHANGE, MSGFLT_ALLOW, null_mut()); // the cache's notice comes from the unelevated shell
+    // WM_SETTINGCHANGE is not let past the integrity levels: a bar with normal rights gets the shell's notice as it is,
+    // and an elevated one must not re-read and rewrite the setting whenever any program says so (it then learns of a
+    // change made in Settings at its next start).
     apply(bar, swipes::recover(saved_backup(), read_windows()));
 }
 
