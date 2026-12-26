@@ -8,7 +8,7 @@ pub(super) fn template_path(name: &str) -> PathBuf {
     if p.is_absolute() || p.has_root() {
         p
     } else {
-        PathBuf::from(env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("ShellNew").join(p)
+        PathBuf::from(winrust_common::launch::windows_dir()).join("ShellNew").join(p)
     }
 }
 

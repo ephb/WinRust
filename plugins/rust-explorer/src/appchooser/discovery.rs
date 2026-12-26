@@ -47,7 +47,7 @@ fn text_of(buf: &[u16]) -> String { String::from_utf16_lossy(&buf[..buf.iter().p
 pub(super) unsafe fn start_apps() -> Vec<App> {
     let mut files = vec![];
     for v in ["ProgramData", "APPDATA"] {
-        if let Some(d) = env::var_os(v) { walk(&PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs"), &mut files, 0); }
+        if let Some(d) = winrust_common::launch::known_dir(v) { walk(&d.join(r"Microsoft\Windows\Start Menu\Programs"), &mut files, 0); }
     }
     let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return vec![] };
     let Ok(saved) = link.cast::<IPersistFile>() else { return vec![] };

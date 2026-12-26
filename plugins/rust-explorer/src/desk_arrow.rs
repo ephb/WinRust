@@ -22,8 +22,7 @@ pub(crate) fn is_shortcut_name(name: &str) -> bool {
 
 /// Loads the arrow from imageres.dll (RT_GROUP_ICON 163, its largest RT_ICON = 256 px) and scales it to `px`.
 unsafe fn load_arrow(px: i32) -> Option<(Box<[u32]>, *mut GpBitmap)> {
-    let root = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), std::path::PathBuf::from);
-    let dll = root.join(r"System32\imageres.dll");
+    let dll = std::path::PathBuf::from(winrust_common::launch::system32_dir()).join("imageres.dll");
     let hmod = LoadLibraryExW(w(&dll.to_string_lossy()).as_ptr(), ptr::null_mut(), LOAD_LIBRARY_AS_DATAFILE);
     if hmod.is_null() { return None; }
     let hi = (|| {

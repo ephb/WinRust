@@ -150,12 +150,12 @@ pub(super) fn detect_telegram() -> Option<PathBuf> {
         return Some(exe);
     }
     [("APPDATA", r"Telegram Desktop\Telegram.exe"), ("LOCALAPPDATA", r"Telegram Desktop\Telegram.exe"), ("ProgramFiles", r"Telegram Desktop\Telegram.exe")]
-        .into_iter().find_map(|(v, rel)| Some(PathBuf::from(env::var_os(v)?).join(rel)).filter(|p| p.is_file()))
+        .into_iter().find_map(|(v, rel)| Some(winrust_common::launch::known_dir(v)?.join(rel)).filter(|p| p.is_file()))
 }
 
 pub(super) fn detect_localsend() -> Option<PathBuf> {
     [("LOCALAPPDATA", r"Programs\LocalSend\localsend_app.exe"), ("ProgramFiles", r"LocalSend\localsend_app.exe"), ("ProgramFiles(x86)", r"LocalSend\localsend_app.exe")]
-        .into_iter().find_map(|(v, rel)| Some(PathBuf::from(env::var_os(v)?).join(rel)).filter(|p| p.is_file()))
+        .into_iter().find_map(|(v, rel)| Some(winrust_common::launch::known_dir(v)?.join(rel)).filter(|p| p.is_file()))
 }
 
 pub(super) fn open_config_file(h: HWND) {

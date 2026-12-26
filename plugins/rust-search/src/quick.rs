@@ -72,7 +72,7 @@ fn answers_for_language(q: &str, mods: &[Mod], procs: impl FnOnce() -> Vec<(u32,
         }
     }
     // wintools has its own Start Menu entry for these: keep Windows' row only when the command itself is typed
-    let ours = !cfg!(test) && std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"wintools\wintools.exe").is_file());
+    let ours = !cfg!(test) && std::path::Path::new(&winrust_common::launch::program_files_dir()).join(r"wintools\wintools.exe").is_file();
     let replaced = |c: &str| ["notepad", "calc", "regedit", "devmgmt.msc", "diskmgmt.msc", "eventvwr.msc"].contains(&c);
     let description = |k: &(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str)| {
         use winrust_common::Lang;
