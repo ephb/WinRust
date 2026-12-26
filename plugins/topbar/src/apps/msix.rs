@@ -93,7 +93,15 @@ pub(crate) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
     let pf = sl.cast::<IPersistFile>().ok()?;
     pf.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
     sl.SetPath(PCWSTR(wide(&new).as_ptr())).ok()?;
-    pf.Save(PCWSTR(lnk.as_ptr()), true).ok()?;
+    // Where the pin's shortcut lies comes from the user's own folders and registry. An elevated bar rewrites it only
+    // inside the user's profile, and link-safe (`trusted::save_link`): never a shortcut of the machine's Start menu
+    // or one a link leads to. The pin still starts the installed version; the file is put right by a normal bar.
+    let file = PathBuf::from(wstr_of(lnk));
+    let elevated = winrust_common::secure::elevated();
+    if !file.parent().is_some_and(|d| crate::shotcfg::may_write_to(d, elevated, winrust_common::launch::profile_dir().as_deref())) {
+        return Some(new);
+    }
+    crate::trusted::save_link(&sl, &file, true).ok()?;
     Some(new)
 }
 

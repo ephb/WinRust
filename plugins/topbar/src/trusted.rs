@@ -91,10 +91,54 @@ pub(crate) fn read(path: impl AsRef<Path>, max: u64) -> std::io::Result<Vec<u8>>
     Ok(out)
 }
 
+/// Saves the shortcut `link` as the file `file` in the user's folders (a pin). A bar with the user's own rights lets
+/// the shell write it, as before. An elevated one never hands the shell a path there (it would write through
+/// whatever link stands on the way): the shortcut is taken as bytes and written link-safe, over the file that is
+/// there when `replace`, else only under a name nothing has yet.
+pub(crate) unsafe fn save_link(link: &windows::Win32::UI::Shell::IShellLinkW, file: &Path, replace: bool) -> std::io::Result<()> {
+    use windows::{core::{Interface, PCWSTR}, Win32::System::Com::IPersistFile};
+    if !winrust_common::secure::elevated() {
+        let name: Vec<u16> = file.to_string_lossy().encode_utf16().chain([0]).collect();
+        return link.cast::<IPersistFile>().and_then(|f| f.Save(PCWSTR(name.as_ptr()), true)).map_err(|e| std::io::Error::other(e.message()));
+    }
+    let bytes = link_bytes(link)?;
+    if replace { winrust_common::secure::write(file, &bytes) } else { winrust_common::secure::write_new(file, &bytes) }
+}
+
+/// The shortcut `link` as the bytes of a .lnk file: the shell writes it into memory and is given no path.
+pub(crate) unsafe fn link_bytes(link: &windows::Win32::UI::Shell::IShellLinkW) -> std::io::Result<Vec<u8>> {
+    use windows::{core::Interface, Win32::{Foundation::HGLOBAL, System::Com::{IPersistStream, STREAM_SEEK_END, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal}}};
+    let failed = |e: windows::core::Error| std::io::Error::other(e.message());
+    let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(failed)?;
+    link.cast::<IPersistStream>().and_then(|s| s.Save(&stream, true)).map_err(failed)?;
+    let mut len = 0u64;
+    stream.Seek(0, STREAM_SEEK_END, Some(&mut len)).map_err(failed)?;
+    stream.Seek(0, STREAM_SEEK_SET, None).map_err(failed)?;
+    // a shortcut is a few kilobytes: anything else is not written
+    let len = u32::try_from(len).ok().filter(|&n| n > 0 && n <= 1 << 20).ok_or(std::io::ErrorKind::InvalidData)?;
+    let mut bytes = vec![0u8; len as usize];
+    let mut got = 0u32;
+    if stream.Read(bytes.as_mut_ptr().cast(), len, Some(&mut got)).is_err() || got != len {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
 /// Starts a tool of Windows that shows nothing (`shutdown`, `rundll32`) with the bar's own token. False when Windows
 /// has no such tool or it did not start.
 pub(crate) fn run_hidden(name: &str, args: &[&str]) -> bool {
-    tool(name).is_some_and(|exe| Command::new(exe).args(args).creation_flags(NO_WINDOW).spawn().is_ok())
+    hidden(name, args).is_some_and(|mut cmd| cmd.spawn().is_ok())
+}
+
+/// The command `run_hidden` starts, for a caller that waits for it. From an elevated bar the tool gets a fresh
+/// environment (`clean_env`), not the bar's own with the user's search path in it. None when Windows has no such tool.
+pub(crate) fn hidden(name: &str, args: &[&str]) -> Option<Command> {
+    let mut cmd = Command::new(tool(name)?);
+    if winrust_common::secure::elevated() {
+        clean_env(&mut cmd);
+    }
+    cmd.args(args).creation_flags(NO_WINDOW);
+    Some(cmd)
 }
 
 /// Starts a program of Windows that shows a window (the mixer, the on-screen keyboard, a Control Panel page) with the
@@ -243,6 +287,33 @@ mod tests {
         assert!(std::fs::write(&f, "1").is_err());
         assert!(std::fs::read(&f).is_err());
         assert!(!f.is_file());
+    }
+
+    /// What an elevated bar writes for a pin is a whole .lnk file: the shell reads the same target and arguments back.
+    #[test]
+    fn a_shortcut_taken_as_bytes_is_the_file_the_shell_would_write() {
+        use windows::{core::{Interface, PCWSTR}, Win32::{System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM}, UI::Shell::{IShellLinkW, ShellLink}}};
+        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let target = launch::system_program("notepad.exe");
+        let file = std::env::temp_dir().join(format!("winrust-link-bytes-{}.lnk", std::process::id()));
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(w(&target).as_ptr())).unwrap();
+            link.SetArguments(PCWSTR(w("--profile \"a b\"").as_ptr())).unwrap();
+            let bytes = link_bytes(&link).unwrap();
+            assert!(bytes.starts_with(&[0x4C, 0, 0, 0, 0x01, 0x14, 0x02, 0]), "the ShellLink header");
+            std::fs::write(&file, &bytes).unwrap();
+            let back: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            back.cast::<IPersistFile>().unwrap().Load(PCWSTR(w(&file.to_string_lossy()).as_ptr()), STGM(0)).unwrap();
+            let (mut path, mut args) = ([0u16; 520], [0u16; 260]);
+            back.GetPath(&mut path, std::ptr::null_mut(), 0).unwrap();
+            back.GetArguments(&mut args).unwrap();
+            let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]);
+            assert!(text(&path).eq_ignore_ascii_case(&target), "{}", text(&path));
+            assert_eq!(text(&args), "--profile \"a b\"");
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
