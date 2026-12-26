@@ -159,7 +159,13 @@ pub fn restart_stale_component(
         }
         let windows = super::close::windows_of(&stale_pids);
         if id == "wintools" {
-            super::close::close(&stale_pids, &windows);
+            // the list is a moment old: only a process that still is that exe, started at that time, is ended
+            let end = |pid: u32| {
+                if let Some((_, _, created)) = procs.iter().find(|(p, ..)| *p == pid) {
+                    crate::proc::kill_if(pid, |now, born| matches_exe_or_old(now, &target) && born == *created);
+                }
+            };
+            super::close::close(&stale_pids, &windows, end);
             killed_any = true;
             continue;
         }

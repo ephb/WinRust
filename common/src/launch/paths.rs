@@ -52,12 +52,13 @@ pub(super) fn exe_target(target: &str) -> String {
 }
 
 /// The Windows folder as Windows itself reports it: the environment of an elevated process comes from whoever
-/// started it, so %SystemRoot% / %ProgramFiles% cannot be trusted to name the system folders.
+/// started it, so %SystemRoot% / %ProgramFiles% cannot be trusted to name the system folders. The machine's own
+/// folder is asked for: on a multi-user Remote Desktop host `GetWindowsDirectoryW` may name a private one of the user.
 pub fn windows_dir() -> String {
     static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let mut buf = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n == 0 || n >= buf.len() { return r"C:\Windows".into(); }
         String::from_utf16_lossy(&buf[..n])
     }).clone()
