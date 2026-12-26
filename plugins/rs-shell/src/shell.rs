@@ -1,5 +1,6 @@
 use crate::autostart::{autostart, launch};
-use crate::overlay::{DesktopStep, desktop_step, give_back_shell, start_app_runtime};
+use crate::giveback::{DESKTOP_START, DesktopStep, desktop_step, give_back_shell};
+use crate::overlay::start_app_runtime;
 use crate::restarts::Restarts;
 use std::{path::{Path, PathBuf}, ptr, thread, time::{Duration, Instant}};
 use windows_sys::{
@@ -248,11 +249,12 @@ pub(crate) fn supervise(desktop: Option<PathBuf>, desktop_up: impl Fn() -> bool)
                 DesktopStep::Wait => {}
                 DesktopStep::Start => {
                     log(&format!("desktop respawn (user token) -> {}", winrust_common::launch::executable_args(exe, &["--desktop"])));
-                    (dmiss, desk_rest) = (0, Instant::now() + crate::overlay::DESKTOP_START); // a start is given time to show its window
+                    (dmiss, desk_rest) = (0, Instant::now() + DESKTOP_START); // a start is given time to show its window
                 }
                 DesktopStep::GiveBack => give_back("shell: the desktop will not stay up"),
             }
         }
+        crate::guard::tick(); // a guard that was ended alone is replaced
         thread::sleep(Duration::from_secs(1));
     }
 }

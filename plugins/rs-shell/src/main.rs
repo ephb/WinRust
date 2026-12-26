@@ -17,8 +17,10 @@
 // Run .exe entries are started directly via winrust_common::launch::new_instance (CreateProcessW / ShellExecuteW; Task Manager's disabled list in StartupApproved is honoured; no
 // RunOnce, no startup-delay rules), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 mod autostart;
+mod giveback;
 mod guard;
 mod lnk;
+mod other_entry;
 mod overlay;
 mod overlay_boot;
 mod restarts;
