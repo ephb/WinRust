@@ -43,7 +43,10 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                 }
                 return 1;
             }
-            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && !crate::snip::external_capture_running() {
+            // An injected key from a program with fewer rights than the bar is not the system's: it takes no screenshot here
+            // (and, like every injected key, starts nothing below either).
+            let lower = k.flags & windows_sys::Win32::UI::WindowsAndMessaging::LLKHF_LOWER_IL_INJECTED != 0;
+            if k.vkCode == VK_SNAPSHOT as u32 && k.flags & LLKHF_INJECTED != 0 && !lower && !crate::snip::external_capture_running() {
                 static PRINT: AtomicBool = AtomicBool::new(false);
                 if lock_pressed(&PRINT, down0) {
                     let alt = GetAsyncKeyState(VK_MENU as i32) < 0;

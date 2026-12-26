@@ -19,7 +19,7 @@ use load::{arrange_pins, order_rank, unique_by_key};
 pub(crate) use load::load_pin_files;
 
 pub(super) fn file_explorer_exe() -> String {
-    expand_env(r"%windir%\explorer.exe").to_lowercase()
+    format!(r"{}\explorer.exe", winrust_common::launch::windows_dir().trim_end_matches('\\')).to_lowercase()
 }
 
 /// Keep the original pin matching for standalone installs that do not replace the Windows shell.
@@ -64,7 +64,7 @@ fn list_manager(file: &std::path::Path, unpin: bool) -> bool {
     }
     let mut text: String = text.lines().filter(|l| *l != file_manager::UNPINNED).map(|l| format!("{l}\n")).collect();
     if unpin { text.push_str(file_manager::UNPINNED); text.push('\n'); }
-    file.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(file, text).is_ok()
+    winrust_common::secure::user_write(file, text.as_bytes()).is_ok()
 }
 
 /// Adds an app to the unpinned list, unless the list cannot be read: writing it would forget every other unpinned app.
@@ -72,7 +72,7 @@ fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
     let Ok(mut t) = winrust_common::style::read_or_missing(file) else { return };
     t.push_str(&key_line(key));
     t.push('\n');
-    let _ = std::fs::write(file, t);
+    let _ = winrust_common::secure::user_write(file, t.as_bytes());
 }
 
 pub(super) unsafe fn unpin(i: usize) {
@@ -87,12 +87,12 @@ pub(super) unsafe fn unpin(i: usize) {
     // remembered, or the next start would bring it back from the Windows taskbar's list
     let key = pin_key(&p.lnk);
     if !key.0.is_empty() {
-        let _ = std::fs::create_dir_all(appdata_file("topbar-taskband"));
+        let _ = winrust_common::secure::user_create_dir_all(&appdata_file("topbar-taskband"));
         list_unpinned(&unpinned_file(), &key);
     }
     let lnk = PathBuf::from(String::from_utf16_lossy(&p.lnk[..n]));
     if lnk.parent().is_some_and(real_dir) {
-        let _ = std::fs::remove_file(lnk);
+        let _ = winrust_common::secure::user_remove_file(&lnk);
     }
     DestroyIcon(p.icon);
 }
@@ -121,11 +121,43 @@ fn free_pin_file(name: &str) -> Option<PathBuf> {
     (1..).map(|n| pin_dir().join(if n == 1 { format!("{name}.lnk") } else { format!("{name} ({n}).lnk") })).find(|p| !p.exists())
 }
 
+/// A dropped shortcut copied into the pin folder. The folder is in the user's profile, which any of the user's
+/// programs can rearrange: an elevated bar reads and writes through no link, and never over a file that is there.
+fn copy_link(from: &std::path::Path, to: &std::path::Path) -> bool {
+    use winrust_common::secure;
+    if !secure::elevated() {
+        return std::fs::copy(from, to).is_ok();
+    }
+    secure::read(from, 1 << 20).and_then(|bytes| secure::write_new(to, &bytes)).is_ok()
+}
+
+/// Saves a new shortcut as `file` (`path`: the same, for the shell). An elevated bar does not have the shell write by
+/// path into the user's profile: the shortcut is saved to memory, and those bytes are written through no link.
+unsafe fn save_link(sl: &IShellLinkW, file: &std::path::Path, path: &[u16]) -> Option<()> {
+    if !winrust_common::secure::elevated() {
+        return sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(path.as_ptr()), true).ok();
+    }
+    winrust_common::secure::write_new(file, &link_bytes(sl)?).ok()
+}
+
+/// A shortcut as the bytes of its .lnk file.
+unsafe fn link_bytes(sl: &IShellLinkW) -> Option<Vec<u8>> {
+    use windows::Win32::{Foundation::HGLOBAL, System::Com::{IPersistStream, STREAM_SEEK_CUR, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal}};
+    let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).ok()?;
+    sl.cast::<IPersistStream>().ok()?.Save(&stream, true).ok()?;
+    let mut size = 0u64;
+    stream.Seek(0, STREAM_SEEK_CUR, Some(&mut size)).ok()?;
+    stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+    let (mut bytes, mut got) = (vec![0u8; usize::try_from(size).ok().filter(|&n| n > 0 && n <= 1 << 20)?], 0u32);
+    stream.Read(bytes.as_mut_ptr().cast(), bytes.len() as u32, Some(&mut got)).ok().ok()?;
+    (got as usize == bytes.len()).then_some(bytes)
+}
+
 /// Pinned again: no longer on the unpinned list.
 fn forget_unpinned(key: &(String, String)) {
     let line = key_line(key);
     if let Ok(t) = std::fs::read_to_string(unpinned_file()) {
-        let _ = std::fs::write(unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>());
+        let _ = winrust_common::secure::user_write(&unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>().as_bytes());
     }
 }
 
@@ -154,10 +186,10 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
     }
     let stem = std::path::Path::new(if is_lnk { path } else { exe }).file_stem().unwrap_or_default().to_string_lossy().to_string();
     let name: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
-    let _ = std::fs::create_dir_all(pin_dir());
+    let _ = winrust_common::secure::user_create_dir_all(&pin_dir());
     let Some(file) = free_pin_file(&name) else { return };
     let lnk = wide(&file.to_string_lossy());
-    let ok = if is_lnk && std::fs::copy(path, &file).is_ok() {
+    let ok = if is_lnk && copy_link(std::path::Path::new(path), &file) {
         Some(())
     } else {
         (|| -> Option<()> {
@@ -166,7 +198,7 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
             if !args.is_empty() {
                 sl.SetArguments(PCWSTR(wide(&args).as_ptr())).ok()?;
             }
-            sl.cast::<IPersistFile>().ok()?.Save(PCWSTR(lnk.as_ptr()), true).ok()
+            save_link(&sl, &file, &lnk)
         })()
     };
     if ok.is_some() {
@@ -176,26 +208,12 @@ pub(super) unsafe fn pin_exe(path: &str, args: &str) {
     }
 }
 
-/// The primary bar uses its own layout to resolve the client point of a WM_DROPFILES drop.
-pub(super) unsafe fn on_drop(hwnd: HWND, hd: HDROP) {
-    let mut pt: POINT = zeroed();
-    DragQueryPoint(hd, &mut pt);
-    let files = dropped_files(hd);
-    DragFinish(hd);
-    drop_files(hwnd, hit(hwnd, pt.x, pt.y), files);
-}
-
-/// The paths in a CF_HDROP block (which stays the caller's).
-pub(super) unsafe fn dropped_files(hd: HDROP) -> Vec<String> {
-    let n = DragQueryFileW(hd, u32::MAX, null_mut(), 0);
-    (0..n)
-        .map(|i| {
-            let len = DragQueryFileW(hd, i, null_mut(), 0) as usize;
-            let mut b = vec![0u16; len + 1];
-            DragQueryFileW(hd, i, b.as_mut_ptr(), b.len() as u32);
-            String::from_utf16_lossy(&b[..len])
-        })
-        .collect()
+/// The primary bar uses its own layout to resolve the client point of a WM_DROPFILES drop. The message's handle is
+/// the sender's word: it is read and freed only as a checked block (drop_target::hdrop).
+pub(super) unsafe fn on_drop(hwnd: HWND, wparam: WPARAM) {
+    if let Some(d) = drop_target::hdrop::take(wparam) {
+        drop_files(hwnd, hit(hwnd, d.pt.0, d.pt.1), d.files);
+    }
 }
 
 /// The program the app button `h` stands for and the arguments its shortcut passes, and whether it is the file manager's:
@@ -276,6 +294,28 @@ mod tests {
                 DestroyIcon(pin.icon);
                 assert_eq!(pin.aumid, id.to_lowercase(), "{name}");
             }
+            windows::Win32::System::Com::CoUninitialize();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_saved_to_memory_is_the_same_file_the_shell_writes() {
+        let dir = std::env::temp_dir().join(format!("winrust-pin-bytes-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let exe = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
+            let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            sl.SetPath(PCWSTR(wide(&exe).as_ptr())).unwrap();
+            sl.SetArguments(PCWSTR(wide("--profile two").as_ptr())).unwrap();
+            let bytes = link_bytes(&sl).expect("the shortcut's bytes");
+            assert_eq!(bytes[..8], [0x4C, 0, 0, 0, 0x01, 0x14, 0x02, 0], "a .lnk header");
+            let file = dir.join("memory.lnk");
+            std::fs::write(&file, &bytes).unwrap();
+            let lnk = wide(&file.to_string_lossy());
+            assert_eq!(lnk_target(&lnk), exe);
+            assert_eq!(lnk_args(&lnk), "--profile two");
             windows::Win32::System::Com::CoUninitialize();
         }
         std::fs::remove_dir_all(dir).unwrap();

@@ -4,7 +4,6 @@
 
 use super::*;
 use super::preview_state::PreviewCard;
-use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
 
 /// One marshaled THUMBBUTTON: dwMask@0, iId@4, iBitmap@8, hIcon@12, szTip (260 u16)@16, dwFlags@536, 540 bytes.
 const BTN: usize = 540;
@@ -106,41 +105,26 @@ pub(crate) unsafe fn receive(wp: HWND, lp: LPARAM, add: bool) {
     }
 }
 
+/// The window and the handle are the sender's word: the block is mapped only out of a process the bar may act on.
 unsafe fn read_shared(h: LPARAM, pid: u32) -> Vec<TbButton> {
-    let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
-    if lib.is_null() {
-        return Vec::new();
-    }
-    let (Some(lock), Some(unlock)) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast()), GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())) else {
-        return Vec::new();
-    };
-    let lock: unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void = std::mem::transmute(lock);
-    let unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32 = std::mem::transmute(unlock);
-    let p = lock(h as HANDLE, pid);
-    if p.is_null() {
-        return Vec::new();
-    }
-    let base = p as *const u8;
     // the shared region's size bounds what we may read: the count at its start is the app's, not a guarantee
-    let mut mbi: MEMORY_BASIC_INFORMATION = zeroed();
-    let avail = if VirtualQuery(base.cast(), &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
-        0
-    } else {
-        (mbi.BaseAddress as usize + mbi.RegionSize).saturating_sub(base as usize)
-    };
-    let out = if avail < 4 {
-        Vec::new()
-    } else {
+    crate::tray::trust::with_shared(h as usize, pid, false, |base, avail| {
+        if avail < 4 {
+            return Vec::new();
+        }
         let n = base.cast::<u32>().read_unaligned().min(MAX_BTNS as u32) as usize;
         parse_buttons(std::slice::from_raw_parts(base, (4 + n * BTN).min(avail)))
-    };
-    unlock(p);
-    out
+    })
+    .unwrap_or_default()
 }
 
-/// A click goes back to the app the way the taskbar sends it: WM_COMMAND with the button's id and THBN_CLICKED.
+/// A click goes back to the app the way the taskbar sends it: WM_COMMAND with the button's id and THBN_CLICKED. Any
+/// program can register buttons for any window, so the bar posts only where it may (an elevated bar: to no elevated
+/// window, and never to itself).
 pub(crate) unsafe fn click(w: HWND, id: u32) {
-    PostMessageW(w, WM_COMMAND, ((THBN_CLICKED << 16) | (id & 0xffff)) as usize, 0);
+    if crate::tray::trust::window_ok(w) {
+        PostMessageW(w, WM_COMMAND, ((THBN_CLICKED << 16) | (id & 0xffff)) as usize, 0);
+    }
 }
 
 #[cfg(test)]

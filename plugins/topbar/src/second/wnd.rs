@@ -127,21 +127,19 @@ pub(super) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
     match msg {
         WM_PAINT => at_monitor(hwnd, || paint(hwnd)),
         WM_DROPFILES => {
-            let hd = wp as HDROP;
-            let mut pt: POINT = zeroed();
+            // the handle is the sender's word: read and freed only as a checked block (drop_target::hdrop)
+            let Some(drop) = drop_target::hdrop::take(wp) else { return 0 };
             // The point is in this bar's real pixels, but the shell's own verdict (DragQueryPoint's result) compares it with the
             // client size at another scale: on a 175 % monitor every drop was called "outside". Judge it by the real client size.
-            DragQueryPoint(hd, &mut pt);
+            let pt = POINT { x: drop.pt.0, y: drop.pt.1 };
             let (h, inside) = at_monitor(hwnd, || {
                 let mut r: RECT = zeroed();
                 GetClientRect(hwnd, &mut r);
                 (hit(hwnd, pt.x), dropopen::inside(r.right, r.bottom, pt.x, pt.y))
             });
             // Only app buttons gain a drop handler here. Never pin a miss or a drop over this bar's tray.
-            let files = if inside && button_key(h).is_some() { pins::dropped_files(hd) } else { Vec::new() };
-            DragFinish(hd);
-            if !files.is_empty() {
-                pins::drop_files(hwnd, h, files);
+            if inside && button_key(h).is_some() {
+                pins::drop_files(hwnd, h, drop.files);
             }
         }
         WM_ERASEBKGND => return 1,

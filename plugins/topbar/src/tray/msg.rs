@@ -150,7 +150,8 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     x.uid = uid;
                 }
                 if flags & 1 != 0 {
-                    x.cb = u(24);
+                    // an application message or none: the bar posts it to a window the sender only named (trust.rs)
+                    x.cb = Some(u(24)).filter(|&cb| trust::callback_ok(cb)).unwrap_or(0);
                 }
                 if flags & 2 != 0 {
                     // hIcon = 0 is the off half of a blink, not a no-op (#622)
