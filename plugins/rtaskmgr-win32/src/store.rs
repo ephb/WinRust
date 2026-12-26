@@ -4,13 +4,11 @@
 //! the environment, reads and writes in it only through the link-safe calls of `winrust_common::secure`, and does not
 //! take its rules from it (see `load`).
 use crate::model::order::{self, Order};
-use std::{collections::HashMap, fs, io, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 use winrust_common::secure;
 
 /// No file of ours is anywhere near this long (a week of history is about 1 MB); a longer one is not read.
 const MAX_FILE: u64 = 32 << 20;
-/// The rules the elevated instance obeys, under `%ProgramData%\WinRust` (see `crate::trusted`).
-const RULES_FILE: &str = "rtaskmgr-rules.txt";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RuleAct {
@@ -221,9 +219,6 @@ pub fn parse(text: &str) -> Settings {
     s
 }
 
-/// What the elevated instance last read from or wrote to its rules file: it is written again only when it changes.
-static TRUSTED_RULES: Mutex<Option<String>> = Mutex::new(None);
-
 /// The settings of this user. Window state and columns are harmless whoever wrote them (`parse` bounds them), rules
 /// are not: they change the priority of any process the instance can reach. So an elevated instance takes its rules
 /// from the administrators' file under `%ProgramData%\WinRust`, never from `settings.ini`, which the unelevated user
@@ -231,9 +226,7 @@ static TRUSTED_RULES: Mutex<Option<String>> = Mutex::new(None);
 pub fn load() -> Settings {
     let mut s = file("settings.ini").and_then(|f| read_text(&f)).map(|t| parse(&t)).unwrap_or_default();
     if secure::elevated() {
-        let text = crate::trusted::read(RULES_FILE, 1 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        s.rules = parse(&text).rules;
-        *TRUSTED_RULES.lock().unwrap_or_else(|e| e.into_inner()) = Some(render_rules(&s.rules));
+        s.rules = parse(&crate::trusted::rules()).rules;
     }
     s
 }
@@ -247,14 +240,7 @@ pub fn save(s: &Settings) {
     // the unelevated instance keeps its own rules in settings.ini: they stay as they are, ours go to the trusted file
     let own = read_text(&f).unwrap_or_default();
     let _ = replace(&f, &(render(&Settings { rules: vec![], ..s.clone() }) + &rule_lines(&own)));
-    let rules = render_rules(&s.rules);
-    let mut last = TRUSTED_RULES.lock().unwrap_or_else(|e| e.into_inner());
-    if last.as_deref().unwrap_or_default() != rules {
-        let done = if rules.is_empty() { crate::trusted::remove(RULES_FILE) } else { crate::trusted::write(RULES_FILE, rules.as_bytes()) };
-        if done.is_ok() {
-            *last = Some(rules);
-        }
-    }
+    crate::trusted::save_rules(&render_rules(&s.rules));
 }
 
 /// The `rule=` lines of `text`, as they are.

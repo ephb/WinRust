@@ -3,10 +3,14 @@
 //! and they count only while that folder is an administrators' folder (nobody else can add, swap or rename anything
 //! in it) and the file itself is a plain, single-name file that belongs to administrators. Anything else reads as
 //! "no file": a file a normal user could have made or changed must not steer an elevated process.
-use std::{io, path::{Path, PathBuf}};
+use std::{io, path::{Path, PathBuf}, sync::Mutex};
 use winrust_common::{launch, secure, style};
 
 const FOLDER: &str = "WinRust";
+/// The priority rules of the elevated instance, as the `rule=` lines of a settings file.
+const RULES_FILE: &str = "rtaskmgr-rules.txt";
+/// The rules text last read or written: the file is written again only when the rules change.
+static RULES: Mutex<Option<String>> = Mutex::new(None);
 
 fn root() -> PathBuf {
     PathBuf::from(launch::program_data_dir())
@@ -49,6 +53,24 @@ pub fn remove(name: &str) -> io::Result<()> {
     match dir.remove_file(name) {
         Err(e) if gone(&e) => Ok(()),
         r => r,
+    }
+}
+
+/// The rule lines the elevated instance obeys; empty when there is no file an administrator wrote.
+pub fn rules() -> String {
+    let text = read(RULES_FILE, 1 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    *RULES.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
+    text
+}
+
+/// Keeps the elevated instance's rule lines; no rules, no file.
+pub fn save_rules(text: &str) {
+    let mut last = RULES.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref().unwrap_or_default() != text {
+        let done = if text.is_empty() { remove(RULES_FILE) } else { write(RULES_FILE, text.as_bytes()) };
+        if done.is_ok() {
+            *last = Some(text.to_string());
+        }
     }
 }
 

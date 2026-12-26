@@ -97,12 +97,13 @@ fn bring_running_forward(hidden: bool) -> bool {
 fn main() {
     // this program may run elevated: a DLL asked for by bare name comes from System32, not from PATH or the current folder
     winrust_common::secure::system_dlls_only();
-    if let Some(i) = winrust_common::launch::args().position(|a| a == "--net-selftest") {
-        if let Some(out) = winrust_common::launch::args().nth(i + 1) {
-            return net_selftest(&out);
-        }
-    }
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
+    // Only as the first argument, like the other commands below: started in place of taskmgr.exe (IFEO) the first
+    // argument is that program's path and the rest is whatever its caller passed, which must not be able to make an
+    // elevated instance write a file somewhere.
+    if let [first, out, ..] = &args[..] && first == "--net-selftest" {
+        return net_selftest(out);
+    }
     // установщик при удалении: вернуть всё, что включили на странице «Ускорение» (код выхода 1 = что-то не вернулось)
     if args.first().is_some_and(|a| a == "--undo-speed") {
         let errs = boost::undo_all();
@@ -116,8 +117,9 @@ fn main() {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
         return;
     }
-    // The program runs with the rights it was started with. Administrator rights are asked for through a UAC prompt
-    // ("Restart as administrator" in the menu, `sys::relaunch_as_admin`); nothing elevates it without one.
+    // The program runs with the rights it was started with and never raises them by itself: administrator rights are
+    // asked for through a UAC prompt ("Restart as administrator" in the menu, `sys::relaunch_as_admin`). It may still
+    // be started elevated by others, so everything below treats arguments, environment and the user's files as untrusted.
     let tray = args.iter().any(|a| a == "--tray");
     if !sys::is_admin() && let Some(d) = store::dir() {
         let _ = std::fs::remove_file(d.join("tray.flag")); // left by a version that passed "--tray" through a file
