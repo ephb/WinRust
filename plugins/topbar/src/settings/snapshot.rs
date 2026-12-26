@@ -50,6 +50,12 @@ fn read(path: &Path) -> io::Result<Snapshot> {
 }
 
 fn write(path: &Path, snapshot: Snapshot) -> io::Result<()> {
+    if winrust_common::secure::elevated() {
+        // the backup folder is the user's to change: an elevated bar creates the file link-safe, or not at all
+        winrust_common::secure::write_new(path, snapshot.encode().as_bytes())?;
+        if decode(&String::from_utf8_lossy(&winrust_common::secure::read(path, 256)?))? != snapshot { return Err(io::ErrorKind::InvalidData.into()); }
+        return Ok(());
+    }
     let mut file = fs::File::create_new(path)?;
     file.write_all(snapshot.encode().as_bytes())?;
     file.sync_all()?;
@@ -74,8 +80,8 @@ fn apply(old: Snapshot, new: Snapshot, mut set: impl FnMut(usize, u8) -> io::Res
 }
 
 fn folder() -> io::Result<PathBuf> {
-    let root = std::env::var_os("APPDATA").ok_or(io::ErrorKind::NotFound)?;
-    Ok(PathBuf::from(root).join("WinRust").join("Bar backups"))
+    let root = winrust_common::launch::roaming_app_data_dir().filter(|p| p.is_absolute()).ok_or(io::ErrorKind::NotFound)?;
+    Ok(root.join("WinRust").join("Bar backups"))
 }
 
 fn restore(path: &Path, scope: usize) -> io::Result<PathBuf> {
@@ -85,7 +91,7 @@ fn restore(path: &Path, scope: usize) -> io::Result<PathBuf> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let dir = folder()?;
-    fs::create_dir_all(&dir)?;
+    crate::trusted::create_dir_all(&dir)?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     let backup = dir.join(format!("before-{stamp}.wrbar"));
     write(&backup, old)?;

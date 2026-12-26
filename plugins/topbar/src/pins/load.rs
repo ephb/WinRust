@@ -50,10 +50,12 @@ pub(super) fn arrange_pins(files: Vec<PathBuf>, key_of: impl Fn(&PathBuf) -> (St
     pins.into_iter().map(|p| p.0).collect()
 }
 
-/// The bar runs elevated and the folders under %APPDATA% are the user's to change: it deletes there only when no part
-/// of the path below %APPDATA% is a junction or a symlink.
+/// The bar may run elevated and the folders under %APPDATA% are the user's to change: it deletes there only when no
+/// part of the path below %APPDATA% is a junction or a symlink. %APPDATA% is the folder Windows names for the
+/// account (`trusted::appdata`), not the environment's. An elevated bar does not rely on this look alone (the
+/// folder can be swapped after it): its writes and deletes go through the link-safe calls of `crate::trusted`.
 pub(super) fn real_dir(dir: &std::path::Path) -> bool {
-    let Some(mut p) = std::env::var_os("APPDATA").map(PathBuf::from) else { return false };
+    let mut p = crate::trusted::appdata();
     let Ok(rest) = dir.strip_prefix(&p) else { return false };
     rest.components().all(|c| {
         p.push(c);
@@ -68,9 +70,20 @@ fn has_link_header(mut input: impl std::io::Read) -> bool {
     input.read_exact(&mut header).is_ok() && header.starts_with(&LINK_SIGNATURE)
 }
 
+/// A shortcut is far smaller: nothing longer is copied by an elevated bar.
+const MAX_LINK_BYTES: u64 = 1 << 20;
+
 fn copy_pin(source: &std::path::Path, dest: &std::path::Path) {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    // Elevated, both ends are opened link-safe (no junction or symlink on the way, no link in the file's place) and
+    // the bytes that were checked are the bytes written: a folder of the user's cannot send the copy elsewhere.
+    if winrust_common::secure::elevated() {
+        if let Ok(bytes) = winrust_common::secure::read(source, MAX_LINK_BYTES) && has_link_header(&bytes[..]) {
+            let _ = winrust_common::secure::write(dest, &bytes);
+        }
+        return;
+    }
     // Hold the source against writes and renames from the header check until the copy finishes.
     let Ok(mut file) = std::fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(source) else { return };
     if has_link_header(&mut file) {
@@ -95,20 +108,33 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
     // every entry starts with the ShellLink header (size 0x4C + the shell link CLSID)
     let starts: Vec<usize> = (0..blob.len().saturating_sub(LINK_SIGNATURE.len())).filter(|&i| blob[i..i + LINK_SIGNATURE.len()] == LINK_SIGNATURE).collect();
     let dir = appdata_file("topbar-taskband");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = crate::trusted::create_dir_all(&dir);
     // copies from an earlier run: a pin removed in Windows since must not linger
     if !real_dir(&dir) {
         return vec![];
     }
-    std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))).for_each(|e| {
-        let _ = std::fs::remove_file(e.path());
-    });
+    let is_lnk = |name: &std::path::Path| name.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"));
+    if winrust_common::secure::elevated() {
+        // through the folder's own handle, opened without following a link: each name is deleted as itself
+        let Ok(open) = winrust_common::secure::Dir::open_nolinks(&dir, false) else { return vec![] };
+        for e in open.entries().unwrap_or_default() {
+            if !e.is_dir() && is_lnk(std::path::Path::new(&e.name)) {
+                let _ = open.remove_file(&e.name);
+            }
+        }
+    } else {
+        std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| is_lnk(&e.path())).for_each(|e| {
+            let _ = std::fs::remove_file(e.path());
+        });
+    }
+    // where Windows keeps the pins' own shortcuts: the only place an elevated bar restores one to
+    let pin_root = crate::trusted::appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned");
     let tmp = dir.join("tmp.lnk");
     let gone: Vec<String> = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().map(str::to_string).collect();
     let mut out = vec![];
     for (k, &a) in starts.iter().enumerate() {
         let b = starts.get(k + 1).copied().unwrap_or(blob.len());
-        if std::fs::write(&tmp, &blob[a..b]).is_err() {
+        if crate::trusted::write(&tmp, &blob[a..b]).is_err() {
             continue;
         }
         let key = pin_key(&wide(&tmp.to_string_lossy()));
@@ -121,7 +147,10 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
         if key.0.ends_with(".lnk") {
             let real = PathBuf::from(&key.0);
             // Windows still lists this pin but its file is gone (deleted by hand or a cleaner): bring back our last copy
-            if !real.is_file() {
+            // The place comes from a registry value any program of the user can write: an elevated bar writes the
+            // copy back only into the pin folders (link-safe, see `copy_pin`), never to wherever that value points.
+            let restorable = real.parent().is_some_and(|d| crate::shotcfg::may_write_to(d, winrust_common::secure::elevated(), Some(&pin_root)));
+            if !real.is_file() && restorable {
                 if let Some(bk) = real.file_name().map(|n| appdata_file(r"topbar-taskband\backup").join(n)).filter(|b| b.is_file() && !gone.contains(&key_line(&pin_key(&wide(&b.to_string_lossy()))))) {
                     copy_pin(&bk, &real);
                 }
@@ -137,26 +166,28 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
         let stem: String = base.chars().map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' }).take(40).collect();
         let h = key_line(&key).bytes().fold(5381u32, |h, c| h.wrapping_mul(33) ^ c as u32);
         let file = dir.join(format!("{stem}-{h:08x}.lnk"));
-        if std::fs::copy(&tmp, &file).is_ok() {
+        // the entry's own bytes, not a second read of the temp file
+        if crate::trusted::write(&file, &blob[a..b]).is_ok() {
             out.push((key, file));
         }
     }
-    let _ = std::fs::remove_file(tmp);
+    let _ = crate::trusted::remove_file(tmp);
     out
 }
 
 /// Pinned apps (the .lnk files Windows keeps for the taskbar) with their icons and target exe.
 pub(crate) unsafe fn load_pins() {
-    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let appdata = crate::trusted::appdata();
+    if !appdata.is_absolute() { return; }
     let replacement = i18n::replacement_file_manager();
     file_manager::set_replacement(replacement.clone());
     PINS.with_borrow_mut(|pins| pins.drain(..).for_each(|p| { DestroyIcon(p.icon); }));
-    let dir = PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let dir = appdata.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))).collect();
     files.sort();
     // keep a copy of every pin shortcut, for taskband_links() to restore from (copies of pins removed in Windows are harmless: only a pin Windows still lists is restored)
     let bk = appdata_file(r"topbar-taskband\backup");
-    let _ = std::fs::create_dir_all(&bk);
+    let _ = crate::trusted::create_dir_all(&bk);
     for f in &files {
         if let Some(n) = f.file_name() {
             copy_pin(f, &bk.join(n));
@@ -172,14 +203,14 @@ pub(crate) unsafe fn load_pins() {
     PINS.set(load_pin_files(files, replacement.as_deref(), suppressed));
     // topbar-taskband\pins.log: one line per pin, problems marked, so a blank icon or a dead pin shows up without looking at the bar
     let log: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}{} | {} {}\n", if x.icon.is_null() { "NO-ICON " } else { "" }, if !x.target.is_empty() && !std::path::Path::new(&x.target).exists() { "MISSING-TARGET" } else { "ok" }, x.target, x.args)).collect());
-    let _ = std::fs::write(appdata_file(r"topbar-taskband\pins.log"), log);
+    let _ = crate::trusted::write(appdata_file(r"topbar-taskband\pins.log"), log);
     // once: a File Explorer pin for a new install, unless the user's original pin already fills that slot
     let marker = appdata_file("topbar-explorer-pin.txt");
     if let Some(rx) = i18n::file_manager().filter(|_| !marker.exists()) {
         if !suppressed && !PINS.with_borrow(|pins| pins.iter().any(|p| p.file_manager)) {
             pin_exe(&rx.to_string_lossy(), "");
         }
-        let _ = std::fs::write(marker, "1");
+        let _ = crate::trusted::write(marker, "1");
     }
 }
 

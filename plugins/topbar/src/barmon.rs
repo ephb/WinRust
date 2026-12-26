@@ -54,7 +54,7 @@ pub(crate) fn apply() -> bool {
 
 /// Stores the chosen monitor (its GDI name, "" = primary), reads it back and tells the bar to place itself again.
 pub(crate) fn set_chosen(dev: &str) {
-    let _ = if dev.is_empty() { std::fs::remove_file(file()) } else { std::fs::write(file(), dev) };
+    let _ = if dev.is_empty() { crate::trusted::remove_file(file()) } else { crate::trusted::write(file(), dev) };
     apply();
     unsafe {
         crate::apply_main_scale(crate::main_bar_scale());

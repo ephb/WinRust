@@ -113,6 +113,36 @@ pub(crate) fn file_name(template: &str, t: [u16; 6], window: &str) -> String {
     if out.is_empty() { "Screenshot".to_string() } else { out }
 }
 
+/// Whether the bar may save pictures to `dir` without being asked each time. A bar with the user's own rights may,
+/// wherever it is. An elevated one only below the user's profile folder: the folder's name comes from a file (or a
+/// registry value) any program of the user can write, and must not point an administrator's write at a folder the
+/// user could not write to. Compared by components, whatever the case; never a relative path or one with `..`.
+pub(crate) fn may_write_to(dir: &std::path::Path, elevated: bool, profile: Option<&std::path::Path>) -> bool {
+    use std::path::Component;
+    if !elevated {
+        return true;
+    }
+    let Some(profile) = profile else { return false };
+    let plain = |p: &std::path::Path| p.is_absolute() && p.components().all(|c| matches!(c, Component::Prefix(_) | Component::RootDir | Component::Normal(_)));
+    let parts = |p: &std::path::Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let (d, base) = (parts(dir), parts(profile));
+    plain(dir) && plain(profile) && base.len() >= 3 && d.len() > base.len() && d[..base.len()] == base[..]
+}
+
+#[test]
+fn an_elevated_bar_saves_pictures_only_below_the_users_profile() {
+    use std::path::Path;
+    let me = Some(Path::new(r"C:\Users\me"));
+    assert!(may_write_to(Path::new(r"C:\Windows\System32\x"), false, me)); // its own rights decide
+    assert!(may_write_to(Path::new(r"C:\Users\me\Pictures\Screenshots"), true, me));
+    assert!(may_write_to(Path::new(r"c:\users\ME\Shots"), true, me));
+    for no in [r"C:\Windows\System32\x", r"C:\Users\me", r"C:\Users\meow\Shots", r"C:\Users\me\..\..\Windows", r"Pictures", r"\\server\share\x", r"D:\Shots", r"C:\Users\me\.\..\x", ""] {
+        assert!(!may_write_to(Path::new(no), true, me), "{no}");
+    }
+    assert!(!may_write_to(Path::new(r"C:\Users\me\Shots"), true, None));
+    assert!(!may_write_to(Path::new(r"C:\x"), true, Some(Path::new(r"C:\"))));
+}
+
 /// The picture Edit opens: the saved file (`saved` is "" when none was kept), else the copy in the temp folder.
 pub(crate) fn edit_file(saved: Option<String>, temp: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     saved.filter(|p| !p.is_empty()).map(Into::into).or(temp)

@@ -76,7 +76,7 @@ pub(super) unsafe fn spinner(dc: HDC, b: RECT, color: u32, angle: f32) {
 
 pub(super) fn order_file() -> std::path::PathBuf {
     // the glass style's panel has places of two kinds, so its order is its own
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(if crate::mac() { r"WinRust\tiles-oxid.txt" } else { r"WinRust\tiles.txt" })
+    crate::trusted::appdata().join(if crate::mac() { r"WinRust\tiles-oxid.txt" } else { r"WinRust\tiles.txt" })
 }
 
 // ---------- the Control Center of the glass style ----------
@@ -191,8 +191,8 @@ pub(super) fn set_order(o: [u8; TILES as usize]) {
     ORDER.set(Some(o));
     ORDER_OXID.set(Some(crate::mac()));
     let f = order_file();
-    let _ = f.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(f, o.map(|i| i.to_string()).join(" "));
+    let _ = f.parent().map(crate::trusted::create_dir_all);
+    let _ = crate::trusted::write(f, o.map(|i| i.to_string()).join(" "));
 }
 
 /// Top left of grid place `p`, in unscaled pixels.

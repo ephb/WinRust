@@ -27,7 +27,9 @@ pub(crate) unsafe fn version_strings(exe: &str) -> Vec<String> {
                     let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
                     let (mut v, mut vn) = (null_mut(), 0u32);
                     if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && !v.is_null() && vn > 0 {
-                        let units: Vec<u16> = (0..vn as usize)
+                        // the length is the file's own claim: never read past the block the resource was loaded into
+                        let room = units_inside(buf.as_ptr() as usize, buf.len() * 2, v as usize);
+                        let units: Vec<u16> = (0..(vn as usize).min(room))
                             .map(|i| std::ptr::read_unaligned((v as *const u16).add(i)))
                             .take_while(|&c| c != 0)
                             .collect();
@@ -41,6 +43,22 @@ pub(crate) unsafe fn version_strings(exe: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// How many UTF-16 units can be read at address `at` without leaving the block of `len` bytes at `start`: 0 for an
+/// address outside it.
+fn units_inside(start: usize, len: usize, at: usize) -> usize {
+    if at < start || at - start >= len { 0 } else { (len - (at - start)) / 2 }
+}
+
+#[test]
+fn a_version_string_is_read_inside_its_block_only() {
+    assert_eq!(units_inside(1000, 100, 1000), 50);
+    assert_eq!(units_inside(1000, 100, 1090), 5);
+    assert_eq!(units_inside(1000, 100, 1099), 0);
+    assert_eq!(units_inside(1000, 100, 1100), 0);
+    assert_eq!(units_inside(1000, 100, 999), 0);
+    assert_eq!(units_inside(usize::MAX - 99, 100, usize::MAX - 1), 1); // at the very top of memory: no overflow
 }
 
 /// The names an exe gives itself: its file name and stem and its version strings. The Apps folder display name of an
@@ -111,7 +129,7 @@ pub(crate) unsafe fn save_pin_order() {
         let line = if k.0.is_empty() { std::path::Path::new(&wstr_of(&x.lnk)).file_name().unwrap_or_default().to_string_lossy().into_owned() } else { crate::pins::key_line(&k) };
         format!("{line}\n")
     }).collect());
-    let _ = std::fs::write(pin_order_file(), text);
+    let _ = crate::trusted::write(pin_order_file(), text);
 }
 
 /// What makes two pins the same app: the target exe and its arguments, or the app id of a Store app (no file target).
