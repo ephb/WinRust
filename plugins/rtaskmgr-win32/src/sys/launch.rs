@@ -133,11 +133,12 @@ fn expand(s: &str) -> String {
 // ---------- запуск с обычными правами ----------
 /// Запускает `cmdline` с токеном процесса-донора из нашего сеанса (sihost.exe: есть всегда и работает без повышения).
 /// Иначе программа, закрытая профилем и запущенная обратно отсюда, унаследовала бы права администратора.
+/// A donor whose own token is elevated is passed over: false then, and the caller starts the program another way.
 pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
     use winapi::um::{
         processthreadsapi::{OpenProcessToken, PROCESS_INFORMATION, ProcessIdToSessionId, STARTUPINFOW},
-        securitybaseapi::DuplicateTokenEx,
-        winnt::{SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, MAXIMUM_ALLOWED},
+        securitybaseapi::{DuplicateTokenEx, GetTokenInformation},
+        winnt::{SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenElevation, TokenPrimary, MAXIMUM_ALLOWED},
     };
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -155,8 +156,15 @@ pub fn run_unelevated(donors: &[u32], cmdline: &str) -> bool {
             if OpenProcessToken(h, TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &mut tok) == 0 {
                 return false;
             }
+            // The donor was picked by name from a list that is a moment old: a program of that name started "as
+            // administrator", or another one that got the number since, must not lend its rights. Fail closed.
+            let (mut raised, mut len) = (1u32, 0u32);
+            if GetTokenInformation(tok, TokenElevation, (&mut raised as *mut u32).cast(), size_of::<u32>() as u32, &mut len) == 0 || raised != 0 {
+                CloseHandle(tok);
+                return false;
+            }
             let mut prim: HANDLE = null_mut();
-            let dup = DuplicateTokenEx(tok, MAXIMUM_ALLOWED, null_mut(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
+            let dup =DuplicateTokenEx(tok, MAXIMUM_ALLOWED, null_mut(), SecurityImpersonation, TokenPrimary, &mut prim) != 0;
             CloseHandle(tok);
             if !dup {
                 return false;

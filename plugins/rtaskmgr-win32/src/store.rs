@@ -238,9 +238,12 @@ pub fn save(s: &Settings) {
         return;
     }
     // the unelevated instance keeps its own rules in settings.ini: they stay as they are, ours go to the trusted file
-    let own = read_text(&f).unwrap_or_default();
-    let _ = replace(&f, &(render(&Settings { rules: vec![], ..s.clone() }) + &rule_lines(&own)));
     crate::trusted::save_rules(&render_rules(&s.rules));
+    // a file that is there but could not be read (a link, too long) is left alone: written anew it would lose those rules
+    let own = read_text(&f);
+    if own.as_ref().err().is_none_or(|e| e.kind() == io::ErrorKind::NotFound) {
+        let _ = replace(&f, &(render(&Settings { rules: vec![], ..s.clone() }) + &rule_lines(&own.unwrap_or_default())));
+    }
 }
 
 /// The `rule=` lines of `text`, as they are.

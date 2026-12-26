@@ -125,10 +125,17 @@ fn debloat_exe() -> Option<PathBuf> {
 }
 
 /// The group's undo file is there and an administrator's (debloat writes it elevated): one any user could have put
-/// there does not show the group as on, and does not make an uninstall run `debloat --undo` for it.
+/// there does not show the group as on, and does not make an uninstall run `debloat --undo` for it. The folder has to
+/// be an administrators' one too (debloat makes it so): into a folder a user made, an administrator's file from
+/// elsewhere on the drive can simply be moved.
 fn debloat_applied(group: &str) -> bool {
-    winrust_common::secure::admin_owned(&program_data(), &Path::new("winrust-debloat").join(format!("undo-{group}.txt")))
+    let root = program_data();
+    let folder = winrust_common::secure::MachineDir { parent: &root, name: DEBLOAT_FOLDER, users_read: true, user_writable: &[] };
+    folder.trusted() && winrust_common::secure::admin_owned(&root, &Path::new(DEBLOAT_FOLDER).join(format!("undo-{group}.txt")))
 }
+
+/// `%ProgramData%\winrust-debloat`: where debloat.exe keeps its undo files.
+const DEBLOAT_FOLDER: &str = "winrust-debloat";
 
 fn is_profile(id: Id) -> bool {
     matches!(id, Id::Game | Id::Work)
