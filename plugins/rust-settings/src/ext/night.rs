@@ -29,8 +29,14 @@ pub fn set_night(k: u32) {
         sys::set_hkcu_dword(NIGHT, "LastKelvin", k);
         if let Ok(exe) = std::env::current_exe() {
             sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn();
+            if winrust_common::secure::elevated() {
+                // the helper stays for the whole session and follows values any program of the user can set: it gets
+                // the desktop user's rights, or is not started
+                let _ = winrust_common::launch::executable_args(&exe, &["--nightlight"]);
+            } else {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn();
+            }
         }
     } else {
         sys::set_hkcu_string(RUN, "WinRustNightLight", "");
@@ -82,13 +88,22 @@ pub(super) struct Base(pub(super) Vec<([u16; 32], Ramp)>);
 const BASE_ENTRY: usize = 32 + 3 * 256; // u16s
 
 impl Base {
+    /// In the profile of the account the helper runs as. A helper that was started elevated all the same touches the
+    /// file only through `secure`, which refuses a link in its place or in a folder on the way.
     fn file() -> Option<std::path::PathBuf> {
-        Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"WinRust\gamma-base.bin"))
+        Some(winrust_common::launch::local_app_data_dir()?.join(r"WinRust\gamma-base.bin"))
     }
 
     fn load() -> Base {
-        let bytes = Self::file().and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
-        Self::parse(&bytes)
+        const MAX: u64 = (BASE_ENTRY * 2 * 64) as u64; // 64 displays
+        let read = |f: std::path::PathBuf| {
+            if winrust_common::secure::elevated() {
+                winrust_common::secure::read(&f, MAX).ok()
+            } else {
+                std::fs::metadata(&f).is_ok_and(|m| m.is_file() && m.len() <= MAX).then(|| std::fs::read(&f).ok()).flatten()
+            }
+        };
+        Self::parse(&Self::file().and_then(read).unwrap_or_default())
     }
 
     pub(super) fn parse(bytes: &[u8]) -> Base {
@@ -112,8 +127,7 @@ impl Base {
         }
         self.0.push((*name, r));
         if let Some(f) = Self::file() {
-            let _ = f.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(f, self.bytes());
+            let _ = winrust_common::secure::user_write(&f, &self.bytes());
         }
         r
     }
@@ -243,7 +257,7 @@ pub fn night_helper() {
         displays.retain(|name, _| connected.contains(name));
         if k == 0 {
             // the calibration is back on screen: the next start reads it again
-            let _ = Base::file().map(std::fs::remove_file);
+            let _ = Base::file().map(|f| winrust_common::secure::user_remove_file(&f));
             return;
         }
         std::thread::sleep(Duration::from_millis(250));

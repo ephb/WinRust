@@ -12,7 +12,7 @@ fn order() -> Vec<bm::Entry> {
 
 fn save(entries: &[bm::Entry]) {
     if let Some(d) = appdata_dir() {
-        let _ = std::fs::write(d.join("topbar-barmenu.txt"), bm::serialize(entries));
+        let _ = winrust_common::secure::user_write(&d.join("topbar-barmenu.txt"), bm::serialize(entries).as_bytes());
     }
 }
 

@@ -55,6 +55,9 @@ fn approved_apply_args(version: &str) -> Option<String> {
 
 /// Applies a detected update silently in-place inside Settings (never opens `WinRust Updater.exe` GUI).
 pub(crate) fn run_winrust_apply(version: String) {
+    if super::winrust_updates::updates_off() {
+        return; // no elevated updater is started in a build without updates
+    }
     let Some(args) = approved_apply_args(&version) else {
         return;
     };
