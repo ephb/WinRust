@@ -240,7 +240,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::ops::{destructible, gigabytes, mount_point};
+    use super::ops::{destructible, drive_of, gigabytes, mount_point, system_drive};
     use super::size_text;
 
     #[test]
@@ -257,6 +257,11 @@ mod tests {
         assert_eq!(size_text(1536), "1.5 KB");
         assert_eq!(size_text(2 << 40), "2.0 TB");
         assert_eq!(mount_point(" d: ").as_deref(), Some("D:\\"));
+        assert_eq!(drive_of(r"d:\Windows").as_deref(), Some("D:"));
+        assert_eq!(drive_of(r"\\server\share"), None);
+        assert_eq!(drive_of(""), None);
+        // the drive Windows reports, whatever the SystemDrive variable says
+        assert_eq!(Some(system_drive()), drive_of(&winrust_common::launch::windows_dir()));
         for bad in ["", "a", "dd", "1", "ё"] {
             assert_eq!(mount_point(bad), None);
         }

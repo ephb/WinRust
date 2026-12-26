@@ -73,7 +73,7 @@ fn key_vk(k: &str) -> Option<u32> {
         return Some(0x60 + n);
     }
     if let Some(hex) = l.strip_prefix("0x") {
-        return u32::from_str_radix(hex, 16).ok().filter(|&v| (1..=0xFE).contains(&v) && !is_modifier_vk(v));
+        return u32::from_str_radix(hex, 16).ok().filter(|&v| (0x08..=0xFE).contains(&v) && !is_modifier_vk(v)); // below 8 are mouse buttons
     }
     match l.as_str() {
         "bksp" => return Some(0x08),
@@ -115,9 +115,10 @@ impl Shortcut {
     pub fn matches(self, mods: u32, vk: u32) -> bool {
         !self.is_none() && self.mods == (mods & 0xF) && self.vk == vk
     }
-    /// Whether a global hotkey may be this: a bare letter would be taken from every program.
+    /// Whether a global hotkey may be this: a bare letter would be taken from every program, and so would Shift with
+    /// a letter (every capital), so a typing key needs Win, Ctrl or Alt.
     pub fn valid_global(self) -> bool {
-        self.is_none() || self.mods != 0 || matches!(self.vk, 0x2C | 0x70..=0x87)
+        self.is_none() || self.mods & (MOD_WIN | MOD_CONTROL | MOD_ALT) != 0 || matches!(self.vk, 0x2C | 0x70..=0x87)
     }
     /// "Win+Shift+S" -> Some; "none" -> Some(NONE). A bare key is refused when `global`.
     pub fn parse(s: &str, global: bool) -> Option<Shortcut> {
@@ -177,7 +178,7 @@ impl Shortcut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::store::{migrate_legacy_launcher_hotkey, needs_seed, write_atomic};
+    use super::store::{migrate_legacy_launcher_hotkey, needs_seed, read_text, write_atomic};
     const A: u32 = MOD_ALT;
     const C: u32 = MOD_CONTROL;
     const S: u32 = MOD_SHIFT;
@@ -195,6 +196,12 @@ mod tests {
         assert_eq!(sc(0, 0x2C).format(), "PrtSc");
         assert_eq!(Shortcut::parse("none", true), Some(NONE));
         assert_eq!(Shortcut::parse("Q", true), None, "a bare letter cannot be global");
+        assert_eq!(Shortcut::parse("Shift+Q", true), None, "nor can a capital letter");
+        assert_eq!(Shortcut::parse("Shift+Enter", true), None);
+        assert_eq!(Shortcut::parse("Shift+Q", false), Some(sc(S, 0x51)));
+        assert_eq!(Shortcut::parse("Shift+F5", true), Some(sc(S, 0x74)));
+        assert_eq!(Shortcut::parse("Ctrl+Shift+Q", true), Some(sc(C | S, 0x51)));
+        assert_eq!(Shortcut::parse("Ctrl+0x01", false), None, "a mouse button is not a key");
         assert_eq!(Shortcut::parse("Q", false), Some(sc(0, 0x51)));
         assert_eq!(Shortcut::parse("-", true), Some(NONE));
         assert_eq!(Shortcut::parse(&sc(0, 0xBD).format(), false), Some(sc(0, 0xBD)), "a bare minus is a key");
@@ -257,6 +264,9 @@ mod tests {
 
     #[test]
     fn migrates_legacy_launcher_hotkey_once() {
+        if crate::secure::elevated() {
+            return; // an elevated program leaves the migration to the launcher
+        }
         let base = std::env::temp_dir().join(format!("winrust-hotkey-mig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
@@ -307,6 +317,14 @@ mod tests {
         std::fs::write(&shortcuts, other).unwrap();
         std::fs::write(&legacy, "Ctrl+Alt+Space\n").unwrap();
         migrate_legacy_launcher_hotkey(&shortcuts, &legacy);
+        // too long to be a shortcut file: not read, so not replaced either
+        let long = base.join("long.txt");
+        std::fs::write(&long, vec![b'#'; 64 * 1024 + 1]).unwrap();
+        assert!(read_text(&long).is_err());
+        assert!(read_text(&base).is_err(), "a folder is not a file");
+        assert_eq!(read_text(&base.join("none.txt")).unwrap(), "");
+        migrate_legacy_launcher_hotkey(&long, &legacy);
+        assert_eq!(std::fs::metadata(&long).unwrap().len(), 64 * 1024 + 1);
         let (left, legacy_left) = (std::fs::read(&shortcuts).unwrap(), legacy.exists());
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(left, other);

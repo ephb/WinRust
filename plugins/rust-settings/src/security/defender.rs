@@ -85,7 +85,7 @@ pub(super) fn read_threats() {
     }
     std::thread::spawn(|| {
         use std::os::windows::process::CommandExt;
-        let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\wevtutil.exe");
+        let exe = winrust_common::launch::system_program("wevtutil.exe");
         let args = ["qe", "Microsoft-Windows-Windows Defender/Operational", "/q:*[System[(EventID=1116 or EventID=1117)]]", "/c:100", "/rd:true", "/f:xml", "/uni:true"];
         let xml = std::process::Command::new(exe).args(args).creation_flags(NO_WINDOW).output().map_or_else(|_| vec![], |o| o.stdout);
         let wide: Vec<u16> = xml.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
@@ -183,6 +183,9 @@ pub(crate) fn add_exclusion(path: String) {
     if !valid_exclusion(&path) {
         return;
     }
+    if !super::ops::valid_new_exclusion(&path) {
+        return note(blocked_text()); // a whole drive or a pattern: said before UAC is asked for nothing
+    }
     dispatch_op(
         SecOp::AddExclusion(path),
         t!("Исключение добавлено", "Exclusion added", ja: "除外を追加しました", pt: "Exclusão adicionada", zh: "已添加排除项", es: "Exclusión añadida", de: "Ausschluss hinzugefügt", fr: "Exclusion ajoutée", tr: "Dışlama eklendi", tw: "已新增排除項目", ko: "제외 항목이 추가됨", uk: "Виключення додано").into(),
@@ -202,6 +205,12 @@ pub(crate) fn remove_exclusion(path: String) {
 }
 
 
+/// Defender's command-line tool in Program Files, as Windows reports that folder: the `ProgramFiles` variable is the
+/// user's to set, and one of the two starts below asks for administrator rights.
+fn mp_cmd_run() -> std::path::PathBuf {
+    std::path::PathBuf::from(winrust_common::launch::program_files_dir()).join(r"Windows Defender\MpCmdRun.exe")
+}
+
 /// Puts a quarantined file back. Defender allows that to an administrator only, so this asks through UAC.
 pub(crate) fn restore(path: String) {
     std::thread::spawn(move || {
@@ -210,14 +219,15 @@ pub(crate) fn restore(path: String) {
             System::Threading::{INFINITE, WaitForSingleObject},
             UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
         };
-        let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"Windows Defender\MpCmdRun.exe");
-        let (verb, exe, args) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&format!("-Restore -FilePath {}", quote_win_arg(&path))));
+        let exe = mp_cmd_run();
+        let (verb, exe_w, args) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&format!("-Restore -FilePath {}", quote_win_arg(&path))));
         let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
         info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
         info.fMask = SEE_MASK_NOCLOSEPROCESS;
-        (info.lpVerb, info.lpFile, info.lpParameters) = (verb.as_ptr(), exe.as_ptr(), args.as_ptr());
+        (info.lpVerb, info.lpFile, info.lpParameters) = (verb.as_ptr(), exe_w.as_ptr(), args.as_ptr());
         unsafe {
-            if ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null() {
+            // only the file in Windows' own folder is put before UAC, never a name the shell would search for
+            if exe.is_file() && ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null() {
                 WaitForSingleObject(info.hProcess, INFINITE);
                 CloseHandle(info.hProcess);
             }
@@ -234,8 +244,7 @@ pub(crate) fn defender(args: Vec<String>) {
     }
     std::thread::spawn(move || {
         use std::os::windows::process::CommandExt;
-        let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"Windows Defender\MpCmdRun.exe");
-        let ok = std::process::Command::new(exe).args(&args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
+        let ok = std::process::Command::new(mp_cmd_run()).args(&args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
         BUSY.store(false, SeqCst);
         forget();
         note(match (ok, args[0].as_str()) {

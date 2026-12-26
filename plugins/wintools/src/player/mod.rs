@@ -130,6 +130,14 @@ mod tests {
         assert_eq!(neighbour(&all, 0, -1), Some(f("c.txt")));
         assert_eq!(neighbour(&[], 0, 1), None);
         assert_eq!(m3u("#EXTM3U\r\na.mp3\r\nhttp://x/y\r\n", &f("d")), [f("d").join("a.mp3")]);
+        // a file on another computer would sign the user in there: only the list's own share counts
+        let local = f(r"C:\music");
+        assert_eq!(m3u("\\\\evil\\s\\a.mp3\n//evil/s/b.mp3\n\\\\?\\UNC\\evil\\s\\c.mp3\nd.mp3\nD:\\e.mp3\n", &local), [local.join("d.mp3"), f(r"D:\e.mp3")]);
+        let share = f(r"\\nas\media\lists");
+        assert_eq!(m3u("\\\\NAS\\Media\\a.mp3\n\\\\nas\\other\\b.mp3\n\\\\evil\\media\\c.mp3\n", &share), [f(r"\\NAS\Media\a.mp3")]);
+        assert_eq!(super::playlist::remote(r"\\?\C:\x"), None);
+        assert_eq!(super::playlist::remote(r"C:\x"), None);
+        assert_eq!(super::playlist::remote(r"\\Srv\Share\x").as_deref(), Some(r"srv\share"));
         assert_eq!(clock(3723 * TICKS), "1:02:03");
     }
 

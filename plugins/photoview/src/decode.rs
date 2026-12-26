@@ -11,7 +11,20 @@ pub struct Img {
     pub bgra: Vec<u8>,
 }
 
-const MAX_PIXELS: u64 = 250_000_000; // 1 GB of pixels, past any camera; also keeps w * 4 and i32 sizes from overflowing
+const MAX_PIXELS: u64 = 150_000_000; // 600 MB of pixels, past any camera; also keeps w * 4 and i32 sizes from overflowing
+
+/// `len` zero bytes, or None when there is no memory for them: the release build would end the program on a failed
+/// allocation, and a small file can ask for hundreds of megabytes.
+fn zeroed(len: usize) -> Option<Vec<u8>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).ok()?;
+    v.resize(len, 0);
+    Some(v)
+}
+
+fn too_large() -> Error {
+    Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY)
+}
 
 /// Call once on every thread that decodes.
 pub fn com_init() {
@@ -56,6 +69,12 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let dec = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
         let frame = dec.GetFrame(0)?;
+        // before any pixel is converted: a picture past the limit is refused by its header alone
+        let (mut fw, mut fh) = (0u32, 0u32);
+        frame.GetSize(&mut fw, &mut fh)?;
+        if fw as u64 * fh as u64 > MAX_PIXELS {
+            return Err(too_large());
+        }
         let orientation = frame
             .GetMetadataQueryReader()
             .and_then(|q| {
@@ -78,10 +97,9 @@ pub fn decode(path: &str, bg: [u8; 3]) -> Result<Img> {
         let (mut w, mut h) = (0u32, 0u32);
         src.GetSize(&mut w, &mut h)?;
         if w as u64 * h as u64 > MAX_PIXELS {
-            // the release build aborts on a failed allocation: refuse instead
-            return Err(Error::from_hresult(windows::Win32::Foundation::E_OUTOFMEMORY));
+            return Err(too_large());
         }
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        let mut bgra = zeroed(w as usize * h as usize * 4).ok_or_else(too_large)?;
         src.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
         composite_over(&mut bgra, bg);
         Ok(Img { w: w as i32, h: h as i32, bgra })
@@ -154,9 +172,10 @@ pub fn scaled(img: &Img, w: i32, h: i32) -> Option<Vec<u8>> {
 }
 
 /// `img` turned a quarter clockwise (`cw`) or counter-clockwise: for a photo the camera saved the wrong way up.
-pub fn turned(img: &Img, cw: bool) -> Img {
+/// None when there is no memory for the second copy.
+pub fn turned(img: &Img, cw: bool) -> Option<Img> {
     let (w, h) = (img.w as usize, img.h as usize);
-    let mut out = vec![0u8; img.bgra.len()];
+    let mut out = zeroed(img.bgra.len())?;
     // Read four scanlines together to write four adjacent pixels per destination row.
     let src = img.bgra.as_chunks::<4>().0;
     let dst = out.as_chunks_mut::<4>().0;
@@ -178,7 +197,7 @@ pub fn turned(img: &Img, cw: bool) -> Img {
             dst[ny * h + nx] = src[y * w + x];
         }
     }
-    Img { w: img.h, h: img.w, bgra: out }
+    Some(Img { w: img.h, h: img.w, bgra: out })
 }
 
 #[cfg(test)]
@@ -282,7 +301,7 @@ mod tests {
         let bgra = (0..w * h).flat_map(|i| [i as u8, (i >> 8) as u8, 42, 255]).collect();
         let img = Img { w, h, bgra };
         for cw in [true, false] {
-            let rotated = turned(&img, cw);
+            let rotated = turned(&img, cw).unwrap();
             assert_eq!((rotated.w, rotated.h), (h, w));
             for (i, pixel) in rotated.bgra.chunks_exact(4).enumerate() {
                 let (x, y) = (i as i32 % h, i as i32 / h);
@@ -293,15 +312,22 @@ mod tests {
     }
 
     #[test]
+    fn memory_that_is_not_there_is_an_error_not_the_end_of_the_program() {
+        assert_eq!(zeroed(8).as_deref(), Some(&[0u8; 8][..]));
+        assert!(zeroed(usize::MAX / 2).is_none());
+        assert!(MAX_PIXELS * 4 <= u32::MAX as u64, "a row's byte count and the buffer size fit WIC's 32-bit arguments");
+    }
+
+    #[test]
     fn a_quarter_turn_moves_the_corners() {
         let px = |v: u8| [v, v, v, 255];
         let img = Img { w: 2, h: 1, bgra: [px(1), px(2)].concat() }; // one row: 1 2
-        let cw = turned(&img, true);
+        let cw = turned(&img, true).unwrap();
         assert_eq!((cw.w, cw.h), (1, 2));
         assert_eq!(cw.bgra, [px(1), px(2)].concat()); // turned right, the row stands up: 1 on top
-        let ccw = turned(&img, false);
+        let ccw = turned(&img, false).unwrap();
         assert_eq!(ccw.bgra, [px(2), px(1)].concat()); // turned left: 2 on top
-        let back = turned(&cw, false);
+        let back = turned(&cw, false).unwrap();
         assert_eq!((back.w, back.h), (2, 1));
         assert_eq!(back.bgra, img.bgra);
     }

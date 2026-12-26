@@ -14,6 +14,17 @@ pub(super) struct WrCheck {
 
 pub(super) static WR_CHECK: std::sync::Mutex<Option<WrCheck>> = std::sync::Mutex::new(None);
 
+/// Updates are switched off in this build (`install::UPDATES_ENABLED`): nothing is checked, downloaded or installed
+/// from here, no elevated updater is started, and what `update-state.txt` says is not shown.
+pub(super) fn updates_off() -> bool {
+    !winrust_common::install::UPDATES_ENABLED
+}
+
+/// A note from `update-state.txt` as a status text: one line of printable characters, not longer than a row shows.
+fn plain_note(note: &str) -> String {
+    note.chars().filter(|c| !c.is_control()).take(160).collect()
+}
+
 fn localize_saved_note(note: &str) -> String {
     if note.is_empty() {
         String::new()
@@ -22,7 +33,7 @@ fn localize_saved_note(note: &str) -> String {
     } else if let Some(v) = note.strip_prefix("Update available: ") {
         tf!("Доступно обновление: {v}", "Update available: {v}", ja: "利用可能な更新: {v}", pt: "Atualização disponível: {v}", zh: "有可用更新：{v}", es: "Actualización disponible: {v}", de: "Update verfügbar: {v}", fr: "Mise à jour disponible : {v}", tr: "Güncelleme mevcut: {v}", tw: "有可用更新：{v}", ko: "업데이트 가능: {v}", uk: "Доступне оновлення: {v}")
     } else {
-        note.to_string()
+        plain_note(note)
     }
 }
 
@@ -39,6 +50,9 @@ pub(super) fn current_wr_state() -> WrCheck {
     if let Some(c) = WR_CHECK.lock().unwrap().clone() {
         return c;
     }
+    if updates_off() {
+        return WrCheck { note: winrust_common::install::updates_disabled(), ..Default::default() };
+    }
     let (_ts, raw_latest, raw_note) = winrust_common::install::read_update_state();
     let latest = filter_latest_version(raw_latest, winrust_common::install::installed_version().as_deref());
     let note = if latest.is_none() && raw_note.starts_with("Update available:") {
@@ -51,7 +65,7 @@ pub(super) fn current_wr_state() -> WrCheck {
 
 /// Automatically checks once when entering the WinRust Updates page if no previous check has been recorded yet.
 pub(crate) fn maybe_auto_check_winrust() {
-    if WR_CHECK.lock().unwrap().is_some() {
+    if updates_off() || WR_CHECK.lock().unwrap().is_some() {
         return;
     }
     let (checked, latest, note) = winrust_common::install::read_update_state();
@@ -61,6 +75,9 @@ pub(crate) fn maybe_auto_check_winrust() {
 }
 
 pub(crate) fn check_winrust_unelevated() {
+    if updates_off() {
+        return ping(); // the Status row says so
+    }
     let known = current_wr_state().latest.filter(|v| winrust_common::install::parse_ver(v).is_some());
     {
         let mut g = WR_CHECK.lock().unwrap();
@@ -141,7 +158,8 @@ pub(crate) fn winrust_update_rows() -> Vec<Row> {
     if let Some(label) = &st.prog_label {
         rows.push(Row::Progress(label.clone(), st.prog_pct));
     }
-    rows.push(Row::Switch(
+    let on = !updates_off();
+    if on { rows.push(Row::Switch(
         t!("Автообновление (при запуске и раз в час при сети)", "Auto-update (at boot and hourly when online)", ja: "自動更新 (起動時とオンライン時に1時間ごと)", pt: "Atualização automática (ao iniciar e a cada hora online)", zh: "自动更新（启动时及联网后每小时）", es: "Actualización automática (al iniciar y cada hora con conexión)", de: "Auto-Update (beim Start und stündlich bei Verbindung)", fr: "Mise à jour auto (au démarrage et toutes les heures en ligne)", tr: "Otomatik güncelleme (açılışta ve çevrimiçiyken saatlik)", tw: "自動更新（開機時及連線後每小時）", ko: "자동 업데이트 (부팅 시 및 온라인 상태일 때 매시간)", uk: "Автооновлення (під час запуску та щогодини за наявності мережі)").into(),
         winrust_autoupdate_on,
         Op::WinRustAutoUpdate,
@@ -150,14 +168,14 @@ pub(crate) fn winrust_update_rows() -> Vec<Row> {
         t!("Только уведомлять (спрашивать перед установкой)", "Notify only (ask before installing)", ja: "通知のみ (インストール前に確認)", pt: "Apenas notificar (perguntar antes de instalar)", zh: "仅通知（安装前询问）", es: "Solo notificar (preguntar antes de instalar)", de: "Nur benachrichtigen (vor Installation fragen)", fr: "Notifier seulement (demander avant d’installer)", tr: "Yalnızca bildir (yüklemeden önce sor)", tw: "僅通知（安裝前詢問）", ko: "알림만 표시 (설치 전 확인)", uk: "Лише сповіщати (питати перед встановленням)").into(),
         winrust_notify_only_on,
         Op::WinRustNotifyOnly,
-    ));
+    )); }
     if !st.busy {
-        rows.push(Row::Item(
+        if on { rows.push(Row::Item(
             t!("Проверить обновления WinRust", "Check for WinRust updates", ja: "WinRust の更新を確認", pt: "Procurar atualizações do WinRust", zh: "检查 WinRust 更新", es: "Buscar actualizaciones de WinRust", de: "Nach WinRust-Updates suchen", fr: "Rechercher des mises à jour de WinRust", tr: "WinRust güncellemelerini denetle", tw: "檢查 WinRust 更新", ko: "WinRust 업데이트 확인", uk: "Перевірити оновлення WinRust").into(),
             String::new(),
             Cmd::WinRustUpdate,
-        ));
-        if let Some(v) = st.latest.as_deref().filter(|v| winrust_common::install::parse_ver(v).is_some()) {
+        )); }
+        if let Some(v) = st.latest.as_deref().filter(|v| on && winrust_common::install::parse_ver(v).is_some()) {
             rows.push(Row::Item(
                 tf!("Обновить сейчас ({v})", "Update now ({v})", ja: "今すぐ更新 ({v})", pt: "Atualizar agora ({v})", zh: "立即更新 ({v})", es: "Actualizar ahora ({v})", de: "Jetzt aktualisieren ({v})", fr: "Mettre à jour maintenant ({v})", tr: "Şimdi güncelle ({v})", tw: "立即更新 ({v})", ko: "지금 업데이트 ({v})", uk: "Оновити зараз ({v})"),
                 String::new(),
@@ -219,6 +237,9 @@ pub(crate) fn winrust_autoupdate_on() -> Option<bool> {
 }
 
 pub(crate) fn set_winrust_autoupdate(on: bool) {
+    if updates_off() {
+        return;
+    }
     run_winrust(if on { "autoupdate on" } else { "autoupdate off" });
 }
 
@@ -227,6 +248,9 @@ pub(crate) fn winrust_notify_only_on() -> Option<bool> {
 }
 
 pub(crate) fn set_winrust_notify_only(on: bool) {
+    if updates_off() {
+        return;
+    }
     run_winrust(if on { "autoupdate notify on" } else { "autoupdate notify off" });
 }
 
@@ -243,6 +267,28 @@ mod tests {
         assert_eq!(filter_latest_version(Some("v0.9.0".into()), None).as_deref(), Some("v0.9.0"));
         assert_eq!(filter_latest_version(Some("0.9.0".into()), Some("-")).as_deref(), Some("0.9.0"));
         assert_eq!(filter_latest_version(None, Some("v0.8.9")), None);
+    }
+
+    #[test]
+    fn a_build_without_updates_offers_none_and_says_so() {
+        if !updates_off() {
+            return;
+        }
+        *WR_CHECK.lock().unwrap() = None;
+        let st = current_wr_state();
+        assert!(st.latest.is_none() && !st.busy && st.note == winrust_common::install::updates_disabled());
+        check_winrust_unelevated();
+        maybe_auto_check_winrust();
+        assert!(WR_CHECK.lock().unwrap().is_none(), "no check was started");
+        let rows = winrust_update_rows();
+        assert!(!rows.iter().any(|r| matches!(r, Row::Switch(..))), "no auto-update switches");
+        assert!(!rows.iter().any(|r| matches!(r, Row::Item(_, _, Cmd::WinRustUpdate | Cmd::WinRustApply(_)))), "nothing to check or install");
+    }
+
+    #[test]
+    fn a_saved_note_is_shown_as_one_short_plain_line() {
+        assert_eq!(plain_note("Update failed:\r\n\trun fix.cmd\u{7}"), "Update failed:run fix.cmd");
+        assert_eq!(plain_note(&"x".repeat(500)).len(), 160);
     }
 
     #[test]

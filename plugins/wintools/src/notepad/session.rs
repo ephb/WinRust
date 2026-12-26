@@ -62,8 +62,14 @@ pub(super) fn claim_session_owner() -> Option<SessionLock> {
     Some(SessionLock(h))
 }
 
+/// No session for a Notepad that runs as administrator: the folder is the user's, so every unelevated program can
+/// write a session into it (a tab with any path and text, ready to be saved with administrator rights), and the
+/// copies of what an administrator opened would land where those programs read them.
 fn session_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("WinRust").join("notepad-session"))
+    if winrust_common::secure::elevated() {
+        return None;
+    }
+    crate::userdata::file("notepad-session")
 }
 
 pub(super) fn enabled() -> bool {

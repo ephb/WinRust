@@ -17,11 +17,21 @@ fn shown() -> Option<PathBuf> {
     APP.with_borrow(|a| a.files.get(a.idx).filter(|_| a.note != "...").cloned())
 }
 
-/// Moves the current file to the Recycle Bin (Explorer asks first) and shows the next picture.
+/// The list SHFileOperation takes: the path exactly as the file system has it (a name need not be valid UTF-16, and a
+/// changed name would be another file), ended by a double NUL.
+pub(crate) fn delete_list(p: &Path) -> Vec<u16> {
+    p.as_os_str().encode_wide().chain([0, 0]).collect()
+}
+
+/// Moves the current file to the Recycle Bin and shows the next picture. Windows asks before that only when its
+/// "display delete confirmation" setting is on, which it is not by default; a key held down deletes one picture
+/// (`allow_key_event`). Only a file goes: a folder that happens to be named like a picture stays.
 pub(crate) fn delete_current(hwnd: HWND) {
     let Some(p) = shown() else { return };
-    let mut from = wide(&p.to_string_lossy());
-    from.push(0); // the list ends with a double NUL
+    if !std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
+        return;
+    }
+    let from = delete_list(&p);
     let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
     (op.hwnd, op.wFunc, op.pFrom, op.fFlags) = (hwnd, FO_DELETE, from.as_ptr(), FOF_ALLOWUNDO as u16);
     if unsafe { SHFileOperationW(&mut op) } == 0 && op.fAnyOperationsAborted == 0 {
@@ -148,6 +158,28 @@ fn dib(i: &Img) -> ([u8; size_of::<BITMAPINFOHEADER>()], Vec<&[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_file_to_delete_is_named_exactly_as_it_is() {
+        use std::os::windows::ffi::OsStringExt;
+        assert_eq!(delete_list(Path::new(r"C:\é.png")), "C:\\é.png\0\0".encode_utf16().collect::<Vec<_>>());
+        // half a surrogate pair is a legal file name: it must not turn into U+FFFD, the name of another file
+        let odd: Vec<u16> = "C:\\a".encode_utf16().chain([0xD800]).chain(".jpg".encode_utf16()).collect();
+        let list = delete_list(Path::new(&std::ffi::OsString::from_wide(&odd)));
+        assert_eq!(list, [&odd[..], &[0, 0]].concat());
+        assert!(!list.contains(&0xFFFD));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_picture_is_not_in_the_album() {
+        let dir = std::env::temp_dir().join(format!("photoview-album-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("holiday.jpg")).unwrap();
+        std::fs::write(dir.join("real.jpg"), b"x").unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(crate::is_file_entry).map(|e| e.file_name()).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, ["real.jpg"]);
+    }
 
     #[test]
     fn a_copied_file_is_a_list_of_one_path() {

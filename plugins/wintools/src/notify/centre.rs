@@ -1,4 +1,4 @@
-use super::history::{Entry, entries, history, now, open_target, yesterday};
+use super::history::{Entry, HISTORY_MAX, entries, history, now, open_target, yesterday};
 use crate::{
     anim,
     draw::{self, Font},
@@ -91,7 +91,7 @@ pub(super) fn draw_entry(d: &DRAWITEMSTRUCT) {
 }
 
 pub(super) fn load(h: HWND) {
-    let all = history().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let all = history().and_then(|p| crate::userdata::read(&p, 2 * HISTORY_MAX)).unwrap_or_default();
     let today = now()[..10].to_string();
     let list = LIST.get() as HWND;
     // the window came to the front and nothing is new: the list stays under the pointer as it is
@@ -188,7 +188,7 @@ pub(super) unsafe extern "system" fn centre_proc(h: HWND, msg: u32, wp: WPARAM, 
             1 => toggle_quiet(h),
             2 if !ENTRIES.with_borrow(Vec::is_empty) && confirm(h, t!("Удалить все уведомления?", "Delete all notifications?", tw: "要刪除所有通知嗎？", uk: "Видалити всі сповіщення?", es: "¿Eliminar todas las notificaciones?", fr: "Supprimer toutes les notifications ?", de: "Alle Benachrichtigungen löschen?", tr: "Tüm bildirimler silinsin mi?")) => {
                 if let Some(p) = history() {
-                    let _ = std::fs::remove_file(p);
+                    let _ = crate::userdata::remove(&p);
                 }
                 load(h);
             }

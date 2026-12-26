@@ -96,13 +96,5 @@ pub(crate) fn start(req: ScanReq, deliver: fn(ScanReq, ScanResult)) {
     });
 }
 
-/// Boxes `payload` and passes its raw pointer to `post`, reclaiming it if `post` fails (`false`).
-pub(crate) fn post_or_drop<T>(payload: T, post: impl FnOnce(*mut T) -> bool) -> bool {
-    let ptr = Box::into_raw(Box::new(payload));
-    if post(ptr) {
-        true
-    } else {
-        drop(unsafe { Box::from_raw(ptr) });
-        false
-    }
-}
+/// The scan results on their way to the window (see `sent.rs`).
+pub(crate) static DONE: crate::sent::Sent<ScanResult> = crate::sent::Sent::new();

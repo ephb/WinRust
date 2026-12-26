@@ -201,6 +201,14 @@ mod tests {
         assert_eq!(parse_op(&s(&["mp-u8", "samples", "3"])), Some(SecOp::MpU8 { prop: "SubmitSamplesConsent", value: 3 }));
         assert_eq!(parse_op(&s(&["excl-add", r"C:\Dev Folder"])), Some(SecOp::AddExclusion(r"C:\Dev Folder".into())));
         assert_eq!(parse_op(&s(&["excl-add", ""])), None);
+        // not a whole drive, a pattern, a variable, a relative or network path: that would switch the protection off
+        for bad in [r"C:\", "C:", r"c:\\", r"C:\.", r"C:\..", r"C:\Users\..", r"C:\*", r"C:\Users\*\x", r"C:\a?", r"%SystemDrive%\x", r"C:\%TEMP%", r"\\srv\share\x", r"Dev\x", r"\Windows", "*.exe", "C:/Windows", r"C:\a:b", "C:\\x\ny"] {
+            assert_eq!(parse_op(&s(&["excl-add", bad])), None, "{bad:?}");
+        }
+        assert_eq!(parse_op(&s(&["excl-add", r"D:\Games\Some Game"])), Some(SecOp::AddExclusion(r"D:\Games\Some Game".into())));
+        // taking an exclusion away is never refused for its form
+        assert_eq!(parse_op(&s(&["excl-rm", r"C:\"])), Some(SecOp::RemoveExclusion(r"C:\".into())));
+        assert_eq!(parse_op(&s(&["excl-rm", r"C:\*"])), Some(SecOp::RemoveExclusion(r"C:\*".into())));
         assert_eq!(parse_op(&s(&["excl-rm", "bad\npath"])), None);
     }
 

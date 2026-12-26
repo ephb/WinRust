@@ -48,6 +48,21 @@ pub(super) fn valid_exclusion(p: &str) -> bool {
     !t.is_empty() && t.len() <= 512 && !t.chars().any(|c| c.is_control())
 }
 
+/// A folder or file Defender may be told to skip: a full path on a drive, below its root, with no pattern or variable
+/// in it. Skipping `C:\` or `*` switches the protection off in all but name, and the UAC prompt of this helper does not
+/// say what it was asked to do. Removing an exclusion stays as free as before.
+pub(super) fn valid_new_exclusion(p: &str) -> bool {
+    let t = p.trim();
+    let b = t.as_bytes();
+    let on_drive = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    valid_exclusion(t)
+        && on_drive
+        && !t.contains(['*', '?', '%', '"', '<', '>', '|', '/'])
+        && !t[2..].contains(':')
+        && t[3..].split('\\').any(|part| !part.trim_matches(['.', ' ']).is_empty())
+        && !t.split('\\').any(|part| part == ".." || part == ".")
+}
+
 pub(super) fn parse_op(args: &[String]) -> Option<SecOp> {
     let bit = |s: &str| match s { "0" => Some(false), "1" => Some(true), _ => None };
     match args {
@@ -63,7 +78,7 @@ pub(super) fn parse_op(args: &[String]) -> Option<SecOp> {
             let value: u8 = val.parse().ok().filter(|&v| v <= max)?;
             Some(SecOp::MpU8 { prop, value })
         }
-        [cmd, path] if cmd == "excl-add" && valid_exclusion(path) => Some(SecOp::AddExclusion(path.trim().to_string())),
+        [cmd, path] if cmd == "excl-add" && valid_new_exclusion(path) => Some(SecOp::AddExclusion(path.trim().to_string())),
         [cmd, path] if cmd == "excl-rm" && valid_exclusion(path) => Some(SecOp::RemoveExclusion(path.trim().to_string())),
         _ => None,
     }
@@ -206,7 +221,7 @@ pub(super) fn apply_op(op: &SecOp) -> bool {
         SecOp::MemoryIntegrity(on) => sys::set_hklm_dword(HVCI_KEY, "Enabled", u32::from(*on)),
         SecOp::MpBool { prop, value } => wmi_set_mp_bool(prop, *value),
         SecOp::MpU8 { prop, value } => wmi_set_mp_u8(prop, *value),
-        SecOp::AddExclusion(path) => wmi_mp_exclusion(true, path),
+        SecOp::AddExclusion(path) => valid_new_exclusion(path) && std::path::Path::new(path).exists() && wmi_mp_exclusion(true, path),
         SecOp::RemoveExclusion(path) => wmi_mp_exclusion(false, path),
     }
 }

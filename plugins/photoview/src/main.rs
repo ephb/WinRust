@@ -14,6 +14,7 @@ mod frame;
 mod full;
 mod menu;
 mod render;
+mod sent;
 mod wndproc;
 use std::{
     cell::RefCell,
@@ -29,8 +30,12 @@ use windows_sys::Win32::{
 };
 
 pub const EXTS: [&str; 11] = winrust_common::assoc::PV_EXTS;
-pub(crate) const WM_IMG: u32 = WM_APP + 1; // lparam = Box<(u32, Result<Img, String>)>
-pub(crate) const WM_SCALED: u32 = WM_APP + 2; // lparam = Box<(u32, cache::ScaleKey, Vec<u8>)>
+pub(crate) const WM_IMG: u32 = WM_APP + 1; // lparam = a picture sent through `DECODED`
+pub(crate) const WM_SCALED: u32 = WM_APP + 2; // lparam = a scaled copy sent through `SCALED`
+/// What the worker threads have on their way to the window (see `sent.rs`): (generation, the decoded picture).
+pub(crate) static DECODED: sent::Sent<(u32, Result<decode::Img, String>)> = sent::Sent::new();
+/// (scale generation, what was scaled, the pixels).
+pub(crate) static SCALED: sent::Sent<(u32, cache::ScaleKey, Vec<u8>)> = sent::Sent::new();
 pub(crate) const TIMER_HQ: usize = 1;
 pub(crate) const HQ_DELAY_MS: u32 = 80;
 pub(crate) const FULL_SCALE_MAX_PIXELS: i64 = 4_000_000; // <= 16 MB caches full downscaled copy for instant panning
@@ -69,12 +74,18 @@ pub(crate) fn is_pic(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// A file, or a link that leads to one; not a folder and not a link to a folder.
+pub(crate) fn is_file_entry(e: &std::fs::DirEntry) -> bool {
+    e.file_type().is_ok_and(|t| t.is_file() || (t.is_symlink() && std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())))
+}
+
 pub(crate) fn open(hwnd: HWND, path: &Path) {
     // a bare name from a command line: it has no folder to list, and the Recycle Bin takes full paths only
     let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let folder = path.is_dir(); // dropped, or given on the command line: its first picture is shown
     let Some(dir) = (if folder { Some(path.as_path()) } else { path.parent() }) else { return };
-    let mut files = album::sorted(std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_pic(p)));
+    // only files: a folder named like a picture is not one, and Delete would send it and all in it to the Recycle Bin
+    let mut files = album::sorted(std::fs::read_dir(dir).into_iter().flatten().flatten().filter(is_file_entry).map(|e| e.path()).filter(|p| is_pic(p)));
     let idx = album::index_of(&files, path.as_os_str()).unwrap_or_else(|| {
         if !folder {
             files.insert(0, path.to_path_buf());
@@ -123,7 +134,9 @@ pub(crate) fn start_decode(hwnd: HWND) {
     std::thread::spawn(move || {
         decode::com_init();
         let r = decode::decode(&path.to_string_lossy(), BG).map_err(|e| e.message());
-        unsafe { PostMessageW(h as HWND, WM_IMG, 0, Box::into_raw(Box::new((g, r))) as isize) };
+        if !DECODED.send((g, r), |lp| unsafe { PostMessageW(h as HWND, WM_IMG, 0, lp) != 0 }) {
+            DECODING.fetch_sub(1, Relaxed); // the window is gone: nobody takes it off the count
+        }
     });
 }
 

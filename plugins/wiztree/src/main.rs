@@ -8,6 +8,7 @@
 // (extension records found in the MFT are merged; data outside the read MFT range can be missed).
 mod layout;
 mod scan;
+mod sent;
 mod ui;
 
 use std::ptr::{null, null_mut};
@@ -59,7 +60,7 @@ fn explorer_is_shell() -> bool {
 
 /// Explorer starts programs without arguments: the copy it starts finds them here (written a moment before).
 fn note_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|l| std::path::PathBuf::from(l).join(r"WinRust\disk-start.txt"))
+    winrust_common::launch::local_app_data_dir().map(|l| l.join(r"WinRust\disk-start.txt"))
 }
 
 fn take_note() -> Option<Vec<String>> {
@@ -72,8 +73,14 @@ fn take_note() -> Option<Vec<String>> {
 
 fn main() {
     unsafe {
+        let elevated = winrust_common::secure::elevated();
+        if elevated {
+            winrust_common::secure::system_dlls_only(); // as administrator no library comes from a folder a user can write to
+        }
         let mut args: Vec<String> = winrust_common::launch::args().skip(1).collect();
-        if args.is_empty() {
+        // The note is how the unelevated copy Explorer starts finds its arguments. A copy that already has administrator
+        // rights never reads or deletes it: the folder is the user's, and what sits there under that name may be a link.
+        if args.is_empty() && !elevated {
             args = take_note().unwrap_or_default();
         }
         let has = |f: &str| args.iter().any(|a| a == f);
@@ -91,8 +98,7 @@ fn main() {
             if elevation() != 3 && !has("--via-shell") && explorer_is_shell() {
                 // a token UAC cannot raise: Explorer starts a copy with its own, and that one asks
                 if let Some(note) = note_path() {
-                    let _ = note.parent().map(std::fs::create_dir_all);
-                    if std::fs::write(&note, format!("{mode} --via-shell")).is_ok() && std::process::Command::new("explorer.exe").arg(&exe).spawn().is_ok() {
+                    if winrust_common::secure::user_write(&note, format!("{mode} --via-shell").as_bytes()).is_ok() && std::process::Command::new(winrust_common::launch::system_program("explorer.exe")).arg(&exe).spawn().is_ok() {
                         return;
                     }
                 }

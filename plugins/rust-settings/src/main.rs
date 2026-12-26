@@ -99,7 +99,10 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
 
 fn main() {
     winrust_common::crash::log_panics("rust-settings");
-    let args: Vec<String> = winrust_common::launch::args().collect();
+    if winrust_common::secure::elevated() {
+        winrust_common::secure::system_dlls_only(); // as administrator no library comes from a folder a user can write to
+    }
+    let mut args: Vec<String> = winrust_common::launch::args().collect();
     if args.get(1).map(String::as_str) == Some("--sec") {
         std::process::exit(security::run_cli(&args[2..])); // elevated helper for system security writes
     }
@@ -116,12 +119,36 @@ fn main() {
         std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
     if args.get(1).map(String::as_str) == Some("--nightlight") {
+        // the helper stays for the whole session and follows values any program of the user can set: one started as
+        // administrator hands over to a copy with the desktop user's rights
+        if winrust_common::secure::elevated() && winrust_common::launch::has_session_user_token() {
+            if let Ok(exe) = std::env::current_exe() {
+                if winrust_common::launch::executable_args(&exe, &["--nightlight"]) {
+                    return;
+                }
+            }
+        }
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
     if let [_, cmd, k] = &args[..] {
         if cmd == "--nightset" {
             return ext::set_night(k.parse().unwrap_or(0));
+        }
+    }
+    // The window itself needs no administrator rights (what does, asks UAC through `--sec`), and it keeps files in the
+    // user's profile and starts the user's programs: started elevated, it hands over to a copy with the desktop user's
+    // rights. `STAY` marks that copy, so one that is elevated all the same (UAC off) does not start a third.
+    const STAY: &str = "--keep-rights";
+    let handed_over = args.last().is_some_and(|a| a == STAY);
+    if handed_over {
+        args.pop();
+    } else if winrust_common::secure::elevated() && winrust_common::launch::has_session_user_token() {
+        if let Ok(exe) = std::env::current_exe() {
+            let again: Vec<&str> = args[1..].iter().map(String::as_str).chain([STAY]).collect();
+            if winrust_common::launch::executable_args(&exe, &again) {
+                return;
+            }
         }
     }
     let arg1 = args.get(1).map(String::as_str);
@@ -152,7 +179,6 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let apply_ver = arg1.and_then(winrust_common::install::parse_apply_uri);
         // the overview takes some labels from Display and Sound; the other pages are read after the first paint
         let (pg, lay) = (pages_for(|i| start.is_none() && i < 2), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start.unwrap_or(0), dpi, lay));
@@ -172,15 +198,8 @@ fn main() {
         SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
         wifi::watch(hwnd);
         UpdateWindow(hwnd);
-        if let Some(ver) = apply_ver {
-            let already = winrust_common::install::installed_version()
-                .and_then(|cur| winrust_common::install::parse_ver(&cur))
-                .zip(winrust_common::install::parse_ver(&ver))
-                .is_some_and(|(cur, tgt)| cur >= tgt);
-            if !already {
-                run_winrust_apply(ver);
-            }
-        }
+        // a `winrust-update://apply/<version>` address only opens the WinRust Updates page (`start`): any web page or
+        // document can name such an address, so an update starts from a click on that page, never from the address
         overview::refresh();
         bt::refresh(ping);
         if let Some(page) = start {

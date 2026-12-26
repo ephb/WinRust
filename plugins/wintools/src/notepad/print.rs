@@ -87,7 +87,7 @@ mod tests {
         const LIGHT: u32 = 0x00E8_E6E6;
         const SIDE: i32 = 200;
         unsafe {
-            LoadLibraryW(w("Msftedit.dll").as_ptr());
+            LoadLibraryW(w(&crate::richedit::msftedit()).as_ptr());
             let e = ctl(HWND_MESSAGE, "RICHEDIT50W", "", ES_MULTILINE as u32, 0, 1);
             assert!(!e.is_null());
             send(e, EM_SETTEXTMODE, TM_PLAINTEXT as usize, 0);
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn printing_keeps_the_scroll_position_and_a_hidden_edit_hidden() {
         unsafe {
-            LoadLibraryW(w("Msftedit.dll").as_ptr());
+            LoadLibraryW(w(&crate::richedit::msftedit()).as_ptr());
             let e = ctl(HWND_MESSAGE, "RICHEDIT50W", "", WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_NOHIDESEL) as u32, 0, 1);
             assert!(!e.is_null());
             place(e, 0, 0, 400, 300);

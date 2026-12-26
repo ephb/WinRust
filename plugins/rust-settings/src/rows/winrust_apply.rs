@@ -55,6 +55,9 @@ fn approved_apply_args(version: &str) -> Option<String> {
 
 /// Applies a detected update silently in-place inside Settings (never opens `WinRust Updater.exe` GUI).
 pub(crate) fn run_winrust_apply(version: String) {
+    if super::winrust_updates::updates_off() {
+        return; // no elevated updater is started in a build without updates
+    }
     let Some(args) = approved_apply_args(&version) else {
         return;
     };
@@ -269,6 +272,9 @@ pub(crate) fn run_winrust_restart(id: Option<&'static str>) {
 
 /// Runs `WinRust.exe` with `args` silently elevated (used by the Auto-update switch).
 pub(crate) fn run_winrust(args: &'static str) {
+    if super::winrust_updates::updates_off() {
+        return; // every caller is an update switch: none of them asks UAC in a build without updates
+    }
     let exe = winrust_common::install::self_exe();
     if !exe.is_file() {
         return;

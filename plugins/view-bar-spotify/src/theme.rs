@@ -29,9 +29,19 @@ const PALETTES: [(&str, [u32; 6]); 12] = [
 fn palette(name: &str) -> Option<[Rgb; 6]> { PALETTES.iter().find(|p| p.0 == name).map(|p| p.1.map(rgb)) }
 fn rgb(v: u32) -> Rgb { Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8) }
 
+/// `%ProgramData%` as Windows reports it, not as the environment says.
+fn program_data() -> String {
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    unsafe {
+        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) else { return "C:\\ProgramData".into() };
+        let dir = p.to_string().unwrap_or_else(|_| "C:\\ProgramData".into());
+        CoTaskMemFree(Some(p.0 as _));
+        dir
+    }
+}
+
 fn read(file: &str) -> String {
-    let dir = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
-    std::fs::read(format!("{dir}\\WinRust\\{file}")).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_default()
+    std::fs::read(format!("{}\\WinRust\\{file}", program_data())).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_default()
 }
 
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {

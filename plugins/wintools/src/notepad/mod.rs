@@ -30,7 +30,7 @@ pub fn run(path: Option<PathBuf>) {
     if path.as_deref().is_some_and(hand_over) {
         return;
     }
-    unsafe { LoadLibraryW(w("Msftedit.dll").as_ptr()) };
+    unsafe { LoadLibraryW(w(&crate::richedit::msftedit()).as_ptr()) };
     let _session_lock = session::claim_session_owner();
     let owns = _session_lock.is_some();
     OWNS_SESSION.set(owns);
@@ -95,6 +95,15 @@ mod tests {
             assert_eq!(decode(&b), Some(("a\r\nб".to_string(), e)));
         }
         assert_eq!(decode(&[0x4d, 0x5a, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_temporary_file_has_a_name_of_digits_nobody_can_guess() {
+        let s = super::codec::tmp_suffix(4321, "00000000ffff0123456789ab");
+        assert_eq!(s, ".4321000000000065535.tmp");
+        let digits = s.trim_start_matches('.').trim_end_matches(".tmp");
+        assert!(digits.bytes().all(|b| b.is_ascii_digit()));
+        assert_ne!(super::codec::tmp_suffix(1, &winrust_common::secure::random_hex()), super::codec::tmp_suffix(1, &winrust_common::secure::random_hex()));
     }
 
     #[test]

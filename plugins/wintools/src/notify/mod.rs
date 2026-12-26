@@ -7,8 +7,7 @@ mod toast;
 
 use centre::centre_proc;
 use crate::gui::*;
-use history::{history, line, now, split_open};
-use std::io::Write;
+use history::{HISTORY_MAX, history, line, now, split_open};
 use toast::toast;
 use winrust_common::{quiet, t};
 
@@ -19,10 +18,7 @@ pub fn run(args: &[String]) {
     };
     let (body, open) = split_open(&args[1..]);
     if let Some(p) = history() {
-        let _ = p.parent().map(std::fs::create_dir_all);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-            let _ = f.write_all(line(&now(), title, &body, open.as_deref()).as_bytes());
-        }
+        let _ = crate::userdata::append(&p, line(&now(), title, &body, open.as_deref()).as_bytes(), HISTORY_MAX);
     }
     if !quiet::on() {
         toast(title, &body, open);

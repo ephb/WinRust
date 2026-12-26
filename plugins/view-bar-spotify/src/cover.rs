@@ -5,6 +5,16 @@ use windows::{Win32::{Graphics::Imaging::*, System::Com::*}, core::*};
 /// Imagem BGRA.
 pub struct Pic { pub w: usize, pub h: usize, pub px: Vec<u8> }
 
+/// No picture has a side longer than this: the art comes from any media program, a web page in a browser included.
+const MAX_SIDE: u32 = 16384;
+
+/// (bytes of one row, bytes of the picture) for `w` x `h` BGRA pixels, or None when a side is 0 or too long. Worked out
+/// where it cannot wrap: a wrapped size would make a buffer smaller than the picture the video card is told about.
+pub(crate) fn sizes(w: u32, h: u32) -> Option<(u32, usize)> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { return None }
+    Some((w * 4, w as usize * h as usize * 4))
+}
+
 impl Pic {
     /// Reduz ja na leitura: uma capa enorme nunca fica inteira na memoria.
     pub fn decode(bytes: &[u8], height: u32) -> Result<Pic> {
@@ -15,15 +25,16 @@ impl Pic {
             let frame = wic.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?.GetFrame(0)?;
             let (mut w, mut h) = (0, 0);
             frame.GetSize(&mut w, &mut h)?;
-            if w == 0 || h == 0 { return Err(Error::empty()) }
+            if sizes(w, h).is_none() { return Err(Error::empty()) }
             let to = h.min(height);
             let tw = ((w as u64 * to as u64 / h as u64) as u32).max(1);
+            let (stride, len) = sizes(tw, to).ok_or_else(Error::empty)?;
             let small = wic.CreateBitmapScaler()?;
             small.Initialize(&frame, tw, to, WICBitmapInterpolationModeFant)?;
             let c = wic.CreateFormatConverter()?;
             c.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-            let mut px = vec![0; (tw * to * 4) as usize];
-            c.CopyPixels(std::ptr::null(), tw * 4, &mut px)?;
+            let mut px = vec![0; len];
+            c.CopyPixels(std::ptr::null(), stride, &mut px)?;
             Ok(Pic { w: tw as usize, h: to as usize, px })
         }
     }
@@ -35,14 +46,16 @@ impl Pic {
             let frame = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
             let (mut w, mut h) = (0, 0);
             frame.GetSize(&mut w, &mut h).ok()?;
-            let to = (width as f64 * 1.1) as u32;
+            if w == 0 || h == 0 { return None }
+            let to = ((width as f64 * 1.1) as u32).max(1);
             let (tw, th) = if w > to { (to, ((h as u64 * to as u64 / w as u64) as u32).max(1)) } else { (w, h) };
+            let (stride, len) = sizes(tw, th)?;
             let small = wic.CreateBitmapScaler().ok()?;
             small.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
             let c = wic.CreateFormatConverter().ok()?;
             c.Initialize(&small, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-            let mut px = vec![0; (tw * th * 4) as usize];
-            c.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+            let mut px = vec![0; len];
+            c.CopyPixels(std::ptr::null(), stride, &mut px).ok()?;
             Some(Pic { w: tw as usize, h: th as usize, px })
         }
     }
@@ -155,6 +168,16 @@ pub fn ring(n: usize) -> Pic {
 mod tests {
     use super::*;
     fn flat(b: u8, g: u8, r: u8) -> Pic { Pic { w: 80, h: 60, px: [b, g, r, 255].repeat(80 * 60) } }
+    #[test]
+    fn picture_sizes_never_wrap() {
+        assert_eq!(sizes(2, 3), Some((8, 24)));
+        assert_eq!(sizes(16384, 16384), Some((65536, 1 << 30)));
+        // 2^30 x 1: in 32 bits the row is 0 bytes long and the buffer empty
+        for (w, h) in [(0, 5), (5, 0), (1 << 30, 1), (1, 1 << 30), (16385, 1), (u32::MAX, u32::MAX)] {
+            assert_eq!(sizes(w, h), None, "{w} x {h}");
+        }
+        assert!(Pic::decode(&[0u8; 16], 64).is_err());
+    }
     #[test]
     fn colors() {
         assert_eq!(flat(20, 40, 200).vivid(), Some(Rgb(200, 40, 20)));

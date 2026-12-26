@@ -15,14 +15,19 @@ mod player;
 mod redirect;
 mod regedit;
 mod regperm;
+mod regperm_guard;
 mod regsearch;
 mod richedit;
 mod theme;
+mod userdata;
 
 /// Order = icon resource ids 1.. in app.rc.
 const TOOLS: [&str; 8] = ["notepad", "calc", "regedit", "events", "devices", "disks", "player", "notify"];
 
 fn main() {
+    if winrust_common::secure::elevated() {
+        winrust_common::secure::system_dlls_only(); // as administrator no library comes from a folder a user can write to
+    }
     let mut args = std::env::args_os().skip(1);
     let tool = args.next().and_then(|a| a.into_string().ok()).unwrap_or_default();
     let rest: Vec<std::ffi::OsString> = args.collect();

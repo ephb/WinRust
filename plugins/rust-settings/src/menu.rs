@@ -43,7 +43,7 @@ fn handler_dll(clsid: &str) -> Option<String> {
 fn dll_label(clsid: &str) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     let dll = handler_dll(clsid)?;
-    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_ascii_lowercase();
+    let sys_root = winrust_common::launch::windows_dir().to_ascii_lowercase();
     if dll.to_ascii_lowercase().starts_with(&sys_root) { return None; }
     unsafe {
         let w = wide(&dll);

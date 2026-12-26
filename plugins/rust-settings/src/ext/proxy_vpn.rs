@@ -56,7 +56,7 @@ pub struct Vpn {
 }
 
 fn user_pbk() -> Option<String> {
-    let p = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
+    let p = winrust_common::launch::roaming_app_data_dir()?.join(r"Microsoft\Network\Connections\Pbk\rasphone.pbk");
     p.is_file().then(|| p.to_string_lossy().into_owned())
 }
 
