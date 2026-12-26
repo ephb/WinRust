@@ -27,10 +27,13 @@ pub(crate) fn profile_file() -> Option<std::path::PathBuf> {
 
 /// The "Game" profile is on (rtaskmgr writes `game` as the first line of profile.txt). The file switches on a loop
 /// that changes other programs' priority, so it counts only when it is an administrator's: a plain file (no link)
-/// owned by Administrators or SYSTEM, as the elevated task manager writes it. One any user could have made is ignored.
+/// owned by Administrators or SYSTEM, as the elevated task manager writes it. One any user could have made is ignored,
+/// and so is every file while the folder is not an administrators' one (`style::data_dir_trusted`): into a folder
+/// users can still add or rename entries in, an administrator's file from elsewhere on the drive can be moved.
 pub fn game_on() -> bool {
     let root = std::path::PathBuf::from(crate::launch::program_data_dir());
-    crate::secure::read_admin_owned(&root, std::path::Path::new(r"WinRust\profile.txt"), 64 << 10)
+    crate::style::data_dir_trusted()
+        && crate::secure::read_admin_owned(&root, std::path::Path::new(r"WinRust\profile.txt"), 64 << 10)
         .is_some_and(|b| String::from_utf8_lossy(&b).lines().next().map(str::trim) == Some("game"))
 }
 

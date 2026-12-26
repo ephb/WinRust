@@ -99,10 +99,11 @@ pub fn auto_file() -> Option<PathBuf> {
     Some(PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\autopurge.txt"))
 }
 
-/// The switch counts only as an administrator's file (see `eco::game_on`): any user could create one otherwise.
+/// The switch counts only as an administrator's file in an administrators' folder (see `eco::game_on`): any user
+/// could create one otherwise, or move an administrator's file from elsewhere on the drive under this name.
 pub fn auto_on() -> bool {
     let root = PathBuf::from(crate::launch::program_data_dir());
-    crate::secure::admin_owned(&root, std::path::Path::new(r"WinRust\autopurge.txt"))
+    crate::style::data_dir_trusted() && crate::secure::admin_owned(&root, std::path::Path::new(r"WinRust\autopurge.txt"))
 }
 
 /// Endless loop for a resident elevated program (topbar): every 10 s, while the switch file exists, purges when `should_purge`,
