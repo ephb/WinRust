@@ -42,3 +42,7 @@ manual_checked_ops = "allow"
 if_same_then_else = "allow"
 vec_box = "allow"
 unnecessary_sort_by = "allow"
+
+# An own project (see AGENTS.md). Said outright, so that a checkout nested in another one (a git worktree below the
+# main checkout) does not take the outer Cargo.toml for its workspace and refuse to build.
+[workspace]
