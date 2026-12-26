@@ -27,10 +27,16 @@ pub(super) fn find_in(name: &str, dirs: &[PathBuf], exists: impl Fn(&Path) -> bo
     dirs.iter().find_map(|d| named.iter().map(|n| d.join(n)).find(|p| exists(p)))
 }
 
+/// Where registered programs (App Paths) are looked up. A window with administrator rights asks the machine's list
+/// only: the user's own list is written by any program of theirs, and what it names would start with those rights.
+pub(super) fn app_path_roots(elevated: bool) -> &'static [&'static str] {
+    if elevated { &["HKLM"] } else { &["HKCU", "HKLM"] }
+}
+
 /// The program registered under `name` (App Paths: `winword`, `chrome`), a full path that is there.
-fn registered(name: &str, shown: &Path) -> Option<PathBuf> {
+fn registered(name: &str, shown: &Path, elevated: bool) -> Option<PathBuf> {
     let key = if Path::new(name).extension().is_some() { name.to_string() } else { format!("{name}.exe") };
-    ["HKCU", "HKLM"].iter().find_map(|root| {
+    app_path_roots(elevated).iter().find_map(|root| {
         let value = winrust_common::reg::get_text(&format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\App Paths\{key}"), "")?;
         let p = PathBuf::from(value.trim().trim_matches('"'));
         (p.is_absolute() && is_file(&p) && !p.parent().is_some_and(|d| same_dir(d, shown))).then_some(p)
@@ -41,13 +47,16 @@ fn registered(name: &str, shown: &Path) -> Option<PathBuf> {
 fn is_file(p: &Path) -> bool { std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir()) }
 
 /// The full path of the command `name` typed while `shown` is the folder in the window; None when it is found
-/// nowhere but there (or nowhere at all): it is then not run.
+/// nowhere but there (or nowhere at all): it is then not run. A window with administrator rights does not search
+/// the PATH either: it comes with the environment, and its folders are often the user's to write.
 pub(super) fn resolve(name: &str, shown: &Path) -> Option<PathBuf> {
     use winrust_common::launch::{system32_dir, windows_dir};
+    let elevated = winrust_common::secure::elevated();
     let system = [PathBuf::from(system32_dir()), PathBuf::from(windows_dir())];
+    let path = if elevated { None } else { std::env::var_os("PATH") };
     find_in(name, &search_dirs(&system, None, shown), is_file)
-        .or_else(|| registered(name, shown))
-        .or_else(|| find_in(name, &search_dirs(&[], std::env::var_os("PATH").as_deref(), shown), is_file))
+        .or_else(|| registered(name, shown, elevated))
+        .or_else(|| path.as_deref().and_then(|p| find_in(name, &search_dirs(&[], Some(p), shown), is_file)))
 }
 
 #[cfg(test)]
@@ -74,6 +83,12 @@ mod tests {
         assert_eq!(find_in("code", &dirs, there(&[r"C:\Tools\code.cmd", r"C:\Tools\code.bat"])), Some(PathBuf::from(r"C:\Tools\code.bat")));
         assert_eq!(find_in("code.cmd", &dirs, there(&[r"C:\Tools\code.cmd", r"C:\Tools\code.bat"])), Some(PathBuf::from(r"C:\Tools\code.cmd")));
         assert_eq!(find_in("notes.txt", &dirs, there(&[r"C:\Tools\notes.txt.exe"])), None);
+    }
+
+    #[test]
+    fn an_elevated_window_asks_only_the_machines_list_of_programs() {
+        assert_eq!(app_path_roots(true), ["HKLM"]);
+        assert_eq!(app_path_roots(false), ["HKCU", "HKLM"]);
     }
 
     #[test]
