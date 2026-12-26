@@ -1,5 +1,5 @@
 //! Store project downloads, SHA-256 verification, zip extraction, and local install/removal.
-use super::{IndexEntry, Manifest, fetch_deny_list, is_blocked, pin_matches};
+use super::{IndexEntry, Manifest, extract_zip, fetch_deny_list, gate, is_blocked, pin_matches};
 use std::path::{Path, PathBuf};
 
 /// True when `project` is safe to use as a folder name under `%LOCALAPPDATA%\WinRust\store`:
@@ -14,14 +14,13 @@ pub fn safe_project_name(project: &str) -> bool {
 }
 
 /// Per-user install folder for an approved project (never under Program Files).
-/// Returns `None` for a name that is not safe to use as a folder name.
+/// Returns `None` for a name that is not safe to use as a folder name, and when the profile's folder is not known:
+/// never a folder relative to wherever the program was started.
 pub fn install_dir(project: &str) -> Option<std::path::PathBuf> {
     if !safe_project_name(project) {
         return None;
     }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let base = crate::launch::local_app_data_dir().filter(|p| p.is_absolute())?;
     Some(base.join("WinRust").join("store").join(project.trim()))
 }
 
@@ -35,6 +34,7 @@ pub fn remove_project(project: &str) -> Result<(), String> {
     let Some(d) = install_dir(project) else {
         return Err("unsafe project name".into());
     };
+    gate::not_elevated()?;
     if d.exists() {
         std::fs::remove_dir_all(&d).map_err(|e| e.to_string())?;
     }
@@ -53,9 +53,10 @@ pub fn download_file_name(url: &str) -> String {
         .to_string()
 }
 
-/// Fetch the raw manifest text from a repository at a pinned commit. None on failure.
+/// Fetch the raw manifest text from a repository at a pinned commit. None on failure, for anything but `owner/name`
+/// and a full commit id (both become part of the address), and while the stores are disabled.
 pub fn fetch_manifest_text(repo: &str, commit: &str) -> Option<String> {
-    if repo.trim().is_empty() || commit.trim().is_empty() {
+    if gate::check().is_err() || !super::valid_repo(repo) || !super::valid_commit(commit) {
         return None;
     }
     let url = format!("https://raw.githubusercontent.com/{repo}/{commit}/winrust.toml");
@@ -99,46 +100,31 @@ pub fn sha256_read(r: &mut impl std::io::Read, mut go_on: impl FnMut(u64) -> boo
     Ok(Some(sha.finalize().iter().map(|x| format!("{x:02x}")).collect()))
 }
 
-/// Download the bytes of an https URL (curl). None on failure.
+/// Download the bytes of an https URL (curl; `net::MAX_DOWNLOAD` at most). None on failure and while the stores are
+/// disabled.
 pub fn download(url: &str) -> Option<Vec<u8>> {
+    gate::check().ok()?;
     crate::mods::fetch_bytes(url)
 }
 
-/// Extract a zip archive's bytes into `dir` (creates it). Refuses path traversal.
-pub fn extract_zip(data: &[u8], dir: &std::path::Path) -> Result<(), String> {
-    use std::io::{Cursor, Read, Write};
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(rel) = file.enclosed_name() else { continue; };
-        let outpath = dir.join(rel);
-        let is_dir = file.name().map(|n| n.ends_with('/')).unwrap_or(false);
-        if is_dir {
-            std::fs::create_dir_all(&outpath).map_err(|e| e.to_string())?;
-            continue;
-        }
-        if let Some(p) = outpath.parent() {
-            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        let mut outfile = std::fs::File::create(&outpath).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 8192];
-        loop {
-            let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 { break; }
-            outfile.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+/// What `prepare_project` found out about an approved project, for the user to read before anything is downloaded:
+/// the manifest its repository holds at the pinned commit.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    pub manifest: Manifest,
+    text: String,
 }
 
-/// Install an approved project per user: fetch manifest, check pin + deny list, download, verify sha256,
-/// extract into install_dir, write winrust.toml. Returns the install dir.
-pub fn install_project(entry: &IndexEntry) -> Result<std::path::PathBuf, String> {
-    if entry.repo.trim().is_empty() {
-        return Err("missing repo".into());
+/// First half of an install, nothing is written yet: the index entry must pin a repository, a full commit and a
+/// checksum, the manifest at that commit must match the pin, and the pair must not be on the deny list.
+pub fn prepare_project(entry: &IndexEntry) -> Result<Prepared, String> {
+    gate::check()?;
+    if !entry.pinned() {
+        return Err("the index entry does not pin a repository, a full commit and a checksum".into());
     }
-    let manifest = fetch_manifest(&entry.repo, &entry.commit).ok_or_else(|| "could not fetch manifest".to_string())?;
+    let text = fetch_manifest_text(&entry.repo, &entry.commit).ok_or_else(|| "could not fetch manifest".to_string())?;
+    let manifest = Manifest::parse(&text)?;
+    manifest.validate()?;
     if !pin_matches(&manifest, entry, &entry.commit) {
         return Err("manifest does not match the pinned index entry".into());
     }
@@ -146,13 +132,25 @@ pub fn install_project(entry: &IndexEntry) -> Result<std::path::PathBuf, String>
     if is_blocked(&deny, &entry.commit, &manifest.sha256) {
         return Err("project is on the deny list".into());
     }
-    let bytes = download(&manifest.download).ok_or_else(|| "download failed".to_string())?;
-    if sha256_hex(&bytes).to_lowercase() != manifest.sha256.to_lowercase() {
-        return Err("download hash does not match the manifest".into());
+    Ok(Prepared { manifest, text })
+}
+
+/// Second half, after the user agreed to what `prepare_project` showed: download, verify the SHA-256, unpack beside
+/// the store folder and put the whole folder in place. Returns the install dir. Per user and never elevated.
+pub fn install_prepared(entry: &IndexEntry, prepared: &Prepared) -> Result<std::path::PathBuf, String> {
+    gate::check()?;
+    gate::not_elevated()?;
+    let manifest = &prepared.manifest;
+    if !entry.pinned() || !pin_matches(manifest, entry, &entry.commit) {
+        return Err("manifest does not match the pinned index entry".into());
     }
     let dir = install_dir(&entry.name).ok_or_else(|| "unsafe project name".to_string())?;
+    let bytes = download(&manifest.download).ok_or_else(|| "download failed".to_string())?;
+    if !sha256_hex(&bytes).eq_ignore_ascii_case(&manifest.sha256) {
+        return Err("download hash does not match the manifest".into());
+    }
     let stage = beside(&dir, "new")?;
-    let ready = unpack(entry, &manifest, &bytes, &stage).and_then(|_| replace_dir(&stage, &dir));
+    let ready = unpack(entry, prepared, &bytes, &stage).and_then(|_| replace_dir(&stage, &dir));
     let _ = std::fs::remove_dir_all(&stage);
     ready.map(|_| dir)
 }
@@ -187,21 +185,20 @@ fn replace_dir(new: &Path, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn unpack(entry: &IndexEntry, manifest: &Manifest, bytes: &[u8], dir: &Path) -> Result<(), String> {
+/// The download into `dir`: an archive unpacked within the store's limits, anything else under the file name the
+/// index pinned. Then the manifest that was shown and checked (not fetched a second time), as the "installed" mark.
+fn unpack(entry: &IndexEntry, prepared: &Prepared, bytes: &[u8], dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if bytes.starts_with(b"PK") {
         extract_zip(bytes, dir)?;
     } else {
-        let fname = download_file_name(&manifest.download);
+        let fname = download_file_name(&prepared.manifest.download);
+        if fname != entry.file || !super::valid_file_name(&fname) || fname.eq_ignore_ascii_case("winrust.toml") {
+            return Err("the download has no usable file name".into());
+        }
         std::fs::write(dir.join(fname), bytes).map_err(|e| e.to_string())?;
     }
-    if let Some(text) = fetch_manifest_text(&entry.repo, &entry.commit) {
-        let _ = std::fs::write(dir.join("winrust.toml"), text);
-    } else {
-        // ensure is_installed marker exists
-        let _ = std::fs::write(dir.join("winrust.toml"), "");
-    }
-    Ok(())
+    std::fs::write(dir.join("winrust.toml"), &prepared.text).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

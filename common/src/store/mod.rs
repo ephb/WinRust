@@ -3,19 +3,29 @@
 //! WinRust keeps no project data. A project carries its own `winrust.toml`, media and downloads in its
 //! repository; WinRust keeps only an index of approved projects and their file hashes.
 
+//!
+//! In this build the stores are switched off (`DOWNLOADS_ENABLED` in `gate.rs`): the index, the mod catalog and the
+//! deny list are not signed yet, so nothing is listed or downloaded. `net.rs` bounds every download, `unzip.rs` what
+//! an archive may unpack.
+
+mod gate;
 mod index;
 mod install;
+pub mod net;
+mod unzip;
 
+pub use gate::{DOWNLOADS_ENABLED, REPO, check, downloads_disabled};
 pub use index::{
-    Blocked, IndexEntry, advisory_url, compare_url, discussion_url, fetch_deny_list, is_blocked,
+    Blocked, IndexEntry, advisory_url, approved, compare_url, discussion_url, fetch_deny_list, is_blocked,
     issue_tool_body, issue_url, open_in_browser, parse_deny_list, parse_index, pin_matches,
-    submission_body, url_encode, write_index,
+    submission_body, url_encode, valid_commit, valid_file_name, valid_repo, write_index,
 };
 pub use install::{
-    author_url, download, download_file_name, extract_zip, fetch_manifest, fetch_manifest_text,
-    install_dir, install_project, is_installed, remove_project, safe_project_name, sha256_hex,
-    sha256_read,
+    Prepared, author_url, download, download_file_name, fetch_manifest, fetch_manifest_text,
+    install_dir, install_prepared, is_installed, prepare_project, remove_project, safe_project_name,
+    sha256_hex, sha256_read,
 };
+pub use unzip::{Limits, STORE_LIMITS, entry_path, extract_zip, extract_zip_within};
 
 /// The categories a project can belong to.
 pub const CATEGORIES: &[&str] = &[
@@ -284,6 +294,47 @@ permissions = ["network"]
         let v = parse_index(idx);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].repo, "");
+    }
+
+    #[test]
+    fn only_pinned_index_lines_are_approved() {
+        let (commit, sha) = ("0123456789abcdef0123456789abcdef01234567", "a".repeat(64));
+        let line = |file: &str, commit: &str, sha: &str, name: &str, repo: &str| format!("{file} | {commit} | {sha} | {name} | Fun | user | {repo}\n");
+        let good = line("deskpet.zip", commit, &sha, "Deskpet", "user/deskpet");
+        assert_eq!(approved(&good).len(), 1);
+        for bad in [
+            line("deskpet.zip", "main", &sha, "Deskpet", "user/deskpet"),                  // a branch is no pin
+            line("deskpet.zip", &commit[..39], &sha, "Deskpet", "user/deskpet"),
+            line("deskpet.zip", commit, "aaaa", "Deskpet", "user/deskpet"),
+            line("deskpet.zip", commit, &sha, "Deskpet", ""),                              // no repository
+            line("deskpet.zip", commit, &sha, "Deskpet", "user/deskpet/../../evil/x"),
+            line("deskpet.zip", commit, &sha, "Deskpet", "user/.."),
+            line("deskpet.zip", commit, &sha, "Deskpet", "user/desk pet"),
+            line("deskpet.zip", commit, &sha, "Deskpet", "user/deskpet?x=1"),
+            line("../deskpet.zip", commit, &sha, "Deskpet", "user/deskpet"),
+            line("NUL.zip", commit, &sha, "Deskpet", "user/deskpet"),
+            line("deskpet.zip", commit, &sha, "..", "user/deskpet"),
+        ] {
+            assert!(approved(&bad).is_empty(), "approved {bad}");
+            assert!(parse_index(&bad).iter().all(|e| prepare_project(e).is_err()), "prepared {bad}");
+        }
+        assert!(valid_repo("HuhDept/WinRust") && valid_repo("a.b/c_d-e") && !valid_repo("a") && !valid_repo("/b") && !valid_repo("a/") && !valid_repo("./b"));
+        assert!(fetch_manifest("user/repo", "main").is_none() && fetch_manifest("user/../x", commit).is_none());
+    }
+
+    #[test]
+    fn the_stores_are_off_in_this_build() {
+        // flip these expectations together with DOWNLOADS_ENABLED, once the catalogs are signed
+        assert_eq!(check(), Err(downloads_disabled()));
+        let e = IndexEntry { file: "deskpet.zip".into(), commit: "0123456789abcdef0123456789abcdef01234567".into(), sha256: "a".repeat(64), name: "Deskpet".into(), category: "Fun".into(), author: "user".into(), repo: "user/deskpet".into() };
+        assert!(e.pinned());
+        assert_eq!(prepare_project(&e).unwrap_err(), downloads_disabled());
+        assert!(crate::mods::catalog().is_none() && crate::mods::store_apps_catalog().is_none());
+        assert!(download("https://example.invalid/x.zip").is_none() && fetch_deny_list(crate::mods::DENY_LIST).is_none());
+        assert!(fetch_manifest_text(&e.repo, &e.commit).is_none());
+        for url in [crate::mods::STORE, crate::mods::STORE_APPS, crate::mods::DENY_LIST, crate::mods::HOWTO] {
+            assert!(url.contains(REPO) && !url.to_lowercase().contains("huhdept"), "{url}");
+        }
     }
 
     #[test]

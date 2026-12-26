@@ -17,6 +17,10 @@ const GAP: i32 = 14;
 
 const WM_APPS_DATA: u32 = WM_APP + 21;
 const WM_APPS_INSTALL_DONE: u32 = WM_APP + 22;
+const WM_APPS_CONFIRM: u32 = WM_APP + 23; // lParam = Box<Checked>: the manifest was fetched and matches the index
+
+/// What the worker thread found out about a project before anything is downloaded.
+type Checked = (store::IndexEntry, Result<store::Prepared, String>);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -150,6 +154,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             InvalidateRect(h, null(), 0);
             0
         }
+        WM_APPS_CONFIRM => {
+            let (entry, prepared) = *Box::from_raw(lp as *mut Checked);
+            confirm(h, entry, prepared);
+            0
+        }
         WM_APPS_INSTALL_DONE => {
             let msg = *Box::from_raw(lp as *mut String);
             ss(|s| { s.busy = false; s.status = msg; });
@@ -218,6 +227,12 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
 }
 
 unsafe fn load(h: HWND) {
+    if let Err(off) = store::check() {
+        // switched off in this build: nothing is asked of the network, and the window says so
+        ss(|s| (s.list, s.status) = (Some(Some(vec![])), off));
+        InvalidateRect(h, null(), 0);
+        return;
+    }
     ss(|s| s.list = None);
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
@@ -242,27 +257,19 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
             } else {
                 ss(|s| { s.busy = true; s.status.clear(); });
                 InvalidateRect(h, null(), 0);
+                // first only the manifest: the user sees where the program comes from and agrees before the download
                 let hw = h as isize;
                 let entry = e.clone();
                 std::thread::spawn(move || {
-                    let res = store::install_project(&entry);
-                    unsafe {
-                        let msg = match res {
-                            Ok(_) => String::new(),
-                            Err(err) => tf!("Не удалось установить: {err}", "Install failed: {err}", ja: "インストールに失敗しました: {err}", pt: "Falha na instalação: {err}", zh: "安装失败：{err}", cs: "Instalace selhala: {err}", es: "Error de instalación: {err}", de: "Installation fehlgeschlagen: {err}", fr: "Échec de l’installation : {err}", tr: "Yükleme başarısız: {err}", tw: "安裝失敗：{err}", ko: "설치 실패: {err}", uk: "Не вдалося встановити: {err}"),
-                        };
-                        PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, Box::into_raw(Box::new(msg)) as isize);
+                    let prepared = store::prepare_project(&entry);
+                    let ptr = Box::into_raw(Box::new((entry, prepared)));
+                    if unsafe { PostMessageW(hw as HWND, WM_APPS_CONFIRM, 0, ptr as isize) } == 0 {
+                        unsafe { drop(Box::from_raw(ptr)) };
                     }
                 });
             }
         }
-        Some(Hit::Report) => {
-            let version = winrust_common::install::installed_version().unwrap_or_else(|| "unknown".to_string());
-            let body = store::issue_tool_body("Bug", "", &version, winrust_common::windows_build(), None);
-            let title = t!("Проблема из магазина приложений WinRust", "Issue from WinRust app store", ja: "WinRust アプリストアからの報告", pt: "Problema da loja de apps da WinRust", zh: "来自 WinRust 应用商店的问题", cs: "Problém z obchodu s aplikacemi WinRust", es: "Problema de la tienda de apps de WinRust", de: "Problem aus dem WinRust App-Store", fr: "Problème depuis la boutique d’applications WinRust", tr: "WinRust uygulama mağazasından sorun", tw: "來自 WinRust 應用程式商店的問題", ko: "WinRust 앱 스토어에서 보낸 문제", uk: "Проблема з магазину застосунків WinRust");
-            let url = store::issue_url("HuhDept/WinRust", title, &body);
-            let _ = store::open_in_browser(&url);
-        }
+        Some(Hit::Report) => report(),
         _ => {}
     }
 }
@@ -271,3 +278,6 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
 #[path = "apps_win/paint.rs"]
 mod paint;
 use paint::paint;
+#[path = "apps_win/install.rs"]
+mod install;
+use install::{confirm, report};
