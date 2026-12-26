@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][ValidateSet('rust-settings', 'rust-explorer', 'wint
     [Parameter(Mandatory)][string]$Png, [Parameter(ValueFromRemainingArguments)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
-cargo build -q -p $Name; if ($LASTEXITCODE) { exit 1 }
+cargo build -q --locked -p $Name; if ($LASTEXITCODE) { exit 1 }
 Add-Type -AssemblyName System.Drawing
 Add-Type 'using System; using System.Runtime.InteropServices; public static class Shot {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
