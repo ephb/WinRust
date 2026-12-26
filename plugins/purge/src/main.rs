@@ -5,7 +5,13 @@
 //
 // What Tiny11 cuts out of the image, done on a running system: bundled Store apps (installed and provisioned, so new
 // users do not get them back) and the telemetry scheduled tasks. Never touched: the Store, Settings, the shell hosts,
-// runtimes and everything in PROTECTED. Reinstalling an app means Store or winget; deleted tasks do not come back.
+// runtimes and everything in PROTECTED. Reinstalling an app means Store or winget; a deleted task is saved as XML next
+// to the log first (`schtasks /Create /TN <name> /XML <file>` puts it back).
+//
+// The log folder, %ProgramData%\winrust-purge, is one only administrators can change (log.rs). A package name never
+// becomes part of a command: PowerShell reads it from a variable.
+mod log;
+
 use std::{fs, io::Write, path::PathBuf, process::Command};
 use winrust_common::{t, tf, tweaks::TELEMETRY_TASKS};
 
@@ -59,15 +65,55 @@ fn resolve_program(prog: &str) -> String {
     winrust_common::launch::system_program(prog)
 }
 
-fn run(prog: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(resolve_program(prog)).args(args).output() {
-        Ok(o) => (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned()),
-        Err(e) => (false, e.to_string()),
+/// The system variables a child gets, whatever this process inherited: the tools look at them too, and the
+/// environment of an elevated process is whatever started it.
+fn system_vars() -> [(&'static str, String); 4] {
+    let (win, sys) = (winrust_common::launch::windows_dir(), winrust_common::launch::system32_dir());
+    [("SystemRoot", win.clone()), ("windir", win.clone()), ("ComSpec", format!(r"{sys}\cmd.exe")), ("PATH", format!(r"{sys};{win};{sys}\Wbem;{sys}\WindowsPowerShell\v1.0"))]
+}
+
+/// Whether the program succeeded and what it wrote to its output, as bytes; Err when it could not be started. Every
+/// argument is its own entry, and `vars` are added to the child's environment.
+fn run_raw(prog: &str, args: &[&str], vars: &[(&str, &str)]) -> Result<(bool, Vec<u8>), String> {
+    match Command::new(resolve_program(prog)).args(args).envs(system_vars()).envs(vars.iter().copied()).output() {
+        Ok(o) => Ok((o.status.success(), o.stdout)),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-fn ps(script: &str) -> (bool, String) {
-    run("powershell", &["-NoProfile", "-NonInteractive", "-Command", script])
+fn run(prog: &str, args: &[&str]) -> (bool, String) {
+    match run_raw(prog, args, &[]) {
+        Ok((ok, out)) => (ok, String::from_utf8_lossy(&out).into_owned()),
+        Err(e) => (false, e),
+    }
+}
+
+/// PowerShell loads modules from its own folder only: its default list starts with the user's Documents, where a
+/// planted module would be loaded into this elevated process first.
+const PS_HEAD: &str = r"$env:PSModulePath=$PSHOME+'\Modules'; ";
+
+/// Runs the constant `script`. What it works on is in `vars`, read there as `$env:NAME`: data never becomes script
+/// text, so no quoting rule of the language can be turned against it.
+fn ps_with(script: &'static str, vars: &[(&str, &str)]) -> (bool, String) {
+    match run_raw("powershell", &["-NoProfile", "-NonInteractive", "-Command", &format!("{PS_HEAD}{script}")], vars) {
+        Ok((ok, out)) => (ok, String::from_utf8_lossy(&out).into_owned()),
+        Err(e) => (false, e),
+    }
+}
+
+fn ps(script: &'static str) -> (bool, String) {
+    ps_with(script, &[])
+}
+
+/// The variable the removal scripts read the package from.
+const VAR_PACKAGE: &str = "WINRUST_PACKAGE";
+const REMOVE_APPX: &str = "Remove-AppxPackage -Package $env:WINRUST_PACKAGE -AllUsers -ErrorAction Stop";
+const REMOVE_PROV: &str = "Remove-AppxProvisionedPackage -Online -PackageName $env:WINRUST_PACKAGE -ErrorAction Stop";
+
+/// A package name or full name as Windows forms them: ASCII letters, digits and `. - _ ~`. Anything else is not a
+/// package this program knows how to name, and is left alone.
+fn plain_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 255 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~'))
 }
 
 /// `appx|FullName|Name|NonRemovable` and `prov|PackageName|DisplayName` lines of the listing script.
@@ -75,8 +121,8 @@ fn parse(out: &str) -> Vec<Item> {
     let mut v = vec![];
     for l in out.lines().map(str::trim) {
         let f: Vec<&str> = l.split('|').collect();
-        // a name with a quote would break out of the removal command: such a package is left alone
-        if f.iter().any(|x| x.contains('\'')) {
+        // a name with a quote (any of the five PowerShell knows) or other odd character: such a package is left alone
+        if !f.iter().skip(1).all(|x| plain_id(x)) {
             continue;
         }
         match f.as_slice() {
@@ -163,24 +209,28 @@ fn plan(od: bool, edge: bool) {
 
 fn apply(od: bool, edge: bool) -> Result<(), String> {
     let dir = log_dir();
-    fs::create_dir_all(&dir).map_err(|e| tf!("{0}: {1} (нужны права администратора)", "{0}: {1} (run as admin)", ja: "{0}: {1} (管理者として実行してください)", pt: "{0}: {1} (execute como admin)", zh: "{0}: {1}（请以管理员身份运行）", es: "{0}: {1} (ejecuta como administrador)", de: "{0}: {1} (als Administrator ausführen)", fr: "{0} : {1} (exécutez en tant qu’administrateur)", tr: "{0}: {1} (yönetici olarak aç)", tw: "{0}: {1}（請以系統管理員身分執行）", uk: "{0}: {1} (потрібні права адміністратора)", dir.display(), e))?;
-    let mut log = fs::OpenOptions::new().create(true).append(true).open(dir.join("removed.txt")).map_err(|e| e.to_string())?;
+    // made or repaired before anything is removed: without a log folder that is the administrators' own nothing happens
+    let log = log::open().map_err(|e| tf!("{0}: {1} (нужны права администратора)", "{0}: {1} (run as admin)", ja: "{0}: {1} (管理者として実行してください)", pt: "{0}: {1} (execute como admin)", zh: "{0}: {1}（请以管理员身份运行）", es: "{0}: {1} (ejecuta como administrador)", de: "{0}: {1} (als Administrator ausführen)", fr: "{0} : {1} (exécutez en tant qu’administrateur)", tr: "{0}: {1} (yönetici olarak aç)", tw: "{0}: {1}（請以系統管理員身分執行）", uk: "{0}: {1} (потрібні права адміністратора)", dir.display(), e))?;
     let mut failed = 0;
     let mut did = |what: String, ok: bool| {
         println!("{}  {what}", if ok { t!("удалено", "removed", ja: "削除しました", pt: "removido", zh: "已移除", es: "quitado", de: "entfernt", fr: "supprimé", tr: "kaldırıldı", tw: "已移除", uk: "видалено") } else { t!("ОШИБКА ", "FAILED ", ja: "失敗   ", pt: "FALHOU ", zh: "失败   ", es: "FALLÓ", de: "FEHLER ", fr: "ÉCHEC ", tr: "BAŞARISIZ ", tw: "失敗   ", uk: "ПОМИЛКА ") });
         if ok {
-            let _ = writeln!(log, "{what}");
+            let _ = log.append(log::FILE, format!("{what}\n").as_bytes(), u64::MAX);
         } else {
             failed += 1;
         }
     };
     for i in found()? {
         match i {
-            Item::Appx { full, name } => did(tf!("приложение {name}", "app {name}", ja: "アプリ {name}", pt: "app {name}", zh: "应用 {name}", es: "aplicación {name}", de: "App {name}", fr: "application {name}", tr: "uygulama {name}", tw: "應用程式 {name}", uk: "програма {name}"), ps(&format!("Remove-AppxPackage -Package '{full}' -AllUsers -ErrorAction Stop")).0),
-            Item::Prov { pkg, name } => did(tf!("подготовлено {name}", "provisioned {name}", ja: "プロビジョニング {name}", pt: "provisionado {name}", zh: "预置应用 {name}", es: "en imagen {name}", de: "bereitgestellt {name}", fr: "application préinstallée {name}", tr: "ön yüklü {name}", tw: "預載應用程式 {name}", uk: "підготовлено {name}"), ps(&format!("Remove-AppxProvisionedPackage -Online -PackageName '{pkg}' -ErrorAction Stop")).0),
+            Item::Appx { full, name } => did(tf!("приложение {name}", "app {name}", ja: "アプリ {name}", pt: "app {name}", zh: "应用 {name}", es: "aplicación {name}", de: "App {name}", fr: "application {name}", tr: "uygulama {name}", tw: "應用程式 {name}", uk: "програма {name}"), ps_with(REMOVE_APPX, &[(VAR_PACKAGE, &full)]).0),
+            Item::Prov { pkg, name } => did(tf!("подготовлено {name}", "provisioned {name}", ja: "プロビジョニング {name}", pt: "provisionado {name}", zh: "预置应用 {name}", es: "en imagen {name}", de: "bereitgestellt {name}", fr: "application préinstallée {name}", tr: "ön yüklü {name}", tw: "預載應用程式 {name}", uk: "підготовлено {name}"), ps_with(REMOVE_PROV, &[(VAR_PACKAGE, &pkg)]).0),
         }
     }
     for t in TELEMETRY_TASKS.iter().filter(|t| task_exists(t)) {
+        // what the task was, kept next to the log: the only way to get it back
+        if let Ok((true, xml)) = run_raw("schtasks.exe", &["/Query", "/TN", t, "/XML"], &[]) {
+            let _ = log.write(log::task_file(t), &xml);
+        }
         did(tf!("задача {t}", "task {t}", ja: "タスク {t}", pt: "tarefa {t}", zh: "任务 {t}", es: "tarea {t}", de: "Aufgabe {t}", fr: "tâche {t}", tr: "görev {t}", tw: "排程工作 {t}", uk: "завдання {t}"), run("schtasks.exe", &["/Delete", "/TN", t, "/F"]).0);
     }
     if od {
@@ -205,6 +255,8 @@ fn apply(od: bool, edge: bool) -> Result<(), String> {
 }
 
 fn main() {
+    // runs elevated: no DLL from the program's own folder
+    winrust_common::secure::system_dlls_only();
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let has = |f: &str| a.iter().any(|x| x == f);
@@ -284,6 +336,34 @@ mod tests {
     fn parses_listing_and_skips_nonremovable_and_quotes() {
         let out = "appx|Microsoft.BingNews_1_x64__8wekyb|Microsoft.BingNews|False\nappx|Microsoft.ZuneMusic_1|Microsoft.ZuneMusic|True\nprov|Clipchamp.Clipchamp_1|Clipchamp.Clipchamp\nprov|X'Y|Microsoft.BingNews\nappx|a|Microsoft.WindowsStore|False\n";
         assert_eq!(parse(out).len(), 2);
+    }
+
+    #[test]
+    fn a_package_is_named_in_plain_ascii_or_left_alone() {
+        for id in ["Microsoft.BingNews_4.55.62231.0_x64__8wekyb3d8bbwe", "Microsoft.BingNews_2022.507.446.0_neutral_~_8wekyb3d8bbwe", "D5EA27B7.Duolingo-LearnLanguagesforFree"] {
+            assert!(plain_id(id), "{id}");
+            assert_eq!(parse(&format!("appx|{id}|Microsoft.BingNews|False\nprov|{id}|Microsoft.BingNews\n")).len(), 2, "{id}");
+        }
+        // the five characters PowerShell reads as a single quote, and what else ends a string or a statement
+        for bad in ["X'Y", "X\u{2018}Y", "X\u{2019}Y", "X\u{201A}Y", "X\u{201B}Y", "X\"Y", "X Y", "X;Y", "X$Y", "X`Y", "X(Y)", "X\u{e9}Y", ""] {
+            assert!(!plain_id(bad), "{bad:?}");
+            assert!(parse(&format!("appx|{bad}|Microsoft.BingNews|False\nprov|{bad}|Microsoft.BingNews\nappx|Microsoft.BingNews_1|{bad}|False\n")).is_empty(), "{bad:?}");
+        }
+        assert!(!plain_id(&"x".repeat(300)));
+    }
+
+    #[test]
+    fn removal_takes_the_package_from_a_variable() {
+        for script in [REMOVE_APPX, REMOVE_PROV] {
+            assert!(script.contains(&format!("$env:{VAR_PACKAGE}")) && !script.contains('\''), "{script}");
+        }
+        // read only: the variable arrives whole, whatever is in it, and modules come from PowerShell's own folder
+        let nasty = "a'b\u{2019}; exit 7; $(exit 7)";
+        let (ok, out) = ps_with("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $env:WINRUST_PACKAGE; $env:PSModulePath", &[(VAR_PACKAGE, nasty)]);
+        assert!(ok, "{out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], nasty);
+        assert!(lines[1].to_ascii_lowercase().ends_with(r"\system32\windowspowershell\v1.0\modules"), "{out}");
     }
 
     struct EnvGuard {
