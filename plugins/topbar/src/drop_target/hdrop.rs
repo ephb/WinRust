@@ -215,6 +215,35 @@ mod tests {
         assert!(parse(&block((0, 0), true, &wide_list(&[r"C:\a.txt", "-Command"])), latin).is_none());
     }
 
+    /// A real drop must never be refused for where the heap happened to put its block: many blocks of one size (which
+    /// the heap then serves from its small-block lists), and one large enough to get pages of its own.
+    #[test]
+    fn a_drop_is_found_wherever_the_heap_keeps_it() {
+        unsafe {
+            let small = block((3, 4), true, &wide_list(&[r"C:\Windows\notepad.exe"]));
+            let name = format!(r"C:\{}.txt", "x".repeat(200));
+            let large = block((5, 6), true, &wide_list(&std::iter::repeat_n(name.as_str(), 4000).collect::<Vec<_>>()));
+            assert!(large.len() > 1 << 20 && large.len() < MAX_BLOCK);
+            for (data, count) in [(&small, 200), (&large, 2)] {
+                for flags in [GMEM_MOVEABLE, GMEM_FIXED] {
+                    let handles: Vec<HGLOBAL> = (0..count)
+                        .map(|_| {
+                            let h = GlobalAlloc(flags, data.len());
+                            assert!(!h.is_null());
+                            std::ptr::copy_nonoverlapping(data.as_ptr(), GlobalLock(h).cast::<u8>(), data.len());
+                            GlobalUnlock(h);
+                            h
+                        })
+                        .collect();
+                    for h in handles {
+                        assert!(checked(h as usize), "block of {} bytes, flags {flags}", data.len());
+                        assert_eq!(take(h as usize).map(|d| d.files.len()), Some(if data.len() > 1 << 20 { 4000 } else { 1 }));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_a_live_block_of_this_process_is_read_and_freed() {
         unsafe {

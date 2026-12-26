@@ -202,8 +202,8 @@ pub(super) fn run() {
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), class.as_ptr(), WS_POPUP, bx, by, br - bx, bar_h(), null_mut(), null_mut(), hi, null());
         create_host();
         // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (appbar callbacks).
-        // Not the shell's notices (SHELLHOOK: Windows' own arrive regardless, and one of them carries an address) and
-        // not WM_COPYDATA, which this window never reads: neither is let in from a program with fewer rights.
+        // Not the shell's notices (SHELLHOOK: one carries an address; an elevated bar may then miss those that normal
+        // programs cause: attention, media keys) and not WM_COPYDATA, which this window never reads.
         for m in [CALLBACK, i18n::style::bar_settings_msg()] { ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, null_mut()); }
         register_bar_msgs(hwnd); // explorer restarted (it runs unelevated) and WinRust Settings Bar settings IPC
         drop_target::install(hwnd); // OLE drops: a file on an app's button opens with it; WM_DROPFILES stays as well

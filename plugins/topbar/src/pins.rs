@@ -55,10 +55,24 @@ pub(super) fn set_manager_unpinned(unpin: bool) -> bool {
     list_manager(&unpinned_file(), unpin)
 }
 
+/// The unpinned list as text, empty when there is none. What is read here is written back into the user's profile, so
+/// an elevated bar reads it through no link: one in the list's place could name a file its user may not read.
+fn read_list(file: &std::path::Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+    if !winrust_common::secure::elevated() {
+        return winrust_common::style::read_or_missing(file);
+    }
+    match winrust_common::secure::read(file, 1 << 20) {
+        Ok(bytes) => String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Puts the file manager on the unpinned list or takes it off. False when nothing was written: it is so already, or the
 /// list cannot be read (writing it would forget every other unpinned app).
 fn list_manager(file: &std::path::Path, unpin: bool) -> bool {
-    let Ok(text) = winrust_common::style::read_or_missing(file) else { return false };
+    let Ok(text) = read_list(file) else { return false };
     if text.lines().any(|l| l == file_manager::UNPINNED) == unpin {
         return false;
     }
@@ -69,7 +83,7 @@ fn list_manager(file: &std::path::Path, unpin: bool) -> bool {
 
 /// Adds an app to the unpinned list, unless the list cannot be read: writing it would forget every other unpinned app.
 fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
-    let Ok(mut t) = winrust_common::style::read_or_missing(file) else { return };
+    let Ok(mut t) = read_list(file) else { return };
     t.push_str(&key_line(key));
     t.push('\n');
     let _ = winrust_common::secure::user_write(file, t.as_bytes());
@@ -156,7 +170,7 @@ unsafe fn link_bytes(sl: &IShellLinkW) -> Option<Vec<u8>> {
 /// Pinned again: no longer on the unpinned list.
 fn forget_unpinned(key: &(String, String)) {
     let line = key_line(key);
-    if let Ok(t) = std::fs::read_to_string(unpinned_file()) {
+    if let Some(t) = read_list(&unpinned_file()).ok().filter(|t| !t.is_empty()) {
         let _ = winrust_common::secure::user_write(&unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>().as_bytes());
     }
 }
