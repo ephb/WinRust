@@ -272,6 +272,9 @@ pub(crate) fn run_winrust_restart(id: Option<&'static str>) {
 
 /// Runs `WinRust.exe` with `args` silently elevated (used by the Auto-update switch).
 pub(crate) fn run_winrust(args: &'static str) {
+    if super::winrust_updates::updates_off() {
+        return; // every caller is an update switch: none of them asks UAC in a build without updates
+    }
     let exe = winrust_common::install::self_exe();
     if !exe.is_file() {
         return;

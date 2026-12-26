@@ -83,9 +83,16 @@ pub(super) fn letter(h: HWND) {
 
 pub(super) fn open(h: HWND) {
     let Some(v) = current(h) else { return };
-    if !v.mount.is_empty() {
-        unsafe { ShellExecuteW(h, w("open").as_ptr(), w(&v.mount).as_ptr(), null(), null(), SW_SHOW) };
+    if v.mount.is_empty() {
+        return;
     }
+    if winrust_common::secure::elevated() {
+        // which program opens a folder is the user's to register: as administrator it is started with the desktop
+        // user's rights, or not at all
+        let _ = winrust_common::launch::program(&v.mount);
+        return;
+    }
+    unsafe { ShellExecuteW(h, w("open").as_ptr(), w(&v.mount).as_ptr(), null(), null(), SW_SHOW) };
 }
 
 /// The letter of a volume that may be formatted, deleted or resized: "D:\\" that is neither the system drive

@@ -107,7 +107,14 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
             if let Some(folder) = sys::pick_folder(hwnd) {
                 if let Some(d) = appdata_dir() {
                     let f = d.join("topbar-shot.txt");
-                    let cur = std::fs::read_to_string(&f).unwrap_or_else(|_| SHOT_TEMPLATE.into());
+                    // what is read here is written back into the user's folder: as administrator never through a link
+                    // to a file only administrators can read
+                    let cur = if winrust_common::secure::elevated() {
+                        winrust_common::secure::read(&f, 64 * 1024).ok().and_then(|b| String::from_utf8(b).ok())
+                    } else {
+                        std::fs::read_to_string(&f).ok()
+                    }
+                    .unwrap_or_else(|| SHOT_TEMPLATE.into());
                     let _ = winrust_common::secure::user_write(&f, with_kv_line(&cur, "folder", &folder).as_bytes());
                 }
                 return Some(tf!("Папка снимков: {}", "Screenshot folder: {}", zh: "截图文件夹：{}", tw: "截圖資料夾：{}", es: "Carpeta de capturas: {}", ja: "保存先: {}", pt: "Pasta de capturas: {}", uk: "Тека знімків: {}", fr: "Dossier des captures d’écran : {}", de: "Ordner für Bildschirmfotos: {}", tr: "Ekran görüntüsü klasörü: {}", folder));

@@ -119,6 +119,15 @@ fn main() {
         std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
     if args.get(1).map(String::as_str) == Some("--nightlight") {
+        // the helper stays for the whole session and follows values any program of the user can set: one started as
+        // administrator hands over to a copy with the desktop user's rights
+        if winrust_common::secure::elevated() && winrust_common::launch::has_session_user_token() {
+            if let Ok(exe) = std::env::current_exe() {
+                if winrust_common::launch::executable_args(&exe, &["--nightlight"]) {
+                    return;
+                }
+            }
+        }
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
