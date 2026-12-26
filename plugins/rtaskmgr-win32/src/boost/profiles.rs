@@ -1,6 +1,6 @@
 use crate::sys;
-use std::{fs, path::{Path, PathBuf}, ptr::null_mut, sync::Mutex};
-use super::{Id, program_data};
+use std::{path::Path, sync::Mutex};
+use super::Id;
 
 static PROFILE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -37,12 +37,14 @@ pub(super) const WORK_PROCS: &[ProcSpec] = &[
     ("gamebarftserver.exe", None),
 ];
 
-fn profile_file() -> PathBuf {
-    program_data().join(r"WinRust\profile.txt")
-}
+/// The undo list, `%ProgramData%\WinRust\profile.txt`: read and written through `crate::trusted` only.
+const PROFILE_FILE: &str = "profile.txt";
+
+/// A saved profile: which one, the services it stopped, the commands that start its programs again.
+pub(super) type Profile = (Id, Vec<String>, Vec<String>);
 
 /// Файл профиля: первая строка game/work, дальше `svc|<имя>` (остановлено нами) и `run|<команда>` (закрыто нами).
-pub fn parse_profile(text: &str) -> Option<(Id, Vec<String>, Vec<String>)> {
+pub fn parse_profile(text: &str) -> Option<Profile> {
     let mut lines = text.lines();
     let id = match lines.next()?.trim() {
         "game" => Id::Game,
@@ -71,43 +73,48 @@ pub(super) fn profile_text(id: Id, svcs: &[&str], runs: &[String]) -> String {
     text
 }
 
-/// profile.txt лежит в ProgramData, где файл может создать любой, а мы по нему запускаем службы и программы от админа:
-/// верим только файлу, которым владеет администратор или SYSTEM (так создаёт его повышенный диспетчер).
-pub(super) fn admin_owned(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::{Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT}, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid},
-    };
-    let p: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
-    if unsafe { GetNamedSecurityInfoW(p.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) } != 0 {
-        return false;
-    }
-    let ok = unsafe { IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0 };
-    unsafe { LocalFree(sd) };
-    ok
+/// A service a profile can have stopped: only those are started again from the file.
+fn known_service(name: &str) -> bool {
+    GAME_SVCS.iter().chain(WORK_SVCS).any(|s| s.eq_ignore_ascii_case(name))
 }
 
-fn read_profile_at(path: &Path, trusted: &impl Fn(&Path) -> bool) -> Option<(Id, Vec<String>, Vec<String>)> {
-    if !trusted(path) {
-        return None;
-    }
-    fs::read_to_string(path).ok().and_then(|t| parse_profile(&t))
+/// The program of a `run|` line, when the line has the shape `profile_on` writes: `"<path>"` and what follows.
+fn run_parts(cmd: &str) -> Option<(&str, &str)> {
+    cmd.strip_prefix('"')?.split_once('"')
 }
 
-fn read_profile() -> Option<(Id, Vec<String>, Vec<String>)> {
-    read_profile_at(&profile_file(), &admin_owned)
+/// A command a profile can have saved: `"<absolute path>\<a program of the lists>"` with exactly the arguments the
+/// list gives for it. Nothing else is ever started from the file, whoever wrote it.
+pub(super) fn known_run(cmd: &str) -> bool {
+    let Some((exe, rest)) = run_parts(cmd) else { return false };
+    let path = Path::new(exe);
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    path.is_absolute() && GAME_PROCS.iter().chain(WORK_PROCS).any(|(proc, again)| {
+        *proc == name && again.is_some_and(|args| if args.is_empty() { rest.is_empty() } else { rest.strip_prefix(' ') == Some(args) })
+    })
 }
 
-fn write_profile(text: &str) -> Result<(), String> {
-    let f = profile_file();
-    // чужой файл перезаписывать нельзя: владелец остался бы прежним
-    if f.exists() && !admin_owned(&f) {
-        fs::remove_file(&f).map_err(|e| e.to_string())?;
+/// Only what `profile_on` could have written stays (see `known_service`, `known_run`).
+pub(super) fn vetted((id, svcs, runs): Profile) -> Profile {
+    (id, svcs.into_iter().filter(|s| known_service(s)).collect(), runs.into_iter().filter(|r| known_run(r)).collect())
+}
+
+/// profile.txt names services and programs that are started with administrator rights behind them, so it counts only
+/// as an administrators' file in an administrators' folder, checked on the handle it is read from (`trusted::read`):
+/// the owner alone says little, since a file can be hard-linked or moved under this name.
+fn read_profile() -> Option<Profile> {
+    let text = String::from_utf8(crate::trusted::read(PROFILE_FILE, 64 << 10)?).ok()?;
+    parse_profile(&text).map(vetted)
+}
+
+/// The undo list: written again while services are already stopped, so the old one must survive a failed write
+/// (`trusted::write` replaces the file in one step). `None` removes it.
+fn save_profile(text: Option<&str>) -> Result<(), String> {
+    match text {
+        Some(t) => crate::trusted::write(PROFILE_FILE, t.as_bytes()),
+        None => crate::trusted::remove(PROFILE_FILE),
     }
-    // the undo list: written again while services are already stopped, so the old one must survive a failed write
-    crate::store::replace(&f, text).map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())
 }
 
 pub(super) fn active_profile() -> Option<Id> {
@@ -150,13 +157,13 @@ pub(super) fn profile_on(id: Id, donors: &[u32]) -> Result<String, String> {
     let (svcs, procs) = if id == Id::Game { (GAME_SVCS, GAME_PROCS) } else { (WORK_SVCS, WORK_PROCS) };
     let running: Vec<String> = sys::services().into_iter().filter(|s| s.running).map(|s| s.name).collect();
     let svcs: Vec<&str> = svcs.iter().copied().filter(|s| running.iter().any(|r| r.eq_ignore_ascii_case(s))).collect();
-    // (pid, команда для запуска обратно)
-    let targets: Vec<(u32, Option<String>)> = processes()
+    // (pid, имя, команда для запуска обратно)
+    let targets: Vec<(u32, String, Option<String>)> = processes()
         .into_iter()
         .filter_map(|(pid, name, exe)| {
             let (_, again) = procs.iter().find(|p| p.0 == name)?;
             let cmd = again.zip(exe).map(|(args, exe)| if args.is_empty() { format!("\"{exe}\"") } else { format!("\"{exe}\" {args}") });
-            Some((pid, cmd))
+            Some((pid, name, cmd))
         })
         .collect();
     let add = |runs: &mut Vec<String>, cmd: &String| {
@@ -166,20 +173,21 @@ pub(super) fn profile_on(id: Id, donors: &[u32]) -> Result<String, String> {
     };
     // файл отмены — до изменений: не записался (или нас прервали), значит, ничего не тронуто без следа
     let mut runs: Vec<String> = vec![];
-    targets.iter().filter_map(|t| t.1.as_ref()).for_each(|c| add(&mut runs, c));
-    write_profile(&profile_text(id, &svcs, &runs))?;
+    targets.iter().filter_map(|t| t.2.as_ref()).for_each(|c| add(&mut runs, c));
+    save_profile(Some(&profile_text(id, &svcs, &runs)))?;
     let stopped: Vec<&str> = svcs.into_iter().filter(|s| sys::service_ctl(s, false).is_ok()).collect();
     let mut closed = 0;
     runs.clear();
-    for (pid, cmd) in &targets {
-        if sys::kill(*pid) {
+    for (pid, name, cmd) in &targets {
+        // the list is a moment old: only a process that still is that program is ended
+        if sys::kill_named(*pid, name) {
             closed += 1;
             if let Some(c) = cmd {
                 add(&mut runs, c);
             }
         }
     }
-    write_profile(&profile_text(id, &stopped, &runs))?;
+    save_profile(Some(&profile_text(id, &stopped, &runs)))?;
     let stopped = stopped.len();
     Ok(tf!("остановлено служб: {stopped}, закрыто процессов: {closed}", "{stopped} services stopped, {closed} processes closed", ja: "{stopped} 個のサービスを停止、{closed} 個のプロセスを終了しました", pt: "{stopped} serviços parados, {closed} processos fechados", zh: "已停止 {stopped} 个服务，关闭 {closed} 个进程", es: "{stopped} servicios detenidos, {closed} procesos cerrados", de: "{stopped} Dienste beendet, {closed} Prozesse geschlossen", fr: "{stopped} services arrêtés, {closed} processus fermés", tr: "{stopped} hizmet durduruldu, {closed} işlem kapatıldı", tw: "已停止 {stopped} 項服務，關閉 {closed} 個處理程序", uk: "зупинено служб: {stopped}, закрито процесів: {closed}"))
 }
@@ -189,17 +197,25 @@ fn launch_app(donors: &[u32], cmd: &str) -> bool {
         return true;
     }
     // без донора: программа запускается с обычными правами, но без аргументов
-    cmd.strip_prefix('"').and_then(|x| x.split('"').next()).is_some_and(winrust_common::launch::program)
+    run_parts(cmd).is_some_and(|(exe, _)| winrust_common::launch::program(exe))
 }
 
+/// A service that will not start on any later try either (disabled, removed, being removed): its row is dropped, or
+/// the profile could never be switched off and the task manager never uninstalled.
+fn gone_for_good(code: u32) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE};
+    [ERROR_SERVICE_DISABLED, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE].contains(&code)
+}
+
+/// Switches the saved profile off. `save` keeps what could not be started (`Some(text)`) or removes the list (`None`).
 pub(super) fn profile_off_with(
-    path: &Path,
-    trusted: impl Fn(&Path) -> bool,
+    saved: Option<Profile>,
+    mut save: impl FnMut(Option<&str>) -> Result<(), String>,
     mut start_svc: impl FnMut(&str) -> Result<(), u32>,
     mut start_app: impl FnMut(&str) -> bool,
 ) -> Result<String, String> {
     use windows_sys::Win32::Foundation::ERROR_SERVICE_ALREADY_RUNNING;
-    let Some((id, svcs, runs)) = read_profile_at(path, &trusted) else {
+    let Some((id, svcs, runs)) = saved else {
         return Ok(t!("профиль не был включён", "no profile was on", ja: "オンのプロファイルはありませんでした", pt: "nenhum perfil estava ligado", zh: "当时没有启用任何配置", es: "no había ningún perfil activo", de: "kein Profil war aktiv", fr: "aucun profil n’était activé", tr: "açık profil yoktu", tw: "目前未啟用任何設定檔", uk: "жоден профіль не був увімкнений").into());
     };
     let mut started = 0usize;
@@ -207,7 +223,7 @@ pub(super) fn profile_off_with(
     for s in &svcs {
         match start_svc(s) {
             Ok(()) => started += 1,
-            Err(code) if code == ERROR_SERVICE_ALREADY_RUNNING => {}
+            Err(code) if code == ERROR_SERVICE_ALREADY_RUNNING || gone_for_good(code) => {}
             Err(_) => failed_svcs.push(s.as_str()),
         }
     }
@@ -221,17 +237,19 @@ pub(super) fn profile_off_with(
         }
     }
     if !failed_svcs.is_empty() || !failed_runs.is_empty() {
-        let remain = profile_text(id, &failed_svcs, &failed_runs);
-        crate::store::replace(path, &remain).map_err(|e| e.to_string())?;
+        save(Some(&profile_text(id, &failed_svcs, &failed_runs)))?;
         let (fs, fa) = (failed_svcs.len(), failed_runs.len());
         return Err(tf!("не удалось запустить служб: {fs}, программ: {fa} (оставлены для повтора)", "failed to start {fs} services and {fa} programs (kept to retry)", ja: "{fs} 個のサービスと {fa} 個のプログラムを再起動できませんでした (再試行のため保持)", pt: "falha ao iniciar {fs} serviços e {fa} programas (mantidos para tentar de novo)", zh: "{fs} 个服务和 {fa} 个程序未能重新启动（已保留以便重试）", es: "no se pudieron iniciar {fs} servicios y {fa} programas (se conservan para reintentar)", de: "{fs} Dienste und {fa} Programme konnten nicht gestartet werden (für erneuten Versuch behalten)", fr: "impossible de démarrer {fs} services et {fa} programmes (conservés pour réessayer)", tr: "{fs} hizmet ve {fa} program başlatılamadı (yeniden denemek için saklandı)", tw: "{fs} 項服務與 {fa} 個程式無法重新啟動（已保留以便重試）", uk: "не вдалося запустити служб: {fs}, програм: {fa} (залишено для повтору)"));
     }
-    fs::remove_file(path).map_err(|e| e.to_string())?;
+    save(None)?;
     Ok(tf!("запущено служб: {started}, программ: {launched}", "{started} services and {launched} programs started again", ja: "{started} 個のサービスと {launched} 個のプログラムを再び起動しました", pt: "{started} serviços e {launched} programas iniciados de novo", zh: "已重新启动 {started} 个服务和 {launched} 个程序", es: "{started} servicios y {launched} programas iniciados de nuevo", de: "{started} Dienste und {launched} Programme wieder gestartet", fr: "{started} services et {launched} programmes redémarrés", tr: "{started} hizmet ve {launched} program yeniden başlatıldı", tw: "已重新啟動 {started} 項服務與 {launched} 個程式", uk: "запущено служб: {started}, програм: {launched}"))
 }
 
 fn profile_off_inner(donors: &[u32]) -> Result<String, String> {
-    profile_off_with(&profile_file(), admin_owned, |s| sys::service_ctl(s, true), |r| launch_app(donors, r))
+    // a program that was uninstalled meanwhile can never be started again: its row goes, like a removed service's
+    let still_there = |cmd: &String| run_parts(cmd).is_some_and(|(exe, _)| Path::new(exe).is_file());
+    let saved = read_profile().map(|(id, svcs, runs)| (id, svcs, runs.into_iter().filter(still_there).collect()));
+    profile_off_with(saved, save_profile, |s| sys::service_ctl(s, true), |r| launch_app(donors, r))
 }
 
 pub(super) fn profile_off(donors: &[u32]) -> Result<String, String> {
@@ -242,6 +260,16 @@ pub(super) fn profile_off(donors: &[u32]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, path::PathBuf};
+
+    /// The list as a plain file: what `trusted` is for `%ProgramData%\WinRust\profile.txt`.
+    fn read(f: &Path) -> Option<Profile> {
+        fs::read_to_string(f).ok().and_then(|t| parse_profile(&t))
+    }
+
+    fn save(f: &Path) -> impl FnMut(Option<&str>) -> Result<(), String> + '_ {
+        move |text| match text { Some(t) => fs::write(f, t), None => fs::remove_file(f) }.map_err(|e| e.to_string())
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("rtaskmgr-boost-{name}-{}", std::process::id()));
@@ -261,8 +289,8 @@ mod tests {
         fs::write(&f, profile_text(Id::Game, &["wuauserv", "BITS"], &runs)).unwrap();
         let (mut svcs_seen, mut apps_seen) = (vec![], vec![]);
         let res = profile_off_with(
-            &f,
-            |_| true,
+            read(&f),
+            save(&f),
             |s| { svcs_seen.push(s.to_string()); Ok(()) },
             |r| { apps_seen.push(r.to_string()); true },
         );
@@ -284,8 +312,8 @@ mod tests {
         fs::write(&f, profile_text(Id::Work, &["Steam Client Service", "XblAuthManager"], &runs)).unwrap();
 
         let err = profile_off_with(
-            &f,
-            |_| true,
+            read(&f),
+            save(&f),
             |s| if s == "XblAuthManager" { Err(1061) } else { Ok(()) },
             |r| !r.contains("EpicGamesLauncher"),
         )
@@ -301,8 +329,8 @@ mod tests {
 
         let (mut retry_svcs, mut retry_apps) = (vec![], vec![]);
         let ok = profile_off_with(
-            &f,
-            |_| true,
+            read(&f),
+            save(&f),
             |s| { retry_svcs.push(s.to_string()); Ok(()) },
             |r| { retry_apps.push(r.to_string()); true },
         );
@@ -320,8 +348,8 @@ mod tests {
         let f = dir.join("profile.txt");
         fs::write(&f, profile_text(Id::Game, &["wuauserv", "BITS"], &[])).unwrap();
         let res = profile_off_with(
-            &f,
-            |_| true,
+            read(&f),
+            save(&f),
             |s| if s == "wuauserv" { Err(ERROR_SERVICE_ALREADY_RUNNING) } else { Ok(()) },
             |_| true,
         );
@@ -336,9 +364,10 @@ mod tests {
         let f = dir.join("profile.txt");
         fs::write(&f, profile_text(Id::Game, &["wuauserv"], &[])).unwrap();
         let (mut svc_called, mut app_called) = (false, false);
+        // a file that is not an administrator's reads as no profile at all (`trusted::read` gives None)
         let res = profile_off_with(
-            &f,
-            |_| false,
+            None,
+            save(&f),
             |_| { svc_called = true; Ok(()) },
             |_| { app_called = true; true },
         );
@@ -346,6 +375,46 @@ mod tests {
         assert!(!svc_called && !app_called);
         assert!(f.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_service_that_can_never_start_again_does_not_keep_the_profile() {
+        let dir = temp_dir("gone");
+        let f = dir.join("profile.txt");
+        fs::write(&f, profile_text(Id::Game, &["WSearch", "DiagTrack", "Spooler", "BITS"], &[])).unwrap();
+        // disabled, removed, marked for deletion; and one that starts
+        let res = profile_off_with(read(&f), save(&f), |s| match s { "WSearch" => Err(1058), "DiagTrack" => Err(1060), "Spooler" => Err(1072), _ => Ok(()) }, |_| true);
+        assert!(res.is_ok(), "{res:?}");
+        assert!(!f.exists(), "nothing is left to retry");
+        // any other failure still keeps its row
+        fs::write(&f, profile_text(Id::Game, &["WSearch", "BITS"], &[])).unwrap();
+        assert!(profile_off_with(read(&f), save(&f), |s| if s == "BITS" { Err(5) } else { Err(1058) }, |_| true).is_err());
+        assert_eq!(read(&f), Some((Id::Game, vec!["BITS".into()], vec![])));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_what_a_profile_can_have_saved_is_started_from_the_file() {
+        for ok in [r#""C:\Users\a\AppData\Local\Microsoft\OneDrive\OneDrive.exe" /background"#, r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#, r#""D:\Games\Battle.net\Battle.net.exe""#] {
+            assert!(known_run(ok), "{ok}");
+        }
+        for bad in [
+            r#""C:\Users\Public\x.exe""#,                       // not a program of the lists
+            r#""C:\Users\a\OneDrive.exe" /background & calc"#,   // other arguments
+            r#""C:\Users\a\OneDrive.exe""#,                      // the arguments are missing
+            r#""C:\Steam\steam.exe" -silent -x"#,
+            r#""D:\Games\Battle.net.exe" --exec=x"#,              // none are expected
+            r#""steam.exe" -silent"#,                              // no path: would be searched for
+            r#""..\steam.exe" -silent"#,
+            r"C:\Steam\steam.exe -silent",                        // not quoted
+            r#""C:\Program Files\Microsoft\Teams\teams.exe""#,   // closed, but never started again by us
+            r#"cmd /c "C:\Steam\steam.exe" -silent"#,
+            "",
+        ] {
+            assert!(!known_run(bad), "{bad}");
+        }
+        let forged = "game\nsvc|wuauserv\nsvc|TrustedInstaller\nsvc|bits\nrun|\"C:\\Users\\Public\\x.exe\"\nrun|\"C:\\a\\Dropbox.exe\" /systemstartup\n";
+        assert_eq!(parse_profile(forged).map(vetted), Some((Id::Game, vec!["wuauserv".into(), "bits".into()], vec!["\"C:\\a\\Dropbox.exe\" /systemstartup".into()])));
     }
 
     #[test]

@@ -2,9 +2,8 @@
 //! (апдейтеры, исключения Defender, NTFS, блокировка рекламы в hosts, фоновая работа, VBS). Всё обратимо; долгие действия идут в фоновом потоке,
 //! результат забирает такт окна (`take_done`).
 use std::{
-    fs,
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
 };
@@ -105,12 +104,14 @@ pub fn take_done() -> Vec<String> {
     std::mem::take(&mut *DONE.lock().unwrap())
 }
 
+// Program Files and ProgramData as Windows reports them. This page works elevated, and the environment of an elevated
+// process is whatever started it chose: %ProgramFiles% from there would pick the debloat.exe that gets run.
 fn program_files() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into()))
+    PathBuf::from(winrust_common::launch::program_files_dir())
 }
 
-pub(super) fn program_data() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
+fn program_data() -> PathBuf {
+    PathBuf::from(winrust_common::launch::program_data_dir())
 }
 
 fn topbar_installed() -> bool {
@@ -123,8 +124,10 @@ fn debloat_exe() -> Option<PathBuf> {
     [Some(program_files().join(r"debloat\debloat.exe")), near].into_iter().flatten().find(|p| p.is_file())
 }
 
+/// The group's undo file is there and an administrator's (debloat writes it elevated): one any user could have put
+/// there does not show the group as on, and does not make an uninstall run `debloat --undo` for it.
 fn debloat_applied(group: &str) -> bool {
-    program_data().join("winrust-debloat").join(format!("undo-{group}.txt")).is_file()
+    winrust_common::secure::admin_owned(&program_data(), &Path::new("winrust-debloat").join(format!("undo-{group}.txt")))
 }
 
 fn is_profile(id: Id) -> bool {
@@ -213,12 +216,13 @@ fn run(id: Id, on: bool, donors: &[u32]) -> Result<String, String> {
             Ok(tf!("освобождено {}", "{} freed", ja: "{} 解放", pt: "{} liberados", zh: "已释放 {}", es: "{} liberados", de: "{} freigegeben", fr: "{} libérés", tr: "{} boşaltıldı", tw: "已釋放 {}", uk: "звільнено {}", crate::ui::fmt_mem(freed)))
         }
         Id::MemAuto => {
-            let f = winrust_common::mem::auto_file().ok_or("ProgramData?")?;
+            // the switch is obeyed only as an administrators' file in an administrators' folder (`mem::auto_on`)
+            let name = winrust_common::mem::auto_file().and_then(|f| Some(f.file_name()?.to_str()?.to_string())).ok_or("ProgramData?")?;
             if on {
-                fs::create_dir_all(f.parent().unwrap()).and_then(|_| fs::write(&f, "1")).map_err(|e| e.to_string())?;
+                crate::trusted::write(&name, b"1").map_err(|e| e.to_string())?;
                 Ok(t!("включено (работает, пока запущена панель)", "on (works while the bar runs)", ja: "オン (バーの実行中に動作)", pt: "ligado (funciona enquanto a barra estiver em execução)", zh: "开（仅在 topbar 运行时有效）", es: "activado (funciona mientras la barra esté en marcha)", de: "an (wirkt, solange die Leiste läuft)", fr: "activé (fonctionne tant que la barre est active)", tr: "açık (çubuk çalışırken etkili)", tw: "開啟（於 topbar 執行期間生效）", uk: "увімкнено (працює, поки запущена панель)").into())
             } else {
-                let _ = fs::remove_file(&f);
+                crate::trusted::remove(&name).map_err(|e| e.to_string())?;
                 Ok(t!("выключено", "off", ja: "オフ", pt: "desligado", zh: "关", es: "desactivado", de: "aus", fr: "désactivé", tr: "kapalı", tw: "關閉", uk: "вимкнено").into())
             }
         }
@@ -263,8 +267,7 @@ pub fn undo_all() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-    use super::profiles::{GAME_PROCS, WORK_PROCS, admin_owned, profile_text};
+    use super::profiles::{GAME_PROCS, WORK_PROCS, profile_text};
 
     #[test]
     fn profile_file_round_trip() {
@@ -277,7 +280,7 @@ mod tests {
         assert_eq!(parse_profile(""), None);
         let written = profile_text(Id::Work, &["BITS"], &["\"a.exe\"".into()]);
         assert_eq!(parse_profile(&written), Some((Id::Work, vec!["BITS".into()], vec!["\"a.exe\"".into()])));
-        assert!(!admin_owned(Path::new(r"C:\no such file")));
+        assert!(!debloat_applied("no-such-group"));
     }
 
     #[test]
@@ -289,7 +292,10 @@ mod tests {
         for (p, _) in GAME_PROCS.iter().chain(WORK_PROCS) {
             assert_eq!(*p, p.to_lowercase(), "имена процессов сравниваются в нижнем регистре");
         }
-        assert!(shell::ours(r"C:\WINDOWS\System32\systray.exe") && !shell::ours("cmd.exe /c exit"));
+        let sys32 = winrust_common::launch::system32_dir();
+        assert!(shell::ours(&format!(r"{}\SYSTRAY.exe", sys32.to_uppercase())) && !shell::ours("cmd.exe /c exit"));
+        // a path that only ends like ours is somebody else's program
+        assert!(!shell::ours(r"C:\Users\Public\system32\systray.exe") && !shell::ours(&format!(r"{sys32}\systray.exe /x")));
     }
 
     #[test]

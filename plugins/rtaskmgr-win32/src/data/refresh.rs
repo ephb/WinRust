@@ -64,7 +64,7 @@ impl Data {
 
         // ---- processes and suspicious activity ----
         static WINDIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let windir = WINDIR.get_or_init(|| std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()));
+        let windir = WINDIR.get_or_init(winrust_common::launch::windows_dir); // not %WINDIR%: files under it are taken for Windows' own
         let lang = lang!();
         for p in src.sys.processes().values() {
             let pid = p.pid().as_u32();

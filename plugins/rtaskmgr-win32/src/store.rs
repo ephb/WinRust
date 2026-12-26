@@ -1,6 +1,16 @@
 //! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
+//!
+//! That folder is the unelevated user's to change, so the elevated instance treats it as untrusted: it finds it without
+//! the environment, reads and writes in it only through the link-safe calls of `winrust_common::secure`, and does not
+//! take its rules from it (see `load`).
 use crate::model::order::{self, Order};
-use std::{collections::HashMap, fs, io::{self, Write}, path::{Path, PathBuf}};
+use std::{collections::HashMap, fs, io, path::{Path, PathBuf}, sync::Mutex};
+use winrust_common::secure;
+
+/// No file of ours is anywhere near this long (a week of history is about 1 MB); a longer one is not read.
+const MAX_FILE: u64 = 32 << 20;
+/// The rules the elevated instance obeys, under `%ProgramData%\WinRust` (see `crate::trusted`).
+const RULES_FILE: &str = "rtaskmgr-rules.txt";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RuleAct {
@@ -81,9 +91,18 @@ impl Default for Settings {
     }
 }
 
-pub fn dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("rtaskmgr")
+/// `%APPDATA%\rtaskmgr`. An elevated process does not ask its environment where that is (whoever started it chose
+/// the variables): it gets the folder of its own account from Windows, or none at all.
+pub fn dir() -> Option<PathBuf> {
+    match winrust_common::launch::roaming_app_data_dir() {
+        Some(base) => Some(base.join("rtaskmgr")),
+        None if secure::elevated() => None,
+        None => Some(std::env::temp_dir().join("rtaskmgr")),
+    }
+}
+
+fn file(name: &str) -> io::Result<PathBuf> {
+    dir().map(|d| d.join(name)).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no settings folder"))
 }
 
 pub fn render(s: &Settings) -> String {
@@ -91,17 +110,7 @@ pub fn render(s: &Settings) -> String {
         "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\nnetproc={}\ngputemp={}\naskend={}\ncpugraph={}\nkerneltimes={}\nsummary={}\nspeed={}\n",
         s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8, s.ask_end as u8, s.cpu_graph, s.kernel_times as u8, s.summary as u8, s.speed
     );
-    for r in &s.rules {
-        let act = match r.act {
-            RuleAct::Lower => "lower".to_string(),
-            RuleAct::Notify => "notify".to_string(),
-            RuleAct::Priority(class) => format!("priority:{class}"),
-        };
-        // Preserve the old record for enabled legacy rules, so downgrading does
-        // not discard them. Old versions ignore the extended records entirely.
-        let state = if r.enabled && !matches!(r.act, RuleAct::Priority(_)) { String::new() } else { format!("|{}", r.enabled as u8) };
-        t += &format!("rule={}|{}|{}|{}|{}{state}\n", r.proc, r.cpu, r.secs, act, r.hits);
-    }
+    t += &render_rules(&s.rules);
     let mut pages: Vec<usize> = s.colw.keys().copied().collect();
     pages.sort_unstable();
     for p in pages {
@@ -112,6 +121,23 @@ pub fn render(s: &Settings) -> String {
     pages.sort_unstable();
     for (p, o) in pages {
         t += &format!("cols={p}:{}\n", order::render(o));
+    }
+    t
+}
+
+/// The `rule=` lines of a settings file.
+pub fn render_rules(rules: &[Rule]) -> String {
+    let mut t = String::new();
+    for r in rules {
+        let act = match r.act {
+            RuleAct::Lower => "lower".to_string(),
+            RuleAct::Notify => "notify".to_string(),
+            RuleAct::Priority(class) => format!("priority:{class}"),
+        };
+        // Preserve the old record for enabled legacy rules, so downgrading does
+        // not discard them. Old versions ignore the extended records entirely.
+        let state = if r.enabled && !matches!(r.act, RuleAct::Priority(_)) { String::new() } else { format!("|{}", r.enabled as u8) };
+        t += &format!("rule={}|{}|{}|{}|{}{state}\n", r.proc, r.cpu, r.secs, act, r.hits);
     }
     t
 }
@@ -195,40 +221,78 @@ pub fn parse(text: &str) -> Settings {
     s
 }
 
+/// What the elevated instance last read from or wrote to its rules file: it is written again only when it changes.
+static TRUSTED_RULES: Mutex<Option<String>> = Mutex::new(None);
+
+/// The settings of this user. Window state and columns are harmless whoever wrote them (`parse` bounds them), rules
+/// are not: they change the priority of any process the instance can reach. So an elevated instance takes its rules
+/// from the administrators' file under `%ProgramData%\WinRust`, never from `settings.ini`, which the unelevated user
+/// (and anything running as them) can rewrite.
 pub fn load() -> Settings {
-    read_text(&dir().join("settings.ini")).map(|t| parse(&t)).unwrap_or_default()
+    let mut s = file("settings.ini").and_then(|f| read_text(&f)).map(|t| parse(&t)).unwrap_or_default();
+    if secure::elevated() {
+        let text = crate::trusted::read(RULES_FILE, 1 << 20).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        s.rules = parse(&text).rules;
+        *TRUSTED_RULES.lock().unwrap_or_else(|e| e.into_inner()) = Some(render_rules(&s.rules));
+    }
+    s
 }
 
 pub fn save(s: &Settings) {
-    let _ = replace(&dir().join("settings.ini"), &render(s));
+    let Ok(f) = file("settings.ini") else { return };
+    if !secure::elevated() {
+        let _ = replace(&f, &render(s));
+        return;
+    }
+    // the unelevated instance keeps its own rules in settings.ini: they stay as they are, ours go to the trusted file
+    let own = read_text(&f).unwrap_or_default();
+    let _ = replace(&f, &(render(&Settings { rules: vec![], ..s.clone() }) + &rule_lines(&own)));
+    let rules = render_rules(&s.rules);
+    let mut last = TRUSTED_RULES.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref().unwrap_or_default() != rules {
+        let done = if rules.is_empty() { crate::trusted::remove(RULES_FILE) } else { crate::trusted::write(RULES_FILE, rules.as_bytes()) };
+        if done.is_ok() {
+            *last = Some(rules);
+        }
+    }
+}
+
+/// The `rule=` lines of `text`, as they are.
+fn rule_lines(text: &str) -> String {
+    text.lines().filter(|l| l.starts_with("rule=")).map(|l| format!("{l}\n")).collect()
 }
 
 /// The whole file or the old one: `fs::write` empties the file first, so a crash or a full disk in the middle of it would
 /// lose every setting and rule. The new text goes to a file of its own, which then takes the place of the old one.
+/// From an elevated process the write is link-safe (`secure::write`): no folder on the way may be a link, and the
+/// new file takes the place of whatever has the name without being written through it.
 pub fn replace(path: &Path, text: &str) -> io::Result<()> {
-    winrust_common::style::write_atomic_bytes(path, text.as_bytes())
+    secure::user_write_atomic(path, text.as_bytes())
 }
 
 /// One damaged byte (a line cut in the middle of a letter) must cost that line, not the whole file.
+/// An elevated process reads without following a link and with a size limit: the folder is not its own.
 fn read_text(path: &Path) -> io::Result<String> {
-    fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+    let bytes = if secure::elevated() { secure::read(path, MAX_FILE)? } else { fs::read(path)? };
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 // ---------- история: одна строка в минуту, поля через ';' ----------
-fn hist_path() -> PathBuf {
-    dir().join("history.csv")
+fn hist_path() -> io::Result<PathBuf> {
+    file("history.csv")
 }
 
 pub fn append_history(line: &str) {
-    let _ = fs::create_dir_all(dir());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(hist_path()) {
-        let _ = writeln!(f, "{line}");
+    if let Ok(p) = hist_path() {
+        let _ = secure::user_append(&p, format!("{line}\n").as_bytes(), u64::MAX);
     }
 }
 
 /// Оставляет в файле последние `max` строк (≈ 7 суток при max = 10080).
 pub fn trim_history(max: usize) {
-    trim(&hist_path(), max);
+    if let Ok(p) = hist_path() {
+        trim(&p, max);
+    }
 }
 
 fn trim(path: &Path, max: usize) {
@@ -241,7 +305,7 @@ fn trim(path: &Path, max: usize) {
 
 /// Последние `limit` записей, новые сверху.
 pub fn read_history(limit: usize) -> Vec<Vec<String>> {
-    let t = read_text(&hist_path()).unwrap_or_default();
+    let t = hist_path().and_then(|p| read_text(&p)).unwrap_or_default();
     t.lines().rev().take(limit).map(|l| l.split(';').map(str::to_string).collect()).filter(|r: &Vec<String>| r.len() >= 6).collect()
 }
 
@@ -270,6 +334,33 @@ mod tests {
         fs::write(&h, b"a;1\nb;\xD0\nc;3\nd;4\n").unwrap();
         trim(&h, 2);
         assert_eq!(read_text(&h).unwrap(), "c;3\nd;4\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rules_are_kept_apart_from_the_other_settings() {
+        let mut s = Settings::default();
+        s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2, enabled: true });
+        set_priority_rule(&mut s.rules, "game.exe", winapi::um::winbase::HIGH_PRIORITY_CLASS);
+        let rules = render_rules(&s.rules);
+        assert_eq!(parse(&rules).rules, s.rules, "the rules file of the elevated instance holds the same lines");
+        assert_eq!(rule_lines(&render(&s)), rules);
+        // what the elevated instance writes to settings.ini: its own state, and the user's rule lines untouched
+        let users = "rule=mine.exe|10|5|notify|0\n";
+        let text = render(&Settings { rules: vec![], ..s.clone() }) + &rule_lines(&format!("view=7\n{users}junk\n"));
+        assert_eq!(rule_lines(&text), users);
+        assert_eq!(parse(&text).rules.len(), 1);
+        assert_eq!(parse(&text).view, s.view);
+    }
+
+    #[test]
+    fn history_is_added_line_by_line() {
+        let dir = std::env::temp_dir().join(format!("rtaskmgr-hist-{}", std::process::id()));
+        let h = dir.join("history.csv");
+        for line in ["a;1", "b;2"] {
+            secure::user_append(&h, format!("{line}\n").as_bytes(), u64::MAX).unwrap(); // makes the folder too
+        }
+        assert_eq!(read_text(&h).unwrap(), "a;1\nb;2\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 

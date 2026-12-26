@@ -193,10 +193,36 @@ pub(super) fn filetime_u64(t: winapi::shared::minwindef::FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
 
-/// Завершает процесс (TerminateProcess).
-pub fn kill(pid: u32) -> bool {
-    use winapi::um::{processthreadsapi::TerminateProcess, winnt::PROCESS_TERMINATE};
-    with_proc(pid, PROCESS_TERMINATE, |h| unsafe { TerminateProcess(h, 1) != 0 }).unwrap_or(false)
+/// The full path of the program `pid` runs, as the kernel records it (not what the process says of itself).
+/// None when the process may not be asked: a protected system process, or one that has gone.
+pub fn image_path(pid: u32) -> Option<String> {
+    with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        (winapi::um::winbase::QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) != 0).then(|| String::from_utf16_lossy(&path[..len as usize]))
+    })
+    .flatten()
+}
+
+/// Windows marks the process critical: ending it stops the system with a bug check, whatever its name is.
+pub fn is_critical(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn IsProcessCritical(h: HANDLE, critical: *mut i32) -> i32;
+    }
+    with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION, |h| unsafe {
+        let mut critical = 0;
+        IsProcessCritical(h, &mut critical) != 0 && critical != 0
+    })
+    .unwrap_or(false)
+}
+
+/// Ends the process `pid` when it still is the program `name` (its image file name, any case) that an earlier list
+/// showed under that number: Windows hands a PID out again, and with administrator rights the newcomer could be
+/// anything. Checked and ended through one handle (`proc::kill_if`).
+pub fn kill_named(pid: u32, name: &str) -> bool {
+    let name = name.to_lowercase();
+    winrust_common::proc::kill_if(pid, |path, _| path.rsplit(['\\', '/']).next() == Some(name.as_str()))
 }
 
 /// Ends a process the user chose. One that has already gone (children leave with their parent) counts as ended.

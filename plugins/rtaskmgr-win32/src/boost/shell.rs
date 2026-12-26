@@ -10,8 +10,10 @@ pub(super) const SHELL_EXES: [&str; 4] = ["StartMenuExperienceHost.exe", "Widget
 const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
 
 /// Вместо процесса Windows запускает systray.exe: он ничего не показывает и сразу завершается.
+/// The path is written to HKLM for every user, so it is built from the System32 folder Windows reports, not from
+/// %SystemRoot% of this (elevated) process.
 fn noop_debugger() -> String {
-    format!(r"{}\System32\systray.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
+    format!(r"{}\systray.exe", winrust_common::launch::system32_dir())
 }
 
 fn w(s: &str) -> Vec<u16> {
@@ -31,8 +33,9 @@ pub(super) fn debugger(exe: &str) -> Option<String> {
     (rc == 0 && ty == REG_SZ).then(|| String::from_utf16_lossy(&buf[..len as usize / 2]).trim_end_matches('\0').to_string())
 }
 
+/// Exactly the value `shell_set` writes: a Debugger that merely ends in `\system32\systray.exe` is another program.
 pub(super) fn ours(v: &str) -> bool {
-    v.to_lowercase().ends_with(r"\system32\systray.exe")
+    v.eq_ignore_ascii_case(&noop_debugger())
 }
 
 pub(super) fn shell_blocked() -> bool {
@@ -54,7 +57,7 @@ pub(super) fn shell_set(on: bool) -> Result<String, String> {
             }
             let v = w(&noop_debugger());
             let rc = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), w("Debugger").as_ptr(), REG_SZ, v.as_ptr() as *const _, (v.len() * 2) as u32) };
-            processes().iter().filter(|p| p.1.eq_ignore_ascii_case(exe)).for_each(|p| { sys::kill(p.0); });
+            processes().iter().filter(|p| p.1.eq_ignore_ascii_case(exe)).for_each(|p| { sys::kill_named(p.0, &p.1); });
             rc
         } else if cur.as_deref().is_some_and(ours) {
             unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), w("Debugger").as_ptr()) }
