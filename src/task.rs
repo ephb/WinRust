@@ -12,7 +12,9 @@ use windows::core::BSTR;
 pub enum When {
     /// At the user's sign-in.
     Logon,
-    /// Only when something runs it (rtaskmgr re-launching itself elevated): parallel instances allowed.
+    /// Only when something runs it: parallel instances allowed. (It was rtaskmgr's way to start elevated with no UAC prompt;
+    /// the installer makes no such task any more and removes one an older install left.)
+    #[allow(dead_code)]
     OnDemand,
     /// Every hour at this minute (0-59) when a network is up; one missed while the PC was off runs after the start (the SYSTEM updater).
     /// Not a boot trigger: that one does not fire after a Fast Startup shutdown.
@@ -115,6 +117,18 @@ pub fn delete(name: &str) -> Result<(), String> {
     unsafe { root()?.DeleteTask(&BSTR::from(name), 0) }.map_err(|e| format!("task {name}: {e}"))
 }
 
+/// The definition asks for the highest run level: for an administrator's account that is a start with full rights and
+/// no UAC prompt, by anything that may run the task.
+fn asks_highest(xml: &str) -> bool {
+    xml.contains("HighestAvailable")
+}
+
+/// Whether the registered task `name` asks for the highest run level. None when there is no such task or it cannot be read.
+pub fn runs_highest(name: &str) -> Option<bool> {
+    let xml = unsafe { root().ok()?.GetTask(&BSTR::from(name)).ok()?.Xml().ok()? };
+    Some(asks_highest(&xml.to_string()))
+}
+
 fn already_disabled(on: bool, code: u32) -> bool {
     !on && matches!(code, 0x80070002 | 0x80070003) // HRESULT_FROM_WIN32: file/path not found
 }
@@ -189,6 +203,16 @@ mod tests {
         let d = Task { name: "d", exe: Path::new(r"C:\d.exe"), args: "", user: Some("S-1-5-21-1"), highest: true, when: When::OnDemand }.xml();
         assert!(d.contains("<Triggers></Triggers>") && d.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
     }
+}
+
+#[test]
+fn the_run_level_is_read_from_the_definition() {
+    let task = |highest| Task { name: "x", exe: Path::new(r"C:\x.exe"), args: "", user: Some("S-1-5-21-1"), highest, when: When::Logon }.xml();
+    assert!(asks_highest(&task(true)));
+    assert!(!asks_highest(&task(false)));
+    // as Task Scheduler hands a definition back: indented, one element per line
+    assert!(asks_highest("<Principal id=\"Author\">\r\n  <UserId>S-1-5-21-1</UserId>\r\n  <RunLevel>HighestAvailable</RunLevel>\r\n</Principal>"));
+    assert!(!asks_highest("<Principal id=\"Author\"><RunLevel>LeastPrivilege</RunLevel></Principal>"));
 }
 
 #[test]

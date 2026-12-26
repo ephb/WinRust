@@ -8,6 +8,17 @@ pub(crate) enum OriginalDword {
     Absent,
 }
 
+/// What `OptionalDwordBackup::restore_or` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Restored {
+    /// The saved original is back.
+    Original,
+    /// Nothing was saved: the value was left as it is.
+    NoBackup,
+    /// The saved original could not be used (the reason); the default was written in its place.
+    Default(String),
+}
+
 pub(crate) struct OptionalDwordBackup<'a> {
     pub(crate) target: Dword<'a>,
     pub(crate) saved: Dword<'a>,
@@ -55,6 +66,27 @@ impl<'a> OptionalDwordBackup<'a> {
             None => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// `restore` for an uninstall, which must end with a working value whatever state the saved one is in: when the
+    /// snapshot is damaged (two saved values that contradict each other, a registry error) or the original cannot be
+    /// put back, `default` (Windows' own setting) is written instead and the reason is handed back for the log.
+    /// Err only when not even that could be written.
+    pub(crate) fn restore_or(
+        &self,
+        default: u32,
+        read: impl Fn(Dword<'a>) -> Result<Option<u32>, String>,
+        write: impl Fn(Dword<'a>, u32) -> Result<(), String>,
+        remove: impl Fn(Dword<'a>) -> Result<(), String>,
+    ) -> Result<Restored, String> {
+        match self.restore(read, &write, remove) {
+            Ok(true) => Ok(Restored::Original),
+            Ok(false) => Ok(Restored::NoBackup),
+            Err(why) => match write(self.target, default) {
+                Ok(()) => Ok(Restored::Default(why)),
+                Err(e) => Err(format!("{why}; {e}")),
+            },
+        }
     }
 }
 
@@ -344,5 +376,37 @@ mod tests {
         let result = backup_and_set(START, BACKUP, 4, |_| Err("access denied".into()), |key, value| reg.write(key, value), |key| reg.remove(key));
         assert!(result.is_err());
         assert!(reg.values.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_uninstall_gets_the_default_when_the_snapshot_cannot_be_used() {
+        const TARGET: Dword<'static> = ("Winlogon", "AutoRestartShell");
+        const SAVED: Dword<'static> = ("Installer", "AutoRestartShell");
+        const ABSENT: Dword<'static> = ("Installer", "AutoRestartShellAbsent");
+        let backup = OptionalDwordBackup { target: TARGET, saved: SAVED, absent: ABSENT };
+        let run = |reg: &Registry| backup.restore_or(1, |key| Ok(reg.get(key)), |key, value| reg.write(key, value), |key| reg.remove(key));
+        let with = |values: &[(Dword<'static>, u32)]| Registry { values: RefCell::new(values.iter().copied().collect()), write_error: None };
+
+        // a sound snapshot is restored as before: the saved value, or the value's absence
+        let reg = with(&[(TARGET, 0), (SAVED, 7)]);
+        assert_eq!((run(&reg), reg.get(TARGET)), (Ok(Restored::Original), Some(7)));
+        let reg = with(&[(TARGET, 0), (ABSENT, 1)]);
+        assert_eq!((run(&reg), reg.get(TARGET)), (Ok(Restored::Original), None));
+        // nothing saved: the value is not ours to change
+        let reg = with(&[(TARGET, 0)]);
+        assert_eq!((run(&reg), reg.get(TARGET)), (Ok(Restored::NoBackup), Some(0)));
+        // two saved values that contradict each other, or a marker with a value it never has: Windows' default
+        for damaged in [vec![(TARGET, 0), (SAVED, 0), (ABSENT, 1)], vec![(TARGET, 0), (ABSENT, 2)]] {
+            let reg = with(&damaged);
+            assert!(matches!(run(&reg), Ok(Restored::Default(why)) if why.contains("invalid snapshot")));
+            assert_eq!(reg.get(TARGET), Some(1));
+        }
+        // a registry that cannot be read is not "nothing saved" either
+        let reg = with(&[(TARGET, 0)]);
+        let r = backup.restore_or(1, |key| if key == SAVED { Err("read failed".into()) } else { Ok(reg.get(key)) }, |key, value| reg.write(key, value), |key| reg.remove(key));
+        assert_eq!((r, reg.get(TARGET)), (Ok(Restored::Default("read failed".into())), Some(1)));
+        // the default cannot be written either: both reasons come back, nothing is claimed
+        let reg = Registry { values: RefCell::new([(TARGET, 0), (SAVED, 7)].into_iter().collect()), write_error: Some(TARGET) };
+        assert_eq!((run(&reg), reg.get(TARGET)), (Err("access denied; access denied".into()), Some(0)));
     }
 }
