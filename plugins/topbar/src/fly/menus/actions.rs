@@ -146,13 +146,19 @@ pub(crate) unsafe fn output_menu(back: bool) {
 
 /// SndVol can leave an existing mixer minimized when launched again.
 pub(in crate::fly) unsafe fn open_mixer() {
-    let windows = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()));
-    let mixer = windows.join(r"System32\SndVol.exe");
+    let mixer = crate::trusted::system32("SndVol.exe");
     let existing = BTNS.with_borrow(|buttons| buttons.iter().flat_map(|b| &b.wins).copied().find(|&w| {
         IsWindowVisible(w) != 0 && GetWindow(w, GW_OWNER).is_null() && exe_of(w).eq_ignore_ascii_case(&mixer.to_string_lossy())
     }));
     if let Some(w) = existing {
         bring(w);
+        return;
+    }
+    // an elevated bar starts it with the desktop user's token: nothing to wait for then, it opens where Windows puts it
+    if winrust_common::secure::elevated() {
+        if !winrust_common::launch::executable_args(&mixer, &[]) {
+            open(&wide("ms-settings:apps-volume"));
+        }
         return;
     }
     match Command::new(mixer).creation_flags(NO_WINDOW).spawn() {

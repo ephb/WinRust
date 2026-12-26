@@ -90,7 +90,7 @@ unsafe fn app_processes(wins: &[HWND]) -> (Vec<bool>, Vec<u32>) {
     let mut out = roots.clone();
     // Only sweep same-image and descendant processes for roots allowed to sweep (never the shell or file managers).
     const HOSTS: [&str; 16] = ["python.exe", "pythonw.exe", "java.exe", "javaw.exe", "node.exe", "electron.exe", "dotnet.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "msiexec.exe"];
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + r"\";
+    let windir = winrust_common::launch::windows_dir().to_lowercase() + r"\";
     let files: Vec<String> = root_images
         .iter()
         .zip(&root_sweep)
@@ -152,7 +152,9 @@ pub(crate) unsafe fn end_app(wins: &[HWND], dry: bool) {
         // end, is passed over without a prompt each.
         if (p.is_null() || TerminateProcess(p, 1) == 0) && i < own {
             let args = if root_sweep[i] { format!("/F /T /PID {pid}") } else { format!("/F /PID {pid}") };
-            ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide("taskkill.exe").as_ptr(), wide(&args).as_ptr(), null(), SW_HIDE);
+            if let Some(taskkill) = crate::trusted::tool("taskkill") {
+                ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&taskkill.to_string_lossy()).as_ptr(), wide(&args).as_ptr(), null(), SW_HIDE);
+            }
         }
         if !p.is_null() {
             CloseHandle(p);

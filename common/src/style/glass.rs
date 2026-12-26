@@ -131,7 +131,8 @@ pub fn welcome_file() -> Option<PathBuf> {
 /// A first install: the welcome page was never shown and nothing has been chosen yet. Settings from before the page
 /// existed count as chosen, so an update does not greet somebody who has been here for a while.
 pub fn welcome_due() -> bool {
-    welcome_due_of(welcome_file().is_some_and(|p| p.exists()), glass_file().is_some_and(|p| p.exists()))
+    // "has something in it": in the hardened folder every shared file exists, empty until it is first written
+    welcome_due_of(super::storage::has_file("oxid-welcome.txt"), super::storage::has_file("glass.txt"))
 }
 pub fn welcome_due_of(shown: bool, chosen: bool) -> bool {
     !shown && !chosen
@@ -139,9 +140,8 @@ pub fn welcome_due_of(shown: bool, chosen: bool) -> bool {
 
 /// Remembers that the welcome page was shown.
 pub fn welcome_seen() {
-    if let Some(p) = welcome_file().filter(|p| !p.exists()) {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(p, "1");
+    if !super::storage::has_file("oxid-welcome.txt") {
+        let _ = write_file("oxid-welcome.txt", "1");
     }
 }
 

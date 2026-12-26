@@ -67,6 +67,10 @@ pub(crate) fn warm() {
         if unsafe { cards() } == 1 {
             rust_glass::one_card();
         }
+        // an elevated bar reads Windows' own fonts only, never the per-user font folders any program can fill
+        if winrust_common::secure::elevated() {
+            rust_glass::text::system_fonts_only(std::path::PathBuf::from(winrust_common::launch::windows_dir()).join("Fonts"));
+        }
         let Ok(mut hl) = Headless::new(64, 64, 1.0) else {
             return;
         };

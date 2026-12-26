@@ -51,8 +51,7 @@ pub fn subkeys(path: &str) -> Vec<String> {
 /// `HKLM\x` -> (HKEY_LOCAL_MACHINE, "x" as UTF-16). None for an unknown root.
 /// When `WINRUST_SID` is set (cross-account UAC), `HKCU\...` targets `HKU\<sid>\...` like `user_args` (#642).
 fn split(path: &str) -> Option<(windows_sys::Win32::System::Registry::HKEY, Vec<u16>)> {
-    let sid = std::env::var(SID_ENV).ok().filter(|s| valid_sid(s));
-    split_for(path, sid.as_deref())
+    split_for(path, target_user_sid().as_deref())
 }
 
 fn split_for(path: &str, sid: Option<&str>) -> Option<(windows_sys::Win32::System::Registry::HKEY, Vec<u16>)> {
@@ -200,10 +199,27 @@ pub fn dword(out: &str) -> Option<u32> {
 /// administrator): the SID of the signed-in user. Per-user keys then go to `HKU\<sid>`, not to the elevated account's HKCU.
 pub const SID_ENV: &str = "WINRUST_SID";
 
+/// A SID of a user account, as text: `S-1-` and numbers, and not one of the service accounts (SYSTEM, LocalService,
+/// NetworkService), whose hives are no place for a user's settings.
 pub fn valid_sid(s: &str) -> bool {
-    s.strip_prefix("S-1-").is_some_and(|rest| {
-        rest.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    })
+    !matches!(s, "S-1-5-18" | "S-1-5-19" | "S-1-5-20")
+        && s.len() <= 184
+        && s.strip_prefix("S-1-").is_some_and(|rest| rest.split('-').all(|p| !p.is_empty() && p.len() <= 20 && p.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// The rule behind [`target_user_sid`]: the value of `WINRUST_SID` counts only when it names the user who is signed in
+/// to this session. The variable arrives with the environment, which for an elevated process is whatever started it
+/// (or `HKCU\Environment`); unchecked, it would aim every per-user registry write at a hive of somebody's choosing.
+fn target_sid_from(env: Option<&str>, session_user: Option<&str>) -> Option<String> {
+    env.filter(|s| valid_sid(s) && session_user == Some(*s)).map(str::to_string)
+}
+
+/// The user whose `HKCU` the per-user keys go to when that is not this process's own (UAC was answered with another
+/// administrator's account): the checked value of `WINRUST_SID`, see `target_sid_from`. None in the usual case.
+/// Read this instead of the environment variable.
+pub fn target_user_sid() -> Option<String> {
+    let env = std::env::var(SID_ENV).ok()?;
+    target_sid_from(Some(&env), crate::launch::session_user_sid().as_deref())
 }
 
 /// A reg.exe key argument aimed at the user `sid`: `HKCU\x` becomes `HKU\<sid>\x`. Anything else (HKLM, values, flags) is unchanged.
@@ -218,7 +234,7 @@ pub fn for_user(arg: &str, sid: &str) -> String {
 
 /// `for_user` for the SID the installer passed in the environment; the arguments as they are when it passed none.
 pub fn user_args(args: &[&str]) -> Vec<String> {
-    let sid = std::env::var(SID_ENV).ok().filter(|s| valid_sid(s));
+    let sid = target_user_sid();
     args.iter().map(|a| sid.as_deref().map_or_else(|| a.to_string(), |s| for_user(a, s))).collect()
 }
 
@@ -241,6 +257,11 @@ mod tests {
         assert_eq!(for_user(r"HKCUX\a", "S-1-5-21-9"), r"HKCUX\a");
         assert_eq!(for_user("/v", "S-1-5-21-9"), "/v");
         assert!(valid_sid("S-1-5-21-1-2-3-1001") && !valid_sid("S-1-5-x; calc") && !valid_sid(""));
+        assert!(valid_sid("S-1-12-1-1-2-3-4"), "a Microsoft Entra account");
+        for service in ["S-1-5-18", "S-1-5-19", "S-1-5-20"] {
+            assert!(!valid_sid(service), "{service}");
+        }
+        assert!(!valid_sid(&format!("S-1-5-21-{}", "1".repeat(21))) && !valid_sid(&format!("S-1{}", "-1".repeat(100))));
         for bad in ["S-1-", "S-1-S", "S-1--", "S-1-5-", "S-1-5--21"] {
             assert!(!valid_sid(bad), "{bad}");
         }
@@ -295,5 +316,16 @@ mod tests {
         assert_eq!(get_dword(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName"), None, "REG_SZ is not a DWORD");
         assert!(subkeys(r"HKLM\SOFTWARE").iter().any(|k| k == "Microsoft"));
         assert!(subkeys(r"HKLM\SOFTWARE\no-such-key-winrust").is_empty());
+    }
+
+    #[test]
+    fn the_environment_names_only_the_signed_in_user() {
+        let (me, other) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002");
+        assert_eq!(target_sid_from(Some(me), Some(me)).as_deref(), Some(me));
+        assert_eq!(target_sid_from(Some(other), Some(me)), None, "another account's hive");
+        assert_eq!(target_sid_from(Some("S-1-5-18"), Some("S-1-5-18")), None, "SYSTEM");
+        assert_eq!(target_sid_from(Some(me), None), None, "no signed-in user to compare with");
+        assert_eq!(target_sid_from(None, Some(me)), None);
+        assert_eq!(target_sid_from(Some("nonsense"), Some("nonsense")), None);
     }
 }

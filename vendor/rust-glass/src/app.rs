@@ -184,6 +184,11 @@ struct Trace {
 
 impl Trace {
     fn open() -> Option<Self> {
+        // A debug build only: the file is named by the environment and is truncated, with whatever rights this
+        // process has. A released program does not write where a variable points.
+        if !cfg!(debug_assertions) {
+            return None;
+        }
         let path = std::env::var_os("RUST_GLASS_TRACE")?;
         match std::fs::File::create(&path) {
             Ok(f) => Some(Trace { out: std::io::BufWriter::new(f), input: None }),

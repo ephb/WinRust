@@ -26,6 +26,7 @@ const LVM_SETWORKAREAS: u32 = 0x1041;
 thread_local! {
     static LIST: Cell<HWND> = const { Cell::new(null_mut()) }; // Explorer's desktop icon list
     static DONE: Cell<(HWND, [i32; 4])> = const { Cell::new((null_mut(), [i32::MIN; 4])) }; // list and work area it was really given
+    static SILENT: Cell<(HWND, u8)> = const { Cell::new((null_mut(), 0)) }; // list and how often in a row it did not answer in time
 }
 
 unsafe extern "system" fn find_view(top: HWND, _: LPARAM) -> i32 {
@@ -79,7 +80,30 @@ unsafe fn is_explorer(hwnd: HWND) -> bool {
     let mut n = buf.len() as u32;
     let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0;
     CloseHandle(h);
-    ok && String::from_utf16_lossy(&buf[..n as usize]).to_lowercase().ends_with("explorer.exe")
+    // Windows' own Explorer by its full path: a program that merely calls itself ...explorer.exe (or imitates the
+    // desktop's window classes) is not sent messages and has no memory written to
+    ok && is_windows_explorer(&String::from_utf16_lossy(&buf[..n as usize]), &winrust_common::launch::windows_dir())
+}
+
+fn is_windows_explorer(image: &str, windows: &str) -> bool {
+    !windows.is_empty() && image.eq_ignore_ascii_case(&format!(r"{}\explorer.exe", windows.trim_end_matches('\\')))
+}
+
+#[test]
+fn only_explorer_of_the_windows_folder_owns_the_desktop_list() {
+    assert!(is_windows_explorer(r"C:\WINDOWS\Explorer.EXE", r"C:\Windows"));
+    for other in [r"C:\Program Files\topbar\rust-explorer.exe", r"C:\Users\me\explorer.exe", r"C:\Windows\System32\explorer.exe", "explorer.exe", ""] {
+        assert!(!is_windows_explorer(other, r"C:\Windows"), "{other}");
+    }
+    assert!(!is_windows_explorer(r"\explorer.exe", ""));
+}
+
+/// A message to the list of another process, never waited for longer than a moment: a window that does not answer
+/// must not hold the bar's own thread. None when it did not answer in time.
+unsafe fn ask(lv: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+    let mut out = 0usize;
+    (SendMessageTimeoutW(lv, msg, wp, lp, SMTO_ABORTIFHUNG, 200, &mut out) != 0).then_some(out as isize)
 }
 
 /// The work area the desktop icon list should have: the one the bar reserves while a fixed bar stands on the top
@@ -130,31 +154,60 @@ pub(super) unsafe fn apply(work: RECT) {
         CloseHandle(h);
         return; // not cached: the next tick tries again
     }
-    let count = SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0) as i32;
-    let mut before: Vec<(i32, i32)> = Vec::new();
-    if count > 0 && count <= 4096 {
-        before.reserve(count as usize);
-        for i in 0..count {
-            let mut pt: POINT = zeroed();
-            let ok = SendMessageW(lv, LVM_GETITEMPOSITION, i as usize, mem as isize) != 0 && ReadProcessMemory(h, mem, &mut pt as *mut _ as *mut _, size_of::<POINT>(), null_mut()) != 0;
-            before.push(if ok { (pt.x, pt.y) } else { (i32::MIN, i32::MIN) });
+    // Every message with a time limit (`ask`); the first one left unanswered ends this try.
+    let answered = (|| {
+        let count = ask(lv, LVM_GETITEMCOUNT, 0, 0)? as i32;
+        let mut before: Vec<(i32, i32)> = Vec::new();
+        if count > 0 && count <= 4096 {
+            before.reserve(count as usize);
+            for i in 0..count {
+                let mut pt: POINT = zeroed();
+                let ok = ask(lv, LVM_GETITEMPOSITION, i as usize, mem as isize)? != 0 && ReadProcessMemory(h, mem, &mut pt as *mut _ as *mut _, size_of::<POINT>(), null_mut()) != 0;
+                before.push(if ok { (pt.x, pt.y) } else { (i32::MIN, i32::MIN) });
+            }
         }
-    }
-    let rc_buf = mem.cast::<u8>().add(256);
-    WriteProcessMemory(h, rc_buf as *mut core::ffi::c_void, &want as *const RECT as *const _, size_of::<RECT>(), null_mut());
-    // an empty list gets the work area too: the first icon created later then lands inside it
-    SendMessageW(lv, LVM_SETWORKAREAS, 1, rc_buf as isize);
-    // the list has re-laid its icons: put the ones that were already inside the work area back where they were
-    for (i, &(x, y)) in before.iter().enumerate() {
-        if x == i32::MIN || x < want.left || y < want.top || x >= want.right || y >= want.bottom {
-            continue;
+        let rc_buf = mem.cast::<u8>().add(256);
+        WriteProcessMemory(h, rc_buf as *mut core::ffi::c_void, &want as *const RECT as *const _, size_of::<RECT>(), null_mut());
+        // an empty list gets the work area too: the first icon created later then lands inside it
+        ask(lv, LVM_SETWORKAREAS, 1, rc_buf as isize)?;
+        // the list has re-laid its icons: put the ones that were already inside the work area back where they were
+        for (i, &(x, y)) in before.iter().enumerate() {
+            if x == i32::MIN || x < want.left || y < want.top || x >= want.right || y >= want.bottom {
+                continue;
+            }
+            let lp = ((x as u32 & 0xffff) | ((y as u32 & 0xffff) << 16)) as isize;
+            ask(lv, LVM_SETITEMPOSITION, i, lp)?;
         }
-        let lp = ((x as u32 & 0xffff) | ((y as u32 & 0xffff) << 16)) as isize;
-        SendMessageW(lv, LVM_SETITEMPOSITION, i, lp);
+        Some(())
+    })();
+    // memory the list may still be reading from (it did not answer in time) is left to it rather than freed under it
+    if answered.is_some() {
+        VirtualFreeEx(h, mem, 0, MEM_RELEASE);
     }
-    VirtualFreeEx(h, mem, 0, MEM_RELEASE);
     CloseHandle(h);
-    DONE.set((lv, key)); // only after the list was really given the work area
+    // An Explorer that is busy for a moment (it is still starting at sign-in) gets a few more tries, one per tick; a
+    // list that keeps silent is then given up, so the bar is never stalled on it again and again.
+    let (last, count) = SILENT.get();
+    let silent = if answered.is_some() { 0 } else if last == lv { count.saturating_add(1) } else { 1 };
+    SILENT.set((lv, silent));
+    if tried_enough(answered.is_some(), silent) {
+        DONE.set((lv, key)); // after the list was given the work area, or stopped answering for good
+    }
+}
+
+/// How often in a row a list may leave a message unanswered before it is left alone.
+const MAX_SILENT: u8 = 3;
+
+/// Whether the list is done with: it took the work area, or it did not answer `MAX_SILENT` times in a row.
+fn tried_enough(answered: bool, silent: u8) -> bool {
+    answered || silent >= MAX_SILENT
+}
+
+#[test]
+fn a_silent_list_is_tried_a_few_times_and_then_left_alone() {
+    assert!(tried_enough(true, 0));
+    assert!(!tried_enough(false, 1) && !tried_enough(false, MAX_SILENT - 1));
+    assert!(tried_enough(false, MAX_SILENT) && tried_enough(false, u8::MAX));
 }
 
 /// Called once a second: re-applies the work area when Explorer's desktop icon list was created again (an Explorer

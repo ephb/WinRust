@@ -12,12 +12,16 @@ static NOTE: OnceLock<Vec<u16>> = OnceLock::new(); // the note's path, made in a
 /// A Vulkan driver that is still installed crashed one of our programs: draw without Vulkan. From here on this program
 /// is watched for such a crash too. Reads a file; call it before the GPU is started.
 pub fn crashed() -> bool {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return false };
-    let dir = PathBuf::from(base).join("WinRust");
-    let _ = std::fs::create_dir_all(&dir);
+    let Some(base) = crate::launch::local_app_data_dir() else { return false };
+    let dir = base.join("WinRust");
     let note = dir.join("vulkan-crash.txt");
-    if NOTE.set(note.as_os_str().encode_wide().chain([0]).collect()).is_ok() {
-        unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
+    // The note is written by plain path from inside a crash, where nothing may be allocated and no folder can be
+    // walked: that is no way for an elevated process to write into the user's profile, so there it is only read.
+    if !crate::secure::elevated() {
+        let _ = std::fs::create_dir_all(&dir);
+        if NOTE.set(note.as_os_str().encode_wide().chain([0]).collect()).is_ok() {
+            unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
+        }
     }
     std::fs::read(note).ok().and_then(|b| driver_in(&b)).is_some_and(|f| f.exists())
 }

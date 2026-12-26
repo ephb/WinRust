@@ -57,13 +57,21 @@ pub unsafe fn read_done() {
 
 /// The new text or image, unless the copying app asked clipboard history not to keep it.
 pub(super) unsafe fn read() -> Option<Content> {
+    // a first look without opening it, so a copy this history never keeps does not make other programs wait
+    if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 && IsClipboardFormatAvailable(CF_DIB) == 0 {
+        return None;
+    }
+    if !open(null_mut()) {
+        return None;
+    }
+    // Everything is judged with the clipboard open, when no other program can change it: the marks that say "do not
+    // keep this" belong to the very copy that is read below. Judged before the open, they could be those of an
+    // earlier copy while the text is a password manager's that came in between.
     let excluded = ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|f| IsClipboardFormatAvailable(format(f)) != 0);
     let has_text = IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
     let has_dib = IsClipboardFormatAvailable(CF_DIB) != 0;
     if excluded || (!has_text && !has_dib) {
-        return None;
-    }
-    if !open(null_mut()) {
+        CloseClipboard();
         return None;
     }
     let can_include_fmt = format("CanIncludeInClipboardHistory");

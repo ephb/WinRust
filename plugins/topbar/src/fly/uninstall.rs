@@ -1,6 +1,9 @@
 //! topbar flyouts: "Uninstall" in the right-click menu of Start's Store apps (#1898).
 //! Packages are listed and removed the way `purge` does it, by PowerShell: only its `NonRemovable` tells which ones
 //! Windows keeps. For the current user only, always on a worker.
+//! PowerShell finds a command by walking `PSModulePath`, whose first folder is the user's own Documents, and the bar
+//! may run elevated: the Appx module is therefore loaded by its full path in System32, nothing is loaded by name, and
+//! an elevated bar gives PowerShell a fresh environment (`trusted::clean_env`) instead of its own.
 
 use super::*;
 
@@ -40,12 +43,29 @@ fn names_of(names: &HashMap<String, String>, id: &str) -> Vec<String> {
     v
 }
 
+/// The whole command for `script`, which may use the Appx commands and PowerShell's built-in ones only. `modules` is
+/// Windows PowerShell's own module folder in System32. Before anything else the module path is cut down to that
+/// folder and loading by name is switched off, so no command can come from a module in the user's folders; the Appx
+/// module (and the Utility one its manifest needs) is then loaded by its full path. None for a folder that cannot
+/// stand in a quoted string.
+fn pinned_script(script: &str, modules: &str) -> Option<String> {
+    let plain = std::path::Path::new(modules).is_absolute() && !modules.chars().any(|c| c.is_control() || "'`$\"‘’‚‛".contains(c));
+    plain.then(|| format!("$env:PSModulePath='{modules}'; $PSModuleAutoLoadingPreference='None'; $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); try {{ Import-Module -Name '{modules}\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1'; Import-Module -Name '{modules}\\Appx\\Appx.psd1'; {script} }} catch {{ $_.Exception.Message; exit 1 }}"))
+}
+
 /// Runs `script` in a hidden Windows PowerShell: what it wrote, or Windows' reason for the failure.
 fn powershell(script: &str) -> Result<String, String> {
     const BELOW_NORMAL: u32 = 0x4000;
-    let script = format!("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new(); try {{ {script} }} catch {{ $_.Exception.Message; exit 1 }}");
-    let out = Command::new(winrust_common::launch::system_program("powershell.exe")).args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(NO_WINDOW | BELOW_NORMAL).output().map_err(|e| e.to_string())?;
+    let exe = crate::trusted::tool("powershell").ok_or("powershell.exe")?;
+    let modules = exe.with_file_name("Modules");
+    let script = pinned_script(script, &modules.to_string_lossy()).ok_or("powershell.exe")?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]).env("PSModulePath", &modules);
+    if winrust_common::secure::elevated() {
+        crate::trusted::clean_env(&mut cmd);
+        cmd.env("PSModulePath", &modules);
+    }
+    let out = cmd.creation_flags(NO_WINDOW | BELOW_NORMAL).output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() { Ok(text) } else if text.is_empty() { Err(out.status.to_string()) } else { Err(text) }
 }
@@ -140,6 +160,18 @@ mod tests {
         for p in [r"C:\Apps\x.lnk", r"shell:AppsFolder\Microsoft.Windows.Explorer", r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\VLC\vlc.exe",
             r"shell:AppsFolder\Desktop!App", r"shell:AppsFolder\a_b'; calc; '!App", "group:Tools!x", ""] {
             assert_eq!(family_of(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn powershell_loads_the_appx_module_by_its_full_path_and_nothing_by_name() {
+        let m = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules";
+        let s = pinned_script("Get-AppxPackage", m).unwrap();
+        // the module path and the switch come before the first command
+        let (path, off, import, body) = (s.find("$env:PSModulePath='C:\\Windows").unwrap(), s.find("$PSModuleAutoLoadingPreference='None'").unwrap(), s.find(r"Import-Module -Name 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules\Appx\Appx.psd1'").unwrap(), s.find("Get-AppxPackage").unwrap());
+        assert!(path < off && off < import && import < body, "{s}");
+        for bad in [r"C:\Users\it's me\Modules", r"C:\a$(calc)\Modules", "C:\\a`b", r"Modules", "", "C:\\a\nb", "C:\\a\"b", "C:\\a’b"] {
+            assert_eq!(pinned_script("Get-AppxPackage", bad), None, "{bad:?}");
         }
     }
 

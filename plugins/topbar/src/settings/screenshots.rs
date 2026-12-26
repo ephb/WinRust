@@ -140,20 +140,24 @@ fn shot_text() -> Option<String> {
 pub(super) unsafe fn edit_hide_file() {
     let file = appdata_file("topbar-hide-tray-icons.txt");
     if !file.is_file() {
-        let _ = std::fs::write(&file, "# Tray icons to hide, one per line: an exe name (steam.exe) or a GUID as 32 hex digits.\n# Restart the bar to apply.\n");
+        let _ = crate::trusted::write(&file, "# Tray icons to hide, one per line: an exe name (steam.exe) or a GUID as 32 hex digits.\n# Restart the bar to apply.\n");
     }
-    let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\notepad.exe");
-    i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
+    // Notepad from the real System32 and with the desktop user's token; no Notepad, nothing opens
+    if let Some(notepad) = crate::trusted::tool("notepad") {
+        i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
+    }
 }
 
 /// Opens topbar-shot.txt in Notepad, in the user's own session (the bar runs elevated).
 unsafe fn edit_shot_file() {
     let file = shot::cfg_file();
     if !file.is_file() {
-        if let Some(text) = shot_text() { let _ = std::fs::write(&file, text); }
+        if let Some(text) = shot_text() { let _ = crate::trusted::write(&file, text); }
     }
-    let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\notepad.exe");
-    i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
+    // Notepad from the real System32 and with the desktop user's token; no Notepad, nothing opens
+    if let Some(notepad) = crate::trusted::tool("notepad") {
+        i18n::launch::executable_args(&notepad, &[&file.to_string_lossy()]);
+    }
 }
 
 unsafe fn pick_folder(owner: HWND) -> Option<String> {
@@ -202,7 +206,7 @@ pub(super) unsafe fn shot_rows() -> Vec<Row> {
         }),
         Row::new(t!("Папка", "Folder", ja: "フォルダー", pt: "Pasta", zh: "文件夹", es: "Carpeta", tw: "資料夾", uk: "Тека", fr: "Dossier", de: "Ordner", tr: "Klasör"), Kind::Action, |_| {
             if let Some(path) = pick_folder(WIN.get()) {
-                if let Some(text) = shot_text() { let _ = std::fs::write(shot::cfg_file(), shotcfg::with_line(&text, "folder", &path)); }
+                if let Some(text) = shot_text() { let _ = crate::trusted::write(shot::cfg_file(), shotcfg::with_line(&text, "folder", &path)); }
             }
         }).hint(shot::folder(&c).to_string_lossy()),
     ];

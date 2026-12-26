@@ -51,7 +51,9 @@ pub(crate) fn hook() {
 /// One event to the bar, and its word back when `asks`.
 fn send(line: &str, asks: bool) -> Option<String> {
     let mut open = std::fs::OpenOptions::new();
-    open.read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION);
+    // Exactly the rights a client is granted (`pipe_sddl`), not "generic write": that asks for the right to create
+    // pipe instances too, which an elevated bar does not give, and the open would be refused.
+    open.access_mode(CLIENT_RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION);
     let mut tries = 0;
     let mut pipe = loop {
         match open.open(name()) {
@@ -106,12 +108,35 @@ fn security() -> Option<SECURITY_ATTRIBUTES> {
         let len = (0..).take_while(|&i| *sid.add(i) != 0).count();
         let user = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
         LocalFree(sid.cast());
-        let sddl: Vec<u16> = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{user})").encode_utf16().chain([0]).collect();
+        let sddl: Vec<u16> = pipe_sddl(&user, winrust_common::secure::elevated()).encode_utf16().chain([0]).collect();
         let mut sd = std::ptr::null_mut();
         // never freed: it lives as long as the server, i.e. the process
         (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut sd, std::ptr::null_mut()) != 0)
             .then_some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 })
     }
+}
+
+/// The pipe's access list. An elevated bar serves as an administrator, and the user's other programs may read and
+/// write the pipe but not create instances of it (the right that would let them answer in the bar's place):
+/// read + write without FILE_CREATE_PIPE_INSTANCE, which "generic write" would include. A bar with the user's own
+/// rights is the user as far as the pipe can tell, and needs that right itself to serve the next client.
+fn pipe_sddl(user: &str, elevated: bool) -> String {
+    let rights = if elevated { format!("{CLIENT_RIGHTS:#x}") } else { "GRGW".to_string() };
+    format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{rights};;;{user})")
+}
+
+/// What a client of the pipe may do, and what `send` asks for when it opens it: FILE_GENERIC_READ |
+/// FILE_GENERIC_WRITE (0x12019F) without FILE_APPEND_DATA, which on a pipe is FILE_CREATE_PIPE_INSTANCE (0x4).
+const CLIENT_RIGHTS: u32 = 0x0012_019b;
+
+#[test]
+fn clients_of_an_elevated_bar_cannot_create_pipe_instances() {
+    const FILE_CREATE_PIPE_INSTANCE: u32 = 0x4;
+    let sddl = pipe_sddl("S-1-5-21-1-2-3-1001", true);
+    assert_eq!(sddl, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x12019b;;;S-1-5-21-1-2-3-1001)");
+    assert_eq!(0x12019b & FILE_CREATE_PIPE_INSTANCE, 0);
+    assert_eq!(0x12019b | FILE_CREATE_PIPE_INSTANCE, 0x120089 | 0x120116); // read + write, nothing else left out
+    assert!(pipe_sddl("S-1-5-21-1-2-3-1001", false).contains("(A;;GRGW;;;S-1-5-21-1-2-3-1001)"));
 }
 
 /// Starts the server once. `wake` repaints the island after something changed.

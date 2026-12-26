@@ -43,6 +43,12 @@ pub(crate) fn start(r: Rt, sound: Sound) {
 
 /// Videos\Screen Recordings, where Windows' own recorder puts them.
 fn new_file() -> Result<PathBuf, String> {
+    // Media Foundation creates the file by its path, through whatever link stands on the way, and the folder is the
+    // user's to change: an elevated bar does not record (Windows' own words for it: access denied). The bar is
+    // meant to run with the user's rights, where the file is the user's own business.
+    if winrust_common::secure::elevated() {
+        return Err(std::io::Error::from_raw_os_error(5).to_string());
+    }
     let dir = shot::user_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, "Videos").join("Screen Recordings");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut t: SYSTEMTIME = unsafe { zeroed() };
@@ -223,7 +229,7 @@ pub(super) unsafe fn capture(r: Rt, sound: Sound, path: &Path, until: &AtomicBoo
         CARD_REFUSED.store(matches!(result, Ok(None)), Relaxed); // not when both ways fail, as on a full disk
     }
     if result.is_err() {
-        let _ = std::fs::remove_file(path);
+        let _ = crate::trusted::remove_file(path);
     }
     result
 }

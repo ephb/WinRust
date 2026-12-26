@@ -110,7 +110,7 @@ impl Cache {
     }
 
     fn file() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"rs-search\content.bin"))
+        Some(crate::launch::local_app_data_dir()?.join(r"rs-search\content.bin"))
     }
 
     pub(super) fn load() -> Cache {

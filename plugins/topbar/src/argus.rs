@@ -77,6 +77,10 @@ pub(crate) unsafe fn poll(hwnd: HWND) {
     }
     let Some((m, home)) = strip_under(HOST.get()).or_else(|| strip_under(find_other("Shell_TrayWnd"))) else { return };
     if GetParent(m) != home { return; }
+    // Only the class names say this is Argus's strip, and any program can use them. An elevated bar therefore takes
+    // no window of another program as its child (that ties the two threads' input together, and a child that does
+    // not answer holds the bar): the strip is hosted by a bar that runs with the user's own rights.
+    if winrust_common::secure::elevated() { return; }
     if SetParent(m, hwnd).is_null() {
         return; // elevation or a lost race: leave it alone, the next tick looks again
     }

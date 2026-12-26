@@ -17,7 +17,7 @@ static LIST: Mutex<Vec<Day>> = Mutex::new(Vec::new());
 pub fn refresh() {
     static BUSY: AtomicBool = AtomicBool::new(false);
     crate::shared::spawn_one(&BUSY, || {
-        let file = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("topbar-days.txt");
+        let file = crate::trusted::appdata().join("topbar-days.txt");
         let days = parse(&std::fs::read_to_string(file).unwrap_or_default());
         *LIST.lock().unwrap() = days;
     });

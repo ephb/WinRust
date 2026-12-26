@@ -27,7 +27,9 @@ pub(crate) unsafe fn version_strings(exe: &str) -> Vec<String> {
                     let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
                     let (mut v, mut vn) = (null_mut(), 0u32);
                     if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && !v.is_null() && vn > 0 {
-                        let units: Vec<u16> = (0..vn as usize)
+                        // the length is the file's own claim: never read past the block the resource was loaded into
+                        let room = units_inside(buf.as_ptr() as usize, buf.len() * 2, v as usize);
+                        let units: Vec<u16> = (0..(vn as usize).min(room))
                             .map(|i| std::ptr::read_unaligned((v as *const u16).add(i)))
                             .take_while(|&c| c != 0)
                             .collect();
@@ -41,6 +43,22 @@ pub(crate) unsafe fn version_strings(exe: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// How many UTF-16 units can be read at address `at` without leaving the block of `len` bytes at `start`: 0 for an
+/// address outside it.
+fn units_inside(start: usize, len: usize, at: usize) -> usize {
+    if at < start || at - start >= len { 0 } else { (len - (at - start)) / 2 }
+}
+
+#[test]
+fn a_version_string_is_read_inside_its_block_only() {
+    assert_eq!(units_inside(1000, 100, 1000), 50);
+    assert_eq!(units_inside(1000, 100, 1090), 5);
+    assert_eq!(units_inside(1000, 100, 1099), 0);
+    assert_eq!(units_inside(1000, 100, 1100), 0);
+    assert_eq!(units_inside(1000, 100, 999), 0);
+    assert_eq!(units_inside(usize::MAX - 99, 100, usize::MAX - 1), 1); // at the very top of memory: no overflow
 }
 
 /// The names an exe gives itself: its file name and stem and its version strings. The Apps folder display name of an
@@ -75,7 +93,15 @@ pub(crate) unsafe fn fix_msix_pin(lnk: &[u16], target: &str) -> Option<String> {
     let pf = sl.cast::<IPersistFile>().ok()?;
     pf.Load(PCWSTR(lnk.as_ptr()), STGM(0)).ok()?;
     sl.SetPath(PCWSTR(wide(&new).as_ptr())).ok()?;
-    pf.Save(PCWSTR(lnk.as_ptr()), true).ok()?;
+    // Where the pin's shortcut lies comes from the user's own folders and registry. An elevated bar rewrites it only
+    // inside the user's profile, and link-safe (`trusted::save_link`): never a shortcut of the machine's Start menu
+    // or one a link leads to. The pin still starts the installed version; the file is put right by a normal bar.
+    let file = PathBuf::from(wstr_of(lnk));
+    let elevated = winrust_common::secure::elevated();
+    if !file.parent().is_some_and(|d| crate::shotcfg::may_write_to(d, elevated, winrust_common::launch::profile_dir().as_deref())) {
+        return Some(new);
+    }
+    crate::trusted::save_link(&sl, &file, true).ok()?;
     Some(new)
 }
 
@@ -111,7 +137,7 @@ pub(crate) unsafe fn save_pin_order() {
         let line = if k.0.is_empty() { std::path::Path::new(&wstr_of(&x.lnk)).file_name().unwrap_or_default().to_string_lossy().into_owned() } else { crate::pins::key_line(&k) };
         format!("{line}\n")
     }).collect());
-    let _ = std::fs::write(pin_order_file(), text);
+    let _ = crate::trusted::write(pin_order_file(), text);
 }
 
 /// What makes two pins the same app: the target exe and its arguments, or the app id of a Store app (no file target).

@@ -150,10 +150,27 @@ pub(super) fn look_again(e: &mut Cache, hwnd: HWND, at: Area) -> bool {
     started
 }
 
-/// Timings for tuning: set WINRUST_GLASS_TRACE to a file name and every capture and render is written there.
-pub(super) fn trace(what: &str, t0: std::time::Instant, w: i32, h: i32) {
+/// The trace file WINRUST_GLASS_TRACE names, in a debug build that is not elevated only. A released bar has no
+/// trace: the variable is the environment's (anyone's to set for the next sign-in), and the bar would create and
+/// append to whatever file it names with its own rights on every click.
+fn trace_file() -> Option<&'static str> {
     static F: OnceLock<Option<String>> = OnceLock::new();
-    if let Some(f) = F.get_or_init(|| std::env::var("WINRUST_GLASS_TRACE").ok()) {
+    F.get_or_init(|| trace_wanted(cfg!(debug_assertions), winrust_common::secure::elevated()).then(|| std::env::var("WINRUST_GLASS_TRACE").ok()).flatten()).as_deref()
+}
+
+fn trace_wanted(debug_build: bool, elevated: bool) -> bool {
+    debug_build && !elevated
+}
+
+#[test]
+fn only_a_debug_build_that_is_not_elevated_traces() {
+    assert!(trace_wanted(true, false));
+    assert!(!trace_wanted(false, false) && !trace_wanted(true, true) && !trace_wanted(false, true));
+}
+
+/// Timings for tuning: set WINRUST_GLASS_TRACE to a file name and every capture and render is written there (see `trace_file`).
+pub(super) fn trace(what: &str, t0: std::time::Instant, w: i32, h: i32) {
+    if let Some(f) = trace_file() {
         use std::io::Write;
         if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
             let _ = writeln!(o, "[{:>7.1}] {what} {w}x{h} {:.1} ms", since_start(), t0.elapsed().as_secs_f32() * 1000.0);
@@ -169,8 +186,7 @@ fn since_start() -> f32 {
 
 /// A line in the trace (see `trace`).
 pub(crate) fn note(what: &str) {
-    static F: OnceLock<Option<String>> = OnceLock::new();
-    if let Some(f) = F.get_or_init(|| std::env::var("WINRUST_GLASS_TRACE").ok()) {
+    if let Some(f) = trace_file() {
         use std::io::Write;
         if let Ok(mut o) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
             let _ = writeln!(o, "[{:>7.1}] {what}", since_start());

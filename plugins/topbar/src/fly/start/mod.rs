@@ -117,9 +117,13 @@ pub fn touch_keyboard() {
     if unsafe { toggle_touch_keyboard() } {
         return;
     }
-    let tip = std::env::var_os("CommonProgramFiles").map(|p| std::path::PathBuf::from(p).join(r"microsoft shared\ink\TabTip.exe"));
-    let exe = tip.filter(|p| p.is_file()).unwrap_or_else(|| "osk.exe".into());
-    let _ = std::process::Command::new(exe).spawn();
+    // Both from Windows' own folders, asked of Windows and not of the environment, and with the desktop user's normal
+    // token: a keyboard on the user's desktop must not have the bar's rights, should the bar run elevated. They are
+    // "uiAccess" programs, which a normal process starts through the shell (`launch::program` does).
+    let tip = crate::trusted::installed(r"Common Files\microsoft shared\ink\TabTip.exe");
+    if let Some(exe) = tip.or_else(|| crate::trusted::tool("osk")) {
+        let _ = winrust_common::launch::program(&exe.to_string_lossy());
+    }
 }
 
 mod catalog;
