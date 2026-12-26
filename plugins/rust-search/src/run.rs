@@ -164,8 +164,7 @@ const POPULAR: usize = 8;
 /// the System32 path does not.
 pub fn past_alias(file: &str) -> String {
     if file.eq_ignore_ascii_case("notepad") || file.eq_ignore_ascii_case("notepad.exe") {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        return format!(r"{root}\System32\notepad.exe");
+        return winrust_common::launch::system_program("notepad.exe"); // the folder Windows names, not %SystemRoot%
     }
     file.to_string()
 }

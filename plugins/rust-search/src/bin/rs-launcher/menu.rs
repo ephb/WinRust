@@ -67,8 +67,15 @@ pub(crate) fn protected(p: &str) -> bool {
         return true; // "c:"
     }
     let var = |k: &str| std::env::var(k).ok().map(|v| v.trim_end_matches('\\').to_lowercase());
-    let win = var("SystemRoot");
-    if win.as_ref().is_some_and(|w| l == *w || l.starts_with(&format!("{w}\\"))) {
+    // the system's own folders as Windows names them: the environment is whatever started this program, and a
+    // variable that is missing or says something else must not take the protection away
+    use winrust_common::launch::{program_data_dir, program_files_dir, program_files_x86_dir, windows_dir};
+    let known = |d: String| d.trim_end_matches('\\').to_lowercase();
+    let win = [Some(known(windows_dir())), var("SystemRoot")];
+    if win.iter().flatten().any(|w| l == *w || l.starts_with(&format!("{w}\\"))) {
+        return true;
+    }
+    if [Some(program_files_dir()), program_files_x86_dir(), Some(program_data_dir())].into_iter().flatten().map(known).any(|d| l == d || l == format!("{d}\\windowsapps")) {
         return true;
     }
     let profile = var("USERPROFILE");

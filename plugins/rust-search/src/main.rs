@@ -51,6 +51,15 @@ fn pipe_security(allow: Option<&str>) -> Result<Option<SECURITY_ATTRIBUTES>, Str
     Ok(Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 }))
 }
 
+/// How long the service waits for its pipe name while something else holds it.
+const NAME_WAIT: Duration = Duration::from_secs(600);
+
+/// CreateNamedPipeW failed because the name exists: with FILE_FLAG_FIRST_PIPE_INSTANCE that is ERROR_ACCESS_DENIED (5),
+/// and ERROR_PIPE_BUSY (231) when all instances of the other pipe are in use.
+fn name_taken(error: u32) -> bool {
+    matches!(error, 5 | 231)
+}
+
 fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     let sa = pipe_security(allow.as_deref())?;
     let h = open_volume(drive)?;
@@ -85,9 +94,22 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     let mut pipes = Vec::new();
     for i in 0..INSTANCES {
         let first = if i == 0 { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        let pipe = unsafe {
+        let make = || unsafe {
             CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | first, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, INSTANCES, 1 << 16, 1 << 16, 0, sa.as_ref().map_or(ptr::null(), |s| s as *const _))
         };
+        let mut pipe = make();
+        // The service (the task passes --allow): the name is taken, by a server that is just ending or by a program
+        // that made a pipe of this name first to keep search from starting. Clients trust only a pipe owned by SYSTEM
+        // or Administrators, so nothing is answered in our name meanwhile; the index is built, so wait for the name
+        // instead of ending at once. Not for ever: a second server started by mistake would stay with its index.
+        if pipe == INVALID_HANDLE_VALUE && i == 0 && allow.is_some() {
+            let (mut wait, until) = (Duration::from_secs(2), Instant::now() + NAME_WAIT);
+            while pipe == INVALID_HANDLE_VALUE && name_taken(unsafe { GetLastError() }) && Instant::now() < until {
+                thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(30));
+                pipe = make();
+            }
+        }
         if pipe == INVALID_HANDLE_VALUE {
             return Err(winrust_common::tf!("не удалось создать канал (ошибка {}), возможно, сервер уже запущен", "cannot create pipe (error {}); is a server already running?", zh: "无法创建管道（错误 {}），服务器是否已在运行？", ja: "パイプを作成できません（エラー {}）。サーバーは既に起動していますか？", pt: "Falha ao criar o canal (erro {}). O servidor já está em execução?", cs: "Nelze vytvořit kanál (chyba {}). Je už server spuštěn?", de: "Pipe konnte nicht erstellt werden (Fehler {}). Läuft der Server bereits?", fr: "Création du canal impossible (erreur {}). Le serveur est-il déjà lancé ?", tr: "Kanal oluşturulamadı (hata {}). Sunucu zaten çalışıyor mu?", ko: "파이프를 만들 수 없습니다(오류 {}). 서버가 이미 실행 중인가요?", tw: "無法建立管道（錯誤 {}）。服務可能已在執行。", uk: "не вдалося створити канал (помилка {}); можливо, сервер уже запущено?", es: "no se puede crear la tubería (error {}); ¿ya hay un servidor en ejecución?", unsafe { GetLastError() }));
         }
