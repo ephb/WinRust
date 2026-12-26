@@ -33,6 +33,7 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 | `msg.rs` | `msg::next`: GetMessageW for every message loop. Never write `GetMessageW(..) > 0`: a UAC prompt can fail one call and end the program (#1533) |
 | `frames.rs` | `frames::next(h, id)`: one `WM_TIMER` after the next screen frame. Use it for animation instead of a 15 / 16 ms `SetTimer` |
 | `quiet.rs` | the "Do not disturb" switch shared by the bar and the notification centre |
+| `secure/` | what privileged code needs next to files a user controls: `elevated()` (by token), link-safe file operations (`Dir`, `write`, `append`, `remove_dir_all`, the `user_*` variants), `MachineDir::harden` for a `%ProgramData%` folder, `read_admin_owned` (`mod.rs`, `token.rs`, `nt.rs`, `dir.rs`, `acl.rs`, `shared.rs`) |
 | `crash.rs` | `log_panics(name)`, first in `main`: writes a panic to `%LOCALAPPDATA%\WinRust\<name>-crash.log` |
 | `vulkan.rs` | `crashed()`: a Vulkan driver crashed one of our programs before, so rust-glass draws without Vulkan (#1727); notes such a crash in `%LOCALAPPDATA%\WinRust\vulkan-crash.txt` |
 | `mods.rs` | `.txt` mods (see `mods/README.md`) |
@@ -46,4 +47,6 @@ Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 - Keep modules free of window and program state: they are used by several exes.
 - Logic with no Windows call stays pure and gets a test in the same file.
 - A program reads its arguments with `launch::args()`: `std::env::args()` panics on a file name with half a surrogate pair.
+- Code that may run elevated or as SYSTEM takes system folders and tools from `launch` (`system32_dir`, `program_data_dir`, `system_program`, `system_tool`), never from the environment; asks `secure::elevated()`, never `IsUserAnAdmin`; and writes, renames or deletes inside a user-writable tree only through `secure` (the profile: `secure::user_write` and friends, `%ProgramData%\WinRust`: `style::write_file`). A plain `std::fs` write by path there follows a planted link.
+- What an elevated program starts goes through `launch` (`program`, `executable_args`, `url`): it gets the desktop user's token or is not started.
 - A new public module is added to `src/lib.rs`; a Cargo feature is used only when a dependency is heavy (`audio`, `dwrite`, `apps`, `radios`).

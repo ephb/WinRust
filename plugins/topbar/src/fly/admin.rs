@@ -22,6 +22,18 @@ impl LaunchVerb {
             Self::DifferentUser => windows::core::w!("runasuser"),
         }
     }
+
+    /// The verb as a word of the helper's command line (`topbar --elevate admin|user ...`).
+    fn word(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::DifferentUser => "user",
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        [Self::Admin, Self::DifferentUser].into_iter().find(|v| v.word() == word)
+    }
 }
 
 pub(crate) fn diff_user_label() -> &'static str {
@@ -45,14 +57,18 @@ pub(crate) fn diff_user_label() -> &'static str {
 pub(crate) enum Launcher {
     File(Vec<u16>),
     Terminal(&'static str, String),
-    Packaged(IContextMenu, usize),
+    /// The app's menu, the place of its elevation command in it, and the `shell:AppsFolder\...` address both came from.
+    Packaged(IContextMenu, usize, String),
 }
+
+const TERMINALS: [&str; 2] = ["Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe", "Microsoft.WindowsTerminal_8wekyb3d8bbwe"];
+const APPS_FOLDER: &str = r"shell:AppsFolder\";
 
 // A pin made from a running Terminal can have only the private WindowsTerminal.exe
 // target. Its shortcut has no working runas verb. Resolve the matching package's
 // wt.exe on invocation, never the default wt on PATH (which can be another edition).
 fn terminal(id: &str, target: &str) -> Option<&'static str> {
-    const FAMILIES: [&str; 2] = ["Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe", "Microsoft.WindowsTerminal_8wekyb3d8bbwe"];
+    const FAMILIES: [&str; 2] = TERMINALS;
     if let Some((family, app)) = id.split_once('!') {
         return FAMILIES.into_iter().find(|f| app.eq_ignore_ascii_case("App") && family.eq_ignore_ascii_case(f));
     }
@@ -101,7 +117,7 @@ impl Launcher {
     pub(super) fn for_app(path: Vec<u16>, text: &str) -> Option<Self> {
         if text.is_empty() || text.starts_with(GROUP) { return None; }
         if !text.starts_with("shell:") { return Some(Self::File(path)); }
-        let id = text.strip_prefix(r"shell:AppsFolder\")?;
+        let id = text.strip_prefix(APPS_FOLDER)?;
         if let Some(family) = terminal(id, "") { return Some(Self::Terminal(family, String::new())); }
         // Ask only on demand. Never resolve a package's private executable or elevate a command interpreter.
         unsafe {
@@ -118,7 +134,7 @@ impl Launcher {
                 })
             } else { None };
             DestroyMenu(popup);
-            command.map(|offset| Self::Packaged(menu, offset))
+            command.map(|offset| Self::Packaged(menu, offset, text.to_string()))
         }
     }
 
@@ -130,32 +146,74 @@ impl Launcher {
         self.launch_with(LaunchVerb::DifferentUser);
     }
 
+    /// The launcher as words of the helper's command line: what it is, then what to start.
+    fn request(&self) -> Vec<String> {
+        match self {
+            Self::File(path) => vec!["file".into(), String::from_utf16_lossy(path.strip_suffix(&[0]).unwrap_or(path))],
+            Self::Terminal(family, args) => vec!["terminal".into(), family.to_string(), args.clone()],
+            Self::Packaged(_, _, address) => vec!["app".into(), address.clone()],
+        }
+    }
+
+    /// The launcher and verb the words after `topbar --elevate` name. They come from a command line anyone can write,
+    /// and the helper has no more rights than whoever wrote it: only the shape is checked (a full path, one of the two
+    /// Terminal packages, an app of the Apps folder). Asks the shell for a packaged app's menu, so COM must be up.
+    fn of_request(words: &[String]) -> Option<(Self, LaunchVerb)> {
+        let (verb, kind, what) = (LaunchVerb::of_word(words.first()?)?, words.get(1)?.as_str(), words.get(2)?);
+        let launcher = match kind {
+            "file" if std::path::Path::new(what).is_absolute() => Self::File(wide(what)),
+            "terminal" => Self::Terminal(TERMINALS.into_iter().find(|f| *f == what.as_str())?, words.get(3).cloned().unwrap_or_default()),
+            "app" if what.starts_with(APPS_FOLDER) => Self::for_app(wide(what), what).filter(|l| matches!(l, Self::Packaged(..) | Self::Terminal(..)))?,
+            _ => return None,
+        };
+        Some((launcher, verb))
+    }
+
+    /// `topbar --elevate ...`, in the helper (run/helper.rs): the request is carried out with the helper's own rights.
+    pub(crate) unsafe fn run_request(words: &[String]) {
+        if let Some((launcher, verb)) = Self::of_request(words) {
+            launcher.launch_here(verb);
+        }
+    }
+
+    /// Windows asks for consent only when a program with normal rights asks for elevation: from an elevated bar the
+    /// same call would start the program as administrator at once, with nobody shown its real name and publisher.
+    /// So an elevated bar never makes the call. It hands the request to a helper that has the desktop user's rights
+    /// (run/helper.rs), and when there is none, nothing is started.
     fn launch_with(self, verb: LaunchVerb) {
         close();
-        unsafe {
-            match self {
-                Self::Terminal(family, args) => {
-                    if let Some(dir) = package_dir(family) {
-                        let path = wide(&dir.join("wt.exe").to_string_lossy());
-                        let args = wide(if args.is_empty() { "-w new" } else { &args });
-                        ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
-                    }
+        if winrust_common::secure::elevated() {
+            let request = self.request();
+            let words: Vec<&str> = [crate::run::helper::ELEVATE, verb.word()].into_iter().chain(request.iter().map(String::as_str)).collect();
+            crate::run::helper::start(&words);
+            return;
+        }
+        unsafe { self.launch_here(verb) }
+    }
+
+    unsafe fn launch_here(self, verb: LaunchVerb) {
+        match self {
+            Self::Terminal(family, args) => {
+                if let Some(dir) = package_dir(family) {
+                    let path = wide(&dir.join("wt.exe").to_string_lossy());
+                    let args = wide(if args.is_empty() { "-w new" } else { &args });
+                    ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
                 }
-                Self::File(path) => {
-                    ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
-                }
-                Self::Packaged(menu, offset) if verb == LaunchVerb::Admin => {
-                    // Numeric command offsets belong to the same IContextMenu that supplied the verb.
-                    let info = CMINVOKECOMMANDINFO {
-                        cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
-                        lpVerb: PCSTR(offset as *const u8),
-                        nShow: SW_SHOWNORMAL,
-                        ..Default::default()
-                    };
-                    let _ = menu.InvokeCommand(&info);
-                }
-                Self::Packaged(..) => {}
             }
+            Self::File(path) => {
+                ShellExecuteW(null_mut(), verb.verb().as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
+            }
+            Self::Packaged(menu, offset, _) if verb == LaunchVerb::Admin => {
+                // Numeric command offsets belong to the same IContextMenu that supplied the verb.
+                let info = CMINVOKECOMMANDINFO {
+                    cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32,
+                    lpVerb: PCSTR(offset as *const u8),
+                    nShow: SW_SHOWNORMAL,
+                    ..Default::default()
+                };
+                let _ = menu.InvokeCommand(&info);
+            }
+            Self::Packaged(..) => {}
         }
     }
 }
@@ -222,6 +280,30 @@ mod tests {
         assert_eq!(terminal("other!App", path), None);
         assert_eq!(terminal("", r"c:\bin\windowsterminal.exe"), None);
         assert_eq!(terminal("", &path.replace("8wekyb3d8bbwe", "other")), None);
+    }
+
+    #[test]
+    fn a_request_to_the_helper_names_the_same_launcher_and_nothing_else_passes() {
+        let words = |l: &Launcher, v: LaunchVerb| -> Vec<String> { std::iter::once(v.word().to_string()).chain(l.request()).collect() };
+        let link = r"C:\Users\me\Pins\Browser profile.lnk";
+        let sent = words(&Launcher::File(wide(link)), LaunchVerb::Admin);
+        assert_eq!(sent, ["admin", "file", link]);
+        assert!(matches!(Launcher::of_request(&sent), Some((Launcher::File(p), LaunchVerb::Admin)) if p == wide(link)));
+        let sent = words(&Launcher::File(wide(link)), LaunchVerb::DifferentUser);
+        assert!(matches!(Launcher::of_request(&sent), Some((Launcher::File(_), LaunchVerb::DifferentUser))));
+        for (family, args) in [(TERMINALS[0], ""), (TERMINALS[1], "-p Ubuntu")] {
+            let sent = words(&Launcher::Terminal(family, args.into()), LaunchVerb::Admin);
+            assert!(matches!(Launcher::of_request(&sent), Some((Launcher::Terminal(f, a), LaunchVerb::Admin)) if f == family && a == args));
+        }
+        let bad: [&[&str]; 9] = [
+            &[], &["admin"], &["admin", "file"], &["root", "file", link], &["admin", "exe", link],
+            &["admin", "file", "cmd.exe"], &["admin", "file", r"..\x.exe"], &["admin", "terminal", "Some.Other_app"],
+            &["admin", "app", r"C:\Windows\System32\cmd.exe"],
+        ];
+        for b in bad {
+            let b: Vec<String> = b.iter().map(|w| w.to_string()).collect();
+            assert!(Launcher::of_request(&b).is_none(), "{b:?}");
+        }
     }
 
     #[test]

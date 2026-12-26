@@ -3,6 +3,12 @@ use super::*;
 use super::com::BarDropT;
 pub(super) unsafe fn open_as(exe: &[u16], params: &[u16]) {
     use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    if winrust_common::secure::elevated() {
+        // never with the bar's own rights: with the desktop user's, or not at all
+        let text = |w: &[u16]| String::from_utf16_lossy(w.strip_suffix(&[0]).unwrap_or(w));
+        winrust_common::launch::executable_cmdline(std::path::Path::new(&text(exe)), &text(params));
+        return;
+    }
     unsafe {
         ShellExecuteW(None, windows::core::PCWSTR::null(), windows::core::PCWSTR(exe.as_ptr()), windows::core::PCWSTR(params.as_ptr()), windows::core::PCWSTR::null(), SW_SHOWNORMAL);
     }
@@ -15,7 +21,7 @@ thread_local! {
 /// Puts the drop target on the bar. OLE drag-and-drop needs the thread's COM to carry the OLE layer:
 /// `RegisterDragDrop` answers E_OUTOFMEMORY when only `CoInitializeEx` ran (the bar's own start), so
 /// `OleInitialize` is called here first — S_FALSE (COM was already an STA) is fine, and a failure leaves
-/// the WM_DROPFILES path, which is kept alive below either way.
+/// the WM_DROPFILES path, which is kept alive below either way (for senders of the bar's own level).
 pub(crate) unsafe fn install(bar: *mut std::ffi::c_void) {
     let _ = OleInitialize(None);
     let helper: Option<IDropTargetHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
@@ -24,13 +30,11 @@ pub(crate) unsafe fn install(bar: *mut std::ffi::c_void) {
     if !winrust_common::proc::elevated() && RegisterDragDrop(HWND(bar), &t).is_ok() {
         INSTALLED.set(true);
     }
-    // The fallback stays on no matter how the registration went: drops that carry no OLE (an elevated bar
-    // refuses OLE drags from normal-rights apps) still arrive as WM_DROPFILES, and an elevated bar hears
-    // them at all only once the messages are allowed through the integrity filter — as dnd::register did.
+    // The fallback stays on no matter how the registration went, for sources without OLE. WM_DROPFILES and
+    // WM_COPYGLOBALDATA are not let past the integrity filter: they carry a handle and a block of the sender's
+    // making into this process, so an elevated bar takes no drop from a normal-rights program (`poll` still
+    // brings the app under a held drag forward), and what does arrive is checked before use (hdrop.rs).
     windows_sys::Win32::UI::Shell::DragAcceptFiles(bar, 1);
-    for msg in [windows_sys::Win32::UI::WindowsAndMessaging::WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */] {
-        windows_sys::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(bar as _, msg, windows_sys::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW, null_mut());
-    }
 }
 
 pub(crate) unsafe fn uninstall(bar: *mut std::ffi::c_void) {

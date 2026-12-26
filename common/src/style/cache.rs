@@ -1,5 +1,6 @@
-//! Cached readers/writers backed by %ProgramData%\WinRust files; a change is seen within a second (`stale`).
-use super::{data_dir, data_file, storage::{read_file_in, write_file_in}};
+//! Cached readers/writers backed by %ProgramData%\WinRust files; a change is seen at the broadcast, else within a
+//! second when a file was created or replaced and within ten when one was rewritten in place (`stale`).
+use super::{data_dir, storage::{clear_file_in, read_file_in, write_file_in}};
 use std::{
     io,
     path::Path,
@@ -10,7 +11,9 @@ pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// The folder's own write time as last seen: it moves whenever a file in it is replaced, which is how `write_file` writes.
+/// The folder's own write time as last seen: it moves whenever a file in it is created or replaced. `write_file` rewrites
+/// an existing shared file in place (a user may do no more in the hardened folder), which does not move it: such a
+/// change reaches a program that missed the broadcast with the ten-second re-read below.
 struct Folder {
     checked: AtomicU64, // ms
     wrote: AtomicU64,   // its write time, ns
@@ -95,9 +98,7 @@ impl Flag {
     /// Back to the default: the file goes, the next `get` asks the default again.
     pub(super) fn clear(&self) {
         self.invalidate();
-        if let Some(f) = data_file(self.file) {
-            let _ = std::fs::remove_file(f);
-        }
+        let _ = clear_file_in(data_dir().as_deref(), self.file);
     }
 }
 

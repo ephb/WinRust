@@ -44,27 +44,20 @@ pub(super) unsafe fn appbar_answer(d: &[u8]) -> LRESULT {
     if msg != ABM_GETTASKBARPOS || h == 0 || pid == 0 {
         return 0;
     }
-    let lib = LoadLibraryW(wide("shlwapi.dll").as_ptr());
-    if lib.is_null() {
-        return 0;
-    }
-    let (Some(lock), Some(unlock)) = (GetProcAddress(lib, c"SHLockShared".as_ptr().cast()), GetProcAddress(lib, c"SHUnlockShared".as_ptr().cast())) else {
-        return 0;
-    };
-    let lock: unsafe extern "system" fn(HANDLE, u32) -> *mut core::ffi::c_void = std::mem::transmute(lock);
-    let unlock: unsafe extern "system" fn(*mut core::ffi::c_void) -> i32 = std::mem::transmute(unlock);
-    let p = lock(h as HANDLE, pid);
-    if p.is_null() {
-        return 0;
-    }
+    // Handle and process are the sender's word: the block is mapped only out of a process the bar may act on, and
+    // written only when it is writable and long enough for the answer (trust::with_shared).
     let (edge, rc) = taskbar_strip();
-    let base = p as *mut u8;
-    base.add(0x0C).cast::<u32>().write_unaligned(edge);
-    for (i, v) in [rc.left, rc.top, rc.right, rc.bottom].into_iter().enumerate() {
-        base.add(0x10 + i * 4).cast::<i32>().write_unaligned(v);
-    }
-    unlock(p);
-    1
+    let wrote = trust::with_shared(h, pid, true, |base, len| {
+        if len < 0x20 {
+            return false;
+        }
+        base.add(0x0C).cast::<u32>().write_unaligned(edge);
+        for (i, v) in [rc.left, rc.top, rc.right, rc.bottom].into_iter().enumerate() {
+            base.add(0x10 + i * 4).cast::<i32>().write_unaligned(v);
+        }
+        true
+    });
+    (wrote == Some(true)) as LRESULT
 }
 
 /// WM_COPYDATA (dwData 3) from Shell_NotifyIconGetRect: u32 magic, u32 op, size, pad, hWnd@16 uID@20 guid@24.
@@ -212,7 +205,7 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
     }
     if msg == NOTIFY_STATE {
         let (other, mut said) = (find_other("Shell_TrayWnd"), 0usize);
-        if !other.is_null() {
+        if trust::window_ok(other) {
             SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut said);
         }
         return notify_state(said, FULLSCREEN.load(Relaxed), quiet::on());
@@ -241,10 +234,14 @@ pub(crate) unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM,
         // SHAppBarMessage (our own bar's work-area reservation, ABM_SETSTATE...) also goes to "Shell_TrayWnd": hand it to explorer's
         // with a timeout: a hung explorer must not freeze the bar. Without explorer's taskbar (rs-shell), answer the bar position
         // ourselves: nobody else does.
+        // Any program can make a window of that class: what another program sent is passed on only to one the bar may
+        // send to at a stranger's word (trust.rs), never from an elevated bar to an elevated window.
         let other = find_other("Shell_TrayWnd");
         if !other.is_null() {
             let mut r = 0usize;
-            SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
+            if trust::window_ok(other) {
+                SendMessageTimeoutW(other, msg, wp, lp, SMTO_ABORTIFHUNG, 300, &mut r);
+            }
             return r as LRESULT;
         }
         if c.dw == 0 && c.cb >= 0x34 && !c.p.is_null() {

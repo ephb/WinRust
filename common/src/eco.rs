@@ -1,7 +1,7 @@
 //! While the task manager's "Game" profile is on, background programs that keep a CPU busy get efficiency mode (EcoQoS +
 //! idle priority), as Windows' own efficiency mode does; the game in front never does, nor after Alt+Tab out of it. The profile off, or the program
 //! brought to the front, gets its old priority back. topbar runs `auto_loop` on a thread.
-use std::{collections::HashMap, path::PathBuf, thread, time::Duration};
+use std::{collections::HashMap, thread, time::Duration};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE},
     System::{
@@ -20,13 +20,18 @@ const KEEP: &[&str] = &[
     "discord.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "teamspeak.exe", "ts3client_win64.exe", "mumble.exe",
 ];
 
-pub(crate) fn profile_file() -> Option<PathBuf> {
-    Some(PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\profile.txt"))
+#[cfg(test)]
+pub(crate) fn profile_file() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(crate::launch::program_data_dir()).join(r"WinRust\profile.txt"))
 }
 
-/// The "Game" profile is on (rtaskmgr writes `game` as the first line of profile.txt).
+/// The "Game" profile is on (rtaskmgr writes `game` as the first line of profile.txt). The file switches on a loop
+/// that changes other programs' priority, so it counts only when it is an administrator's: a plain file (no link)
+/// owned by Administrators or SYSTEM, as the elevated task manager writes it. One any user could have made is ignored.
 pub fn game_on() -> bool {
-    profile_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| t.lines().next().map(str::trim) == Some("game"))
+    let root = std::path::PathBuf::from(crate::launch::program_data_dir());
+    crate::secure::read_admin_owned(&root, std::path::Path::new(r"WinRust\profile.txt"), 64 << 10)
+        .is_some_and(|b| String::from_utf8_lossy(&b).lines().next().map(str::trim) == Some("game"))
 }
 
 /// Used over half a core on average during the last tick (CPU time in 100 ns units).

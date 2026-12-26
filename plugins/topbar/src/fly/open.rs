@@ -161,11 +161,9 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // starts invisible, anim_step fades it in
             }
             if k == Kind::Start {
-                // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
+                // accept file drops (an app dragged onto the panel is added to Start). The drop messages are not let past the
+                // integrity filter: an elevated bar takes none from a normal-rights program (drop_target::hdrop)
                 DragAcceptFiles(hw, 1);
-                for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */, WM_COPYDATA] {
-                    ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
-                }
                 START_HW.store(hw as isize, Relaxed);
                 if catalog.is_none() {
                     drain_ready_icons(); // absorb icons pre-warmed at startup before the first paint

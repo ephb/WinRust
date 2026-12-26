@@ -58,9 +58,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         let w = lp as HWND;
         match wp {
-            0x8006 => {
-                FLASH.with_borrow_mut(|f| if !f.contains(&w) { f.push(w) }); // HSHELL_FLASH
-            }
+            0x8006 => tray::trust::flash_add(w), // HSHELL_FLASH
             4 | 0x8004 => {
                 // HSHELL_WINDOWACTIVATED / RUDEAPPACTIVATED: clear the flash of this window AND of hidden windows
                 // of the same process (WeChat flashes a hidden window, so opening the chat window never cleared it, #632).
@@ -200,7 +198,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             }
             InvalidateRect(hwnd, null(), 0);
         }
-        WM_DROPFILES => on_drop(hwnd, wp as HDROP),
+        WM_DROPFILES => on_drop(hwnd, wp),
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
             bar_input::on_input(hwnd, msg, wp, lp);
         }

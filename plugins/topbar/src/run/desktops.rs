@@ -114,32 +114,44 @@ unsafe extern "system" fn run_cbt_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
 
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
 /// prompt, flags) and rundll32 passes other arguments. Its own thread: the box runs a modal loop until closed.
+/// What is typed into the box starts with the rights of the process that shows it, so an elevated bar never shows it
+/// itself: a helper with the desktop user's rights does (helper.rs), and without one there is no box.
 fn run_dialog() {
-    use windows_sys::Win32::{
-        System::Threading::GetCurrentThreadId,
-        UI::WindowsAndMessaging::WH_CBT,
-    };
+    if winrust_common::secure::elevated() {
+        helper::start(&[helper::RUN_DIALOG]);
+        return;
+    }
     crate::shared::spawn(|| unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        AllowSetForegroundWindow(u32::MAX);
-        let hook = SetWindowsHookExW(WH_CBT, Some(run_cbt_hook), null_mut(), GetCurrentThreadId());
-        RUN_CBT.set(hook);
-        let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
-        if !sh.is_null() {
-            if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
-                type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);
-                std::mem::transmute::<_, RunFileDlg>(f)(null_mut(), null_mut(), null(), null(), null(), 0);
-            }
-            FreeLibrary(sh);
-        }
-        let hook = RUN_CBT.replace(null_mut());
-        if !hook.is_null() {
-            UnhookWindowsHookEx(hook);
-        }
+        run_dialog_here();
         if com {
             windows::Win32::System::Com::CoUninitialize();
         }
     });
+}
+
+/// Shows the box on this thread (COM is up) until it is closed. Only ever with the desktop user's rights: `run_dialog`
+/// and the helper see to that.
+pub(super) unsafe fn run_dialog_here() {
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentThreadId,
+        UI::WindowsAndMessaging::WH_CBT,
+    };
+    AllowSetForegroundWindow(u32::MAX);
+    let hook = SetWindowsHookExW(WH_CBT, Some(run_cbt_hook), null_mut(), GetCurrentThreadId());
+    RUN_CBT.set(hook);
+    let sh = LoadLibraryW(wide("shell32.dll").as_ptr());
+    if !sh.is_null() {
+        if let Some(f) = GetProcAddress(sh, 61 as *const u8) {
+            type RunFileDlg = unsafe extern "system" fn(HWND, HICON, *const u16, *const u16, *const u16, u32);
+            std::mem::transmute::<_, RunFileDlg>(f)(null_mut(), null_mut(), null(), null(), null(), 0);
+        }
+        FreeLibrary(sh);
+    }
+    let hook = RUN_CBT.replace(null_mut());
+    if !hook.is_null() {
+        UnhookWindowsHookEx(hook);
+    }
 }
 
 /// Win+R and the Start menu's "Run": rs-launcher's own Run mode when it runs (history, folder completion, the WinRust

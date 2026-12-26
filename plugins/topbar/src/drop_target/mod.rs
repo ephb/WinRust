@@ -66,5 +66,6 @@ const DRAG_TICK_MS: u32 = 30;
 
 mod com;
 mod dwell;
+pub(crate) mod hdrop; // a WM_DROPFILES handle, checked before it is read or freed
 
 pub(crate) use dwell::{install, uninstall, bar_press, poll, needs_poll, bring_rest, drag_tick};

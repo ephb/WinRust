@@ -5,6 +5,7 @@ pub(super) mod hover;
 mod msg;
 mod proc;
 mod order;
+pub(crate) mod trust;
 #[cfg(test)]
 mod tray_tests;
 
@@ -29,7 +30,8 @@ pub(super) unsafe fn create_host() {
     let host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tc.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), hi, null());
     HOST.set(host);
     HOST_HWND.store(host as isize, Relaxed);
-    // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data).
+    // The bar may run elevated while apps and explorer do not; UIPI would drop their messages to us (icon data). Each of
+    // these is read as data from a program that is not trusted (tray_proc; trust.rs says what it may make the bar do).
     for m in [WM_COPYDATA, SET_OVERLAY, progress::SET_VALUE, progress::SET_STATE, THUMBBAR_ADD, THUMBBAR_UPDATE, DESKTOP_SWIPE, SH_MSG.get()] {
         ChangeWindowMessageFilterEx(host, m, MSGFLT_ALLOW, null_mut());
     }

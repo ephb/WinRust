@@ -1,10 +1,10 @@
 //! UI, sans, Oxid, and icon font selection and private font loading.
-use super::{Cached, GlassCfg, Style, broadcast, data_dir, glass::GLASS, glass_cfg, glass_text, parse_glass, storage::{read_or_missing, write_file_in}, style};
-use std::{io, path::{Path, PathBuf}, sync::atomic::Ordering::Relaxed};
+use super::{Cached, GlassCfg, Style, broadcast, data_dir, glass::GLASS, glass_cfg, glass_text, parse_glass, storage::{clear_file_in, read_or_missing, write_file_in}, style};
+use std::{path::{Path, PathBuf}, sync::atomic::Ordering::Relaxed};
 
 
 fn font_file(name: &str) -> bool {
-    std::env::var_os("WINDIR").is_some_and(|w| PathBuf::from(w).join("Fonts").join(name).is_file())
+    PathBuf::from(crate::launch::windows_dir()).join("Fonts").join(name).is_file()
 }
 
 /// Extracts the target font face from a Windows `FontSubstitutes` value (stripping any `,charset` suffix).
@@ -53,15 +53,7 @@ pub(super) fn set_custom_ui_font_in(
     let glass = dir.and_then(|d| read_or_missing(&d.join("glass.txt")).ok()).map(|t| parse_glass(&t));
     match &clean {
         Some(name) => write_file_in(dir, "ui-font.txt", name).map_err(|e| e.to_string())?,
-        None => {
-            if let Some(p) = dir.map(|d| d.join("ui-font.txt")) {
-                match std::fs::remove_file(p) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
-        }
+        None => clear_file_in(dir, "ui-font.txt").map_err(|e| e.to_string())?,
     }
     let next_font = match (&clean, glass.map(|g| g.font)) {
         (Some(_), Some(f)) if f != 3 => Some(3),
@@ -141,7 +133,7 @@ pub fn mac_face() -> &'static str {
     }
     static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
     F.get_or_init(|| {
-        let user = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Fonts\InterVariable.ttf"));
+        let user = crate::launch::local_app_data_dir().map(|p| p.join(r"Microsoft\Windows\Fonts\InterVariable.ttf"));
         if font_file("InterVariable.ttf") || PRIVATE_INTER.load(Relaxed) || user.is_some_and(|p| p.is_file()) { "Inter Variable Text" } else { sans_face() }
     })
 }

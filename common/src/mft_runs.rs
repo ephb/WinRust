@@ -38,6 +38,31 @@ pub fn decode(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     Some(runs)
 }
 
+/// Room to reserve for the record table before the first record is read. The table's length is what the volume says of
+/// itself (a crafted one may say anything): it is a hint, never an amount of memory to commit up front.
+pub(crate) fn reserve(valid_len: u64, record_size: usize) -> usize {
+    const MOST: usize = 4 << 20;
+    (valid_len / record_size.max(1) as u64 / 2).min(MOST as u64) as usize
+}
+
+/// The record number `by` records after `idx`. Record numbers are 32 bits here: None past the end, so a table that claims
+/// more ends the scan instead of wrapping round onto records already read.
+pub(crate) fn advance(idx: u32, by: u64) -> Option<u32> {
+    u32::try_from(by).ok().and_then(|n| idx.checked_add(n))
+}
+
+/// How many parent steps summing up `records` sizes may take in all. Real trees are a few folders deep; a volume made
+/// to hang every file at the end of a very long chain would otherwise cost records x chain steps.
+pub(crate) fn chain_budget(records: usize) -> u64 {
+    (records as u64).saturating_mul(64).saturating_add(1 << 22)
+}
+
+/// Takes one step from the budget: false once it is used up (the remaining chains are not walked).
+pub(crate) fn spend(steps: &mut u64) -> bool {
+    *steps = steps.saturating_sub(1);
+    *steps > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +118,20 @@ mod tests {
         // LCN 5, sparse run of 4 (on == 0), then delta +2 -> LCN 7
         let b = [0x11, 0x02, 0x05, 0x01, 0x04, 0x11, 0x01, 0x02, 0x00];
         assert_eq!(decode(&b), Some(vec![(5, 2), (0, 4), (7, 1)]));
+    }
+
+    #[test]
+    fn what_a_volume_claims_is_bounded() {
+        assert_eq!(reserve(1024 * 1000, 1024), 500);
+        assert_eq!(reserve(u64::MAX, 1024), 4 << 20, "a table that claims exabytes");
+        assert_eq!(reserve(4096, 0), 2048, "no division by zero");
+        assert_eq!(advance(5, 3), Some(8));
+        assert_eq!(advance(u32::MAX - 1, 1), Some(u32::MAX));
+        assert_eq!(advance(u32::MAX, 1), None, "no wrapping onto record 0");
+        assert_eq!(advance(0, 1 << 32), None);
+        assert!(chain_budget(1000) >= 1000 * 64);
+        assert_eq!(chain_budget(usize::MAX), u64::MAX);
+        let mut steps = 3;
+        assert_eq!([spend(&mut steps), spend(&mut steps), spend(&mut steps), spend(&mut steps)], [true, true, false, false]);
     }
 }
