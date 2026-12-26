@@ -6,8 +6,9 @@ use std::{ffi::c_void, io, path::Path};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
-        Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorOwner, IsWellKnownSid,
-        OWNER_SECURITY_INFORMATION, PSID, SetKernelObjectSecurity, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        ACCESS_ALLOWED_ACE, ACL, Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW, DACL_SECURITY_INFORMATION, GetAce, GetKernelObjectSecurity,
+        GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, SetKernelObjectSecurity,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid,
     },
 };
 
@@ -59,7 +60,11 @@ pub(crate) fn descriptor(kind: Kind, users_read: bool, owner: bool) -> io::Resul
 
 /// [`descriptor`] with more entries in SDDL form after the fixed ones (the tests run as a normal user, who needs one).
 pub(crate) fn descriptor_with(kind: Kind, users_read: bool, owner: bool, more: &str) -> io::Result<Sd> {
-    let text: Vec<u16> = sddl(kind, users_read, owner).encode_utf16().chain(more.encode_utf16()).chain([0]).collect();
+    from_sddl(&(sddl(kind, users_read, owner) + more))
+}
+
+fn from_sddl(text: &str) -> io::Result<Sd> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let mut sd = std::ptr::null_mut();
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut sd, std::ptr::null_mut()) } == 0 {
         return Err(io::Error::last_os_error());
@@ -90,9 +95,59 @@ fn with_owner<R>(h: &Handle, f: impl FnOnce(PSID) -> R) -> io::Result<R> {
     if owner.is_null() { Err(io::Error::other("no owner")) } else { Ok(f(owner)) }
 }
 
+/// Administrators, SYSTEM or TrustedInstaller.
+fn sid_trusted(sid: PSID) -> bool {
+    let well_known = unsafe { IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(sid, WinLocalSystemSid) != 0 };
+    well_known || sid_text(sid).as_deref() == Some(TRUSTED_INSTALLER)
+}
+
 /// The open file belongs to Administrators, SYSTEM or TrustedInstaller: no normal user made it or can re-permission it.
 pub(crate) fn owner_trusted(h: &Handle) -> io::Result<bool> {
-    with_owner(h, |sid| unsafe { IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(sid, WinLocalSystemSid) != 0 } || sid_text(sid).as_deref() == Some(TRUSTED_INSTALLER))
+    with_owner(h, sid_trusted)
+}
+
+/// Every right that changes a folder or what is in it: add a file or a folder, write extended attributes, delete a
+/// child, write attributes (enough to turn an empty folder into a link), DELETE, WRITE_DAC, WRITE_OWNER, and the
+/// generic rights that stand for them (GENERIC_WRITE, GENERIC_ALL, MAXIMUM_ALLOWED).
+const CHANGING: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
+
+/// The permission list of the descriptor `sd` lets nobody but Administrators, SYSTEM and TrustedInstaller change the
+/// folder: it is protected (takes nothing from the folder above), and no entry gives anybody else one of the
+/// `CHANGING` rights, for the folder itself or for what is made in it later. A missing list (which allows
+/// everything) or an entry of a kind this does not know counts as open.
+fn dacl_closed(sd: *const c_void) -> bool {
+    const PROTECTED: u16 = 0x1000; // SE_DACL_PROTECTED
+    let (mut control, mut revision, mut present, mut defaulted) = (0u16, 0u32, 0, 0);
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    unsafe {
+        if GetSecurityDescriptorControl(sd.cast_mut(), &mut control, &mut revision) == 0 || control & PROTECTED == 0 {
+            return false;
+        }
+        if GetSecurityDescriptorDacl(sd.cast_mut(), &mut present, &mut dacl, &mut defaulted) == 0 || present == 0 || dacl.is_null() {
+            return false;
+        }
+        (0..(*dacl).AceCount as u32).all(|i| {
+            let mut ace: *mut c_void = std::ptr::null_mut();
+            if GetAce(dacl, i, &mut ace) == 0 || ace.is_null() {
+                return false;
+            }
+            let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+            match (*allowed).Header.AceType {
+                // ACCESS_ALLOWED_ACE_TYPE
+                0 => (*allowed).Mask & CHANGING == 0 || sid_trusted((&raw mut (*allowed).SidStart).cast()),
+                // ACCESS_DENIED_ACE_TYPE only takes rights away
+                1 => true,
+                _ => false,
+            }
+        })
+    }
+}
+
+/// [`dacl_closed`] for the open file (the handle needs READ_CONTROL). An unreadable or oversized list counts as open.
+pub(crate) fn closed_to_users(h: &Handle) -> bool {
+    let mut buf = [0u64; 512];
+    let mut need = 0u32;
+    unsafe { GetKernelObjectSecurity(h.0, DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, &mut need) != 0 && dacl_closed(buf.as_ptr().cast()) }
 }
 
 /// The file `rel` below the trusted folder `root` (see [`Dir::open_trusted`]), opened without following a link.
@@ -144,5 +199,28 @@ mod tests {
             assert!(descriptor(kind, true, true).is_ok(), "{kind:?}");
             assert!(descriptor(kind, false, false).is_ok(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_counts_as_closed_only_when_no_user_can_change_it() {
+        let closed = |text: &str| dacl_closed(from_sddl(text).unwrap().ptr());
+        // what hardening leaves, with and without read access for users
+        assert!(closed(&sddl(Kind::Dir, true, true)));
+        assert!(closed(&sddl(Kind::Dir, false, false)));
+        assert!(closed(&format!("D:P(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;;FA;;;{TRUSTED_INSTALLER})")));
+        assert!(closed("D:P(D;;FA;;;WD)(A;OICI;FA;;;BA)"), "an entry that only takes away");
+        // the same entries, but more may come from the folder above
+        assert!(!closed("D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"), "not protected");
+        assert!(!closed("D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)"));
+        // what %ProgramData% hands down: users may create files and folders (and write attributes)
+        assert!(!closed("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;CI;0x116;;;BU)"));
+        assert!(!closed("D:P(A;OICI;FA;;;BA)(A;OICIIO;GA;;;CO)"), "whoever creates something in it");
+        for right in ["0x2", "0x4", "0x10", "0x40", "0x100", "SD", "WD", "WO", "GW", "GA", "FA", "0x2000000"] {
+            assert!(!closed(&format!("D:P(A;OICI;FA;;;BA)(A;;{right};;;BU)")), "{right}");
+            assert!(!closed(&format!("D:P(A;OICI;FA;;;BA)(A;OICIIO;{right};;;AU)")), "{right}, for what is made later");
+        }
+        assert!(!closed("D:P(A;OICI;FA;;;BA)(A;;FA;;;WD)"), "everyone");
+        assert!(!closed("O:BA"), "no list at all");
+        assert!(!closed("D:P(A;OICI;FA;;;BA)(XA;;FA;;;BU;(TRUE))"), "a kind of entry that is not understood");
     }
 }

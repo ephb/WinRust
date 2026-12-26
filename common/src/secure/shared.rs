@@ -41,11 +41,14 @@ impl MachineDir<'_> {
         self.parent.join(self.name)
     }
 
-    /// The folder exists as a real directory (not a link) owned by Administrators, SYSTEM or TrustedInstaller.
+    /// The folder is in the state [`MachineDir::harden`] leaves: a real directory (not a link), owned by
+    /// Administrators, SYSTEM or TrustedInstaller, whose protected permission list lets nobody else create, delete or
+    /// change anything in it. The owner alone is not enough: a folder an administrator once made with the permissions
+    /// `%ProgramData%` hands down still lets every user put files into it. Says nothing about the files inside.
     pub fn trusted(&self) -> bool {
         let open = || -> io::Result<bool> {
             let (h, _) = nt::open(Some(&Dir::open_trusted(self.parent)?.h), &wide(self.name.as_ref()), nt::READ_CONTROL, nt::OPEN, nt::DIRECTORY, null())?;
-            Ok(!nt::info(&h)?.is_link() && acl::owner_trusted(&h)?)
+            Ok(!nt::info(&h)?.is_link() && acl::owner_trusted(&h)? && acl::closed_to_users(&h))
         };
         open().unwrap_or(false)
     }

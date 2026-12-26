@@ -48,7 +48,9 @@ pub fn harden_data_dir() -> io::Result<()> {
     Ok(())
 }
 
-/// %ProgramData%\WinRust is a real folder that belongs to administrators (the state `harden_data_dir` leaves).
+/// %ProgramData%\WinRust is in the state `harden_data_dir` leaves: a real folder that belongs to administrators and
+/// that no normal user can create, delete or rename anything in (see `secure::MachineDir::trusted`). The text of the
+/// `SHARED_FILES` in it is still any user's to write.
 pub fn data_dir_trusted() -> bool {
     let parent = PathBuf::from(crate::launch::program_data_dir());
     MachineDir { parent: &parent, name: "WinRust", users_read: true, user_writable: SHARED_FILES }.trusted()
@@ -182,7 +184,19 @@ pub(crate) fn write_atomic(dir: &Path, name: &str, text: &str) -> io::Result<()>
 pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::Result<()> {
     let dir = dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
     prepared(dir)?;
-    open_dir(dir, true)?.write_in_place(name, text.as_bytes())
+    let open = open_dir(dir, true)?;
+    if shared_for_users(dir, name) && open.info(name).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        // an elevated process must not create a shared file with the folder's own permissions (administrators only):
+        // the repair makes it, writable by users, and the text then goes into that file
+        harden_data_dir()?;
+    }
+    open.write_in_place(name, text.as_bytes())
+}
+
+/// An elevated process is about to touch one of the `SHARED_FILES` of the real shared folder: the file has to stay
+/// (and stay writable by users) for the unelevated settings programs.
+fn shared_for_users(dir: &Path, name: &str) -> bool {
+    crate::secure::elevated() && data_dir().as_deref() == Some(dir) && SHARED_FILES.iter().any(|f| f.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn write_file(name: &str, text: &str) -> io::Result<()> {
@@ -202,10 +216,20 @@ pub(crate) fn write_private_file(name: &str, bytes: &[u8]) -> io::Result<()> {
 pub(super) fn clear_file_in(dir: Option<&Path>, name: &str) -> io::Result<()> {
     let Some(dir) = dir else { return Ok(()) };
     prepared(dir)?;
+    let shared = shared_for_users(dir, name);
     let dir = match open_dir(dir, false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         r => r?,
     };
+    if shared {
+        // an administrator could delete it, but no normal user could make it again in the hardened folder: the
+        // setting would be out of reach of the unelevated settings programs. It is emptied, as they do it.
+        return match dir.info(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => dir.write_in_place(name, b""),
+        };
+    }
     match dir.remove_file(name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !crate::secure::is_link_refusal(&e) => dir.write_in_place(name, b""),
