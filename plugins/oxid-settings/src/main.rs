@@ -207,6 +207,8 @@ fn show_open_window() -> bool {
 const TITLE: &str = "Oxid";
 
 fn main() -> Result<(), String> {
+    // the graphics stack loads vulkan-1.dll and d3dcompiler_47.dll by bare name: from System32, never from our folder
+    winrust_common::secure::system_dlls_only();
     if winrust_common::vulkan::crashed() {
         rust_glass::avoid_vulkan();
     }
