@@ -42,7 +42,7 @@ fn an_entry_that_holds_more_than_it_declares_is_stopped_and_leaves_no_file() {
         assert!(written <= 10, "{written} bytes went out for an entry that declared 10");
         assert!(!d.join("out/big.bin").exists(), "half a file stayed");
         assert!(!d.join("out/after.txt").exists(), "the extraction went on");
-        fs::remove_dir_all(&d).unwrap();
+        let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
     }
 }
 
@@ -63,7 +63,7 @@ fn more_than_the_allowance_takes_everything_back() {
     fs::remove_file(out.join("one.bin")).unwrap();
     assert!(extract_where(&z, &out, |n| Some(n.to_string()), |_| {}, |_| true, Budget::fixed(700)).is_err());
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn a_cancel_takes_back_the_file_it_stopped_in() {
     let z = zip_of(&d, &[("big.bin", &vec![0u8; 3_000_000])]);
     assert_eq!(extract(&z, &d.join("out"), |_| {}, |_| false).unwrap_err(), "cancelled");
     assert!(!d.join("out").exists());
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn a_directory_the_file_cannot_hold_is_refused_before_it_is_read() {
     b[eocd + 12..eocd + 16].copy_from_slice(&(300u32 << 20).to_le_bytes()); // beyond the limit itself
     fs::write(&z, &b).unwrap();
     assert!(list_dir(&z, "").is_err());
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -97,7 +97,7 @@ fn entries_that_point_outside_are_not_listed() {
     let names = |inner: &str| list_dir(&z, inner).unwrap().into_iter().map(|i| i.name).collect::<Vec<_>>();
     assert_eq!(names(""), ["ok.txt", "sub"]);
     assert_eq!(names("sub"), ["in.txt"]);
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -116,5 +116,5 @@ fn files_from_a_marked_zip_are_marked_on_every_way_out() {
     for f in ["all/run.exe", "all/docs/read.txt", "open/run.exe", "job/docs/read.txt"] {
         assert_eq!(marked(d.join(f)), want, "{f}");
     }
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }

@@ -4,7 +4,7 @@
 // rs-shell --disable    back to the normal shell (deletes that one value)
 // rs-shell --dry-run    print what it would start, change nothing
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
-// rs-shell --guard <pid> <overlay|shell>   started by rs-shell itself: waits for that rs-shell and, when it ends without
+// rs-shell --guard <pid> <--overlay|--shell>   started by rs-shell itself: waits for that rs-shell and, when it ends without
 //                       having seen to a shell (a crash, a forced end), starts the overlay again or gives Explorer back (guard.rs)
 // Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.

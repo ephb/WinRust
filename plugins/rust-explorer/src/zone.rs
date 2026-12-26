@@ -88,7 +88,7 @@ impl Zone {
     /// caller must not leave the file behind unmarked.
     pub(crate) fn mark(&self, file: &Path) -> io::Result<()> {
         match std::fs::write(stream_of(file), self.0.as_bytes()) {
-            Err(e) if !holds_marks(file) => { let _ = e; Ok(()) }
+            Err(_) if !holds_marks(file) => Ok(()),
             r => r,
         }
     }
@@ -156,7 +156,7 @@ mod tests {
         drop(open);
         assert_eq!(of(&out), Some(zone));
         assert!(may_open_from(&arc, &d).is_ok());
-        std::fs::remove_dir_all(d).unwrap();
+        let _ = std::fs::remove_dir_all(d); // best effort: a virus scanner may still hold a new file
     }
 
     #[test]

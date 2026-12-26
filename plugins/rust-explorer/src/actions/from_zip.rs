@@ -4,9 +4,13 @@ use super::*;
 
 /// Things from an archive as real files in a temp folder: the clipboard, drag and "open with" need files on disk. One path per name.
 pub(crate) fn materialize(arc: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
+    materialize_with(arc, names, |out| zipx::extract_some(arc, names, out))
+}
+
+fn materialize_with(arc: &Path, names: &[String], extract: impl FnOnce(&Path) -> Result<(), String>) -> Result<Vec<PathBuf>, String> {
     let out = temp_out().map_err(|e| format!("{}: {e}", env::temp_dir().display()))?;
     // files of a downloaded archive are opened from here: only where they keep its mark (`zone`)
-    let r = zone::may_open_from(arc, &out).map_err(|e| format!("Zone.Identifier: {e}")).and_then(|()| zipx::extract_some(arc, names, &out));
+    let r = zone::may_open_from(arc, &out).map_err(|e| format!("Zone.Identifier: {e}")).and_then(|()| extract(&out));
     if let Err(e) = r {
         let _ = fs::remove_dir_all(&out); // made just now, for this: nothing half unpacked stays
         return Err(e);
@@ -127,6 +131,17 @@ pub(crate) fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     }
 }
 
+/// `paths` as files on disk for a drag that has just begun. A drag cannot wait for a job, so much to take out of an
+/// archive is taken out here, for as long as the mouse button is held: letting go of it, or Esc, stops the extraction
+/// ("cancelled") and takes back what it made. It writes no more than the disk may take.
+pub(crate) fn dragged_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
+    let Some((arc, names)) = zip_names(paths) else { return Ok(paths.to_vec()) };
+    if zipx::size_of(&arc, &names) <= zipx::SYNC_MAX { return materialize(&arc, &names); }
+    let held = || unsafe { GetAsyncKeyState(VK_ESCAPE as i32) >= 0 && (GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0) };
+    materialize_with(&arc, &names, |out| zipx::extract_some_with(&arc, &names, out, |_| {}, |_| held()))
+}
+
 /// Such a job is done: the file opens, or the files are on the clipboard.
 pub(crate) fn taken(h: HWND, mut files: Vec<PathBuf>, open: bool) {
     if open { unsafe { activate(h, files.remove(0), false) } } else if let Err(e) = sh::clip_set(h, &files, false) { warn(h, &e.message()) }
@@ -154,6 +169,6 @@ mod tests {
         let sddl = private_sddl(false, winrust_common::secure::user_sid().as_deref()).unwrap();
         assert_eq!(create_private_dir(&a, &sddl).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         fs::write(a.join("x"), "the user can write here").unwrap();
-        for d in [a, b] { fs::remove_dir_all(d).unwrap(); }
+        for d in [a, b] { let _ = fs::remove_dir_all(d); }
     }
 }

@@ -16,14 +16,17 @@ use windows_sys::Win32::{
 
 /// Handed from one guard to the overlay it starts, and by that to its own guard: "restarts so far,unix seconds of the first".
 const HISTORY: &str = "RS_SHELL_RESTARTS";
-pub(crate) const OVERLAY: &str = "overlay";
-pub(crate) const SHELL: &str = "shell";
+/// What a guard watches, as the last word of its command line. The overlay's guard carries the overlay's own
+/// `--overlay` on purpose: whoever ends the overlay deliberately looks for rs-shell processes with that word on their
+/// command line (the bar's "close", which then starts Explorer itself) and so ends the guard with it. A guard that
+/// stayed behind would start the overlay again and undo what was asked for.
+pub(crate) const OVERLAY: &str = "--overlay";
+pub(crate) const SHELL: &str = "--shell";
 
 /// Starts the guard of this process. `mode`: what it watches, `OVERLAY` or `SHELL`.
 pub(crate) fn start(mode: &str) {
     let Ok(exe) = std::env::current_exe() else { return log("guard: no path of our own, not started") };
-    let r = quiet(exe).args(["--guard", &std::process::id().to_string(), mode]).creation_flags(NO_WINDOW).spawn();
-    log(&format!("guard spawn -> {:?}", r.map(|c| c.id())));
+    log(&format!("guard spawn -> {}", crate::start(&exe, &["--guard", &std::process::id().to_string(), mode])));
 }
 
 /// The restart history after one more unexpected end at `now`: (restarts in this window, its start), and whether
@@ -61,7 +64,7 @@ pub(crate) fn run(pid: &str, mode: &str) -> i32 {
     let known = unsafe { GetExitCodeProcess(h, &mut code) } != 0;
     unsafe { CloseHandle(h) };
     if !ended || (known && code == 0) { return 0; } // it ended by itself, with the shell seen to
-    // not at once: a sign-out or an update ends us next, and then nothing is to be started
+    // not at once: a sign-out, an update or the bar's "close" ends us next, and then nothing is to be started
     std::thread::sleep(Duration::from_secs(3));
     if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 { return 0; }
     log(&format!("guard: rs-shell {pid} ended unexpectedly (exit code {code:#x})"));

@@ -31,5 +31,5 @@ fn a_fresh_copy_is_the_copy_and_a_changed_one_is_not() {
     assert!(!still_the_copy(&d.join("src/one.txt"), &d.join("to/one.txt")));
     assert!(!still_the_copy(&d.join("src/one.txt"), &d.join("to/proj")));
     assert!(!still_the_copy(&d.join("src/gone.txt"), &d.join("to/one.txt")));
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }

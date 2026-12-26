@@ -31,7 +31,7 @@ fn files_from_a_marked_7z_are_marked() {
     for f in ["out/run.exe", "out/sub/read.txt"] {
         assert_eq!(zone_of(d.join(f)).as_deref(), Some("[ZoneTransfer]\r\nZoneId=3\r\n"), "{f}");
     }
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn files_from_a_marked_tar_are_marked() {
     for f in ["out/src/run.exe", "out/src/sub/read.txt"] {
         assert_eq!(zone_of(d.join(f)).as_deref(), Some("[ZoneTransfer]\r\nZoneId=3\r\n"), "{f}");
     }
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }
 
 #[test]
@@ -59,5 +59,5 @@ fn a_7z_entry_is_a_new_file_never_one_that_is_there() {
     extract_one(&a, &d.join("out")).unwrap();
     assert_eq!(fs::read(d.join("out/run.exe")).unwrap(), b"theirs");
     assert_eq!(fs::read(d.join("out/run (2).exe")).unwrap(), b"MZ");
-    fs::remove_dir_all(&d).unwrap();
+    let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
 }

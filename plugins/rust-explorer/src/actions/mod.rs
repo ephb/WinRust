@@ -140,7 +140,9 @@ pub(super) fn rename_new(name: Option<String>) {
 mod folder;
 pub(super) use folder::{folder_program, folder_program_label, switch_folder_program};
 mod from_zip;
-pub(super) use from_zip::{copy_paths, materialize, real_paths, taken, taken_out};
+pub(super) use from_zip::{copy_paths, dragged_paths, materialize, taken, taken_out};
+#[cfg(test)]
+pub(super) use from_zip::real_paths;
 use from_zip::taken_by_job;
 #[cfg(test)]
 use from_zip::changed_after;

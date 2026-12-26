@@ -161,7 +161,7 @@ mod tests {
         fs::write(d.join("other.txt"), "x").unwrap();
         assert!(below.remove(&d).is_err());
         assert!(Below::of([top.as_path()]).unwrap().remove(&d.join("elsewhere").join("x")).is_err());
-        fs::remove_dir_all(&d).unwrap();
+        let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
     }
 
     #[test]
@@ -183,7 +183,7 @@ mod tests {
         below.remove(&top.join("sub")).unwrap();
         assert!(fs::symlink_metadata(top.join("sub")).is_err());
         assert_eq!(fs::read_to_string(elsewhere.join("f.txt")).unwrap(), "someone else's");
-        fs::remove_dir_all(&d).unwrap();
+        let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
     }
 
     #[test]
@@ -199,6 +199,6 @@ mod tests {
         below.remove(&top).unwrap();
         assert!(!d.join("real").join("top").exists());
         fs::remove_dir(d.join("link")).unwrap();
-        fs::remove_dir_all(&d).unwrap();
+        let _ = fs::remove_dir_all(&d); // best effort: a virus scanner may still hold a new file
     }
 }
