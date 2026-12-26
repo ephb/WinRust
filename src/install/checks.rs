@@ -108,6 +108,18 @@ mod tests {
         assert!(!e.contains('\n') && !e.contains('\r') && !e.contains('"'));
     }
 
+    /// The profile block travels inside one command-line argument of a PowerShell that is started with the user's
+    /// token: it has to stay one expression there, with nothing in it the argument quoting would have to escape.
+    #[test]
+    fn the_profile_block_fits_into_one_command_line_argument() {
+        let block = include_str!("profile.ps1");
+        assert!(!block.contains('"') && !block.contains('\0'));
+        let e = ps_lines(block);
+        assert!(!e.contains('\n') && !e.contains('\r') && !e.contains('"'));
+        assert!(e.len() < 8000, "far below the 32k a command line may have");
+        assert!(e.contains("'# >>> topbar >>>'") && e.contains("'# <<< topbar <<<'"));
+    }
+
     #[test]
     fn only_our_own_searchhost_block_is_recognised() {
         for ours in ["cmd.exe /c exit", "CMD.EXE /C EXIT", "\"C:\\Windows\\System32\\cmd.exe\" /c exit", r"C:\WINDOWS\system32\cmd.exe /c exit ", "cmd /c exit"] {

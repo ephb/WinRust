@@ -1,7 +1,7 @@
 //! The overlay's shortcut and its fallback start.
 use super::*;
 
-pub(crate) fn rx_lnk() -> PathBuf {
+fn rx_lnk() -> PathBuf {
     program_data().join(r"plugin-launcher\rs-overlay.lnk")
 }
 
@@ -23,4 +23,12 @@ pub(super) fn start_overlay_link() {
     if log_dir().is_some() && lnk.is_file() {
         let _ = winrust_common::launch::program(&lnk.to_string_lossy());
     }
+}
+
+/// Takes the shortcut away at uninstall. Like every other use of that folder only after it is an administrators' own
+/// (`log_dir`), and through the folder's handle: by plain path a folder some user made first, and turned into a link,
+/// would have the installer delete a file somewhere else.
+pub(super) fn remove_overlay_link() {
+    let Some(dir) = log_dir() else { return };
+    let _ = winrust_common::secure::Dir::open_trusted(&dir).and_then(|d| d.remove_file("rs-overlay.lnk"));
 }

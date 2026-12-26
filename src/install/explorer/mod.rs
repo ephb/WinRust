@@ -11,8 +11,7 @@ mod overlay;
 mod service_control;
 mod service_state;
 use dword_snapshot::{Dword, Restored, backup_and_set, restore, restore_once};
-pub(crate) use overlay::rx_lnk;
-use overlay::{start_overlay_link, write_overlay_link};
+use overlay::{remove_overlay_link, start_overlay_link, write_overlay_link};
 use service_control::{change_start, current_state, ensure_state, is_stopped};
 
 pub(crate) fn rx_dir() -> PathBuf {
@@ -282,7 +281,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     if let Some(sid) = session_sid.filter(|s| target_sid.as_deref() != Some(*s)) {
         clear_user_switches(sid);
     }
-    let _ = fs::remove_file(rx_lnk());
+    remove_overlay_link();
     // Complete the shell hand-off even if a service or the shell-restart switch failed to return to its saved state.
     service_restore?;
     auto_restart?;
