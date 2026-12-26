@@ -3,8 +3,8 @@
 use crate::w;
 use std::ptr;
 use windows_sys::Win32::{
-    Foundation::{FreeLibrary, HWND},
-    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    Foundation::HWND,
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     UI::Controls::{PFTASKDIALOGCALLBACK, TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON,
         TDF_ALLOW_DIALOG_CANCELLATION, TDF_USE_COMMAND_LINKS},
 };
@@ -29,14 +29,16 @@ pub(super) fn choose(owner: HWND, title: &str, heading: &str, content: &str, lab
 pub(super) fn show(config: &TASKDIALOGCONFIG) -> Result<(i32, bool), String> {
     type Dialog = unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut i32) -> i32;
     unsafe {
-        let lib = LoadLibraryW(w("comctl32.dll").as_ptr());
+        // the comctl32 our manifest brought in; without one (a test), Windows' own, never one from our folder
+        let name = w("comctl32.dll");
+        let mut lib = GetModuleHandleW(name.as_ptr());
+        if lib.is_null() { lib = LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32); }
         if lib.is_null() { return Err(std::io::Error::last_os_error().to_string()); }
         let (mut id, mut checked) = (0, 0);
         let hr = GetProcAddress(lib, c"TaskDialogIndirect".as_ptr().cast()).map(|f| {
             let dialog: Dialog = std::mem::transmute(f);
             dialog(config, &mut id, ptr::null_mut(), &mut checked)
         });
-        FreeLibrary(lib);
         let hr = hr.ok_or("TaskDialogIndirect is missing")?;
         if hr < 0 { return Err(format!("TaskDialogIndirect: 0x{hr:08X}")); }
         Ok((id, checked != 0))

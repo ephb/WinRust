@@ -187,8 +187,9 @@ unsafe extern "system" fn proc(win: HWND, msg: u32, wp: usize, lp: isize) -> LRE
         }
         wm::WM_LINK_MADE => {
             match wm::LINK_MADE.take(wp) {
-                Ok(lnk) => DLG.with_borrow_mut(|d| if let Some(d) = d { d.made = Some(lnk); d.done = true; }),
-                Err(e) => fail(win, e),
+                Some(Ok(lnk)) => DLG.with_borrow_mut(|d| if let Some(d) = d { d.made = Some(lnk); d.done = true; }),
+                Some(Err(e)) => fail(win, e),
+                None => {} // not from our worker
             }
             0
         }

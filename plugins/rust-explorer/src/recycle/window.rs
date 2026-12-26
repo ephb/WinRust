@@ -26,8 +26,8 @@ pub(super) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
     match m {
         WM_CREATE => { create(h); 0 }
         WM_BIN_LOADED => {
-            let mut all = *Box::from_raw(lp as *mut Vec<Item>);
-            if wp as u64 == GEN.get() {
+            let Some((era, mut all)) = super::BIN_LOADED.take(wp) else { return 0 }; // not from our loader
+            if era == GEN.get() {
                 sort(&mut all, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
                 ALL.set(all);
                 LOADING.set(false);

@@ -5,7 +5,8 @@ use super::*;
 
 /// Our own tools installed by the launcher (photoview): the exe in Program Files, None when not installed.
 pub(super) fn tool(name: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(env::var_os("ProgramFiles")?).join(name).join(format!("{name}.exe"));
+    // Program Files as Windows reports it (a known folder), not as an environment variable has it
+    let p = PathBuf::from(winrust_common::launch::program_files_dir()).join(name).join(format!("{name}.exe"));
     p.is_file().then_some(p)
 }
 

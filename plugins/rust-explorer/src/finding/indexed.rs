@@ -29,6 +29,8 @@ pub(super) fn query_pipes(drives: &[char], q: &str) -> Option<Hits> {
         for line in reply.lines() {
             if line.starts_with("... ") { hits.more = format!(", {}", line.trim_start_matches("... ")); continue; }
             if in_recycle_bin(line) { continue; }
+            // what is gone or may not be read is no hit, as in `search_folder`: the service sees more than the user
+            if fs::symlink_metadata(line).is_err() { continue; }
             let m = fs::metadata(line).ok();
             hits.rows.push(row(line.to_string(), m.as_ref()));
         }

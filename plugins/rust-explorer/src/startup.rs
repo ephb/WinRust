@@ -5,16 +5,49 @@ use super::*;
 
 const FORWARDED: &str = "--wr-session-child";
 
-/// Keep ordinary folder windows at the session user's integrity level. A process launched
-/// from an elevated shell may otherwise start chat clients with elevated rights as well.
-pub(super) fn forward_file_window() -> bool {
-    if !winrust_common::proc::elevated() { return false; }
+/// What a window started with more rights than the desktop's programs does.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Forward {
+    /// Nothing to hand over: carry on.
+    Stay,
+    /// A copy with the session user's rights opens the window: this process ends.
+    Handed,
+    /// No such copy could be started: no window opens, rather than one with administrator rights.
+    Refused,
+}
+
+/// `marked`: this process is itself the copy that was handed to. That only happens where the whole desktop runs
+/// with these rights (UAC turned off), and there it is the window.
+pub(super) fn forward_step(elevated: bool, marked: bool, start_copy: impl FnOnce() -> bool) -> Forward {
+    if !elevated || marked { Forward::Stay } else if start_copy() { Forward::Handed } else { Forward::Refused }
+}
+
+/// Keep folder windows and the Recycle Bin at the session user's integrity level. A process launched from an elevated
+/// shell would otherwise start everything the user opens with elevated rights as well, load the user's shell
+/// extensions into an elevated process and unpack archives where the user's other programs can write.
+pub(super) fn forward_file_window() -> Forward {
     let args: Vec<_> = winrust_common::launch::args().skip(1).collect();
-    if args.last().is_some_and(|a| a == FORWARDED) { return false; }
-    let Ok(exe) = env::current_exe() else { return false };
-    let mut refs: Vec<_> = args.iter().map(String::as_str).collect();
-    refs.push(FORWARDED);
-    winrust_common::launch::executable_args(&exe, &refs)
+    forward_step(winrust_common::proc::elevated(), args.last().is_some_and(|a| a == FORWARDED), || {
+        let Ok(exe) = env::current_exe() else { return false };
+        let mut refs: Vec<_> = args.iter().map(String::as_str).collect();
+        refs.push(FORWARDED);
+        winrust_common::launch::executable_args(&exe, &refs)
+    })
+}
+
+/// Said when an elevated start could not be handed to a window with normal rights.
+pub(super) fn not_elevated_text() -> &'static str {
+    t!("Проводник не открывает окна с правами администратора, а открыть окно с обычными правами не удалось.", "Explorer does not open windows with administrator rights, and a window with normal rights could not be opened.", ja: "エクスプローラーは管理者権限ではウィンドウを開きません。通常の権限でウィンドウを開くこともできませんでした。", pt: "O Explorer não abre janelas com direitos de administrador, e não foi possível abrir uma janela com direitos normais.", zh: "资源管理器不会以管理员权限打开窗口，也无法以普通权限打开窗口。", cs: "Průzkumník neotevírá okna s právy správce a okno s běžnými právy se nepodařilo otevřít.", es: "El Explorador no abre ventanas con derechos de administrador, y no se pudo abrir una ventana con derechos normales.", de: "Der Explorer öffnet keine Fenster mit Administratorrechten, und ein Fenster mit normalen Rechten konnte nicht geöffnet werden.", fr: "L’Explorateur n’ouvre pas de fenêtre avec des droits d’administrateur, et une fenêtre avec des droits normaux n’a pas pu être ouverte.", tr: "Gezgin yönetici haklarıyla pencere açmaz; normal haklarla da bir pencere açılamadı.", tw: "檔案總管不會以系統管理員權限開啟視窗，也無法以一般權限開啟視窗。", ko: "탐색기는 관리자 권한으로 창을 열지 않으며, 일반 권한으로도 창을 열 수 없었습니다.", uk: "Провідник не відкриває вікна з правами адміністратора, а відкрити вікно зі звичайними правами не вдалося.")
+}
+
+#[cfg(test)]
+#[test]
+fn an_elevated_start_is_handed_over_or_refused_never_kept() {
+    assert_eq!(forward_step(false, false, || panic!("nothing to hand over")), Forward::Stay);
+    assert_eq!(forward_step(true, false, || true), Forward::Handed);
+    assert_eq!(forward_step(true, false, || false), Forward::Refused);
+    // the copy itself (UAC off: the desktop has these rights too) does not hand over again
+    assert_eq!(forward_step(true, true, || panic!("would loop")), Forward::Stay);
 }
 
 /// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other

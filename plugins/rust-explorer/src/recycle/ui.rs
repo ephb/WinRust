@@ -72,9 +72,7 @@ pub(super) unsafe fn reload(h: HWND) {
     invalidate_header(h);
     let hw = h as usize;
     std::thread::spawn(move || {
-        let items = list();
-        let p = Box::into_raw(Box::new(items));
-        if PostMessageW(hw as HWND, WM_BIN_LOADED, era as usize, p as isize) == 0 { drop(Box::from_raw(p)); }
+        let _ = super::BIN_LOADED.post(hw as isize, (era, list()));
     });
 }
 

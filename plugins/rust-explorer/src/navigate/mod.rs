@@ -65,7 +65,9 @@ fn run_address_cmd(h: HWND, raw: &str, dir: &Path) -> bool {
             return true;
         }
     }
-    let (verb, file, params) = (w("open"), w(exe), w(args));
+    // by its full path, found anywhere but in the folder shown: a program of that name lying there is not what was meant
+    let Some(program) = command::resolve(exe, dir) else { return false };
+    let (verb, file, params) = (w("open"), w(&program.to_string_lossy()), w(args));
     let cwd_w = cwd.as_deref().map(|d| w(&d.to_string_lossy()));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -277,6 +279,7 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 
 
 mod closed;
+mod command;
 mod tabs;
 mod view;
 pub(super) use closed::{Closed, tab_open_front, tab_put_back, tab_reopen};

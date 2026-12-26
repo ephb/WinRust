@@ -129,7 +129,17 @@ fn main() {
         return;
     }
     let desktop = winrust_common::launch::args().nth(1).as_deref() == Some("--desktop");
-    if !desktop && !bin && startup::forward_file_window() { return; }
+    // the Recycle Bin too: it restores, deletes and drags out files just as a folder window does
+    if !desktop {
+        match startup::forward_file_window() {
+            startup::Forward::Stay => {}
+            startup::Forward::Handed => return,
+            startup::Forward::Refused => {
+                unsafe { MessageBoxW(ptr::null_mut(), w(startup::not_elevated_text()).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
+                return;
+            }
+        }
+    }
     let _desktop_guard = if desktop {
         match claim_desktop_instance() {
             Some(g) => Some(g),
