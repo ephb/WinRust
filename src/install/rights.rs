@@ -17,6 +17,7 @@ const UPDATE_TASK: &str = "WinRust-update";
 pub(crate) fn drop_standing_rights() {
     drop_update_task();
     let _ = crate::task::delete("rtaskmgr");
+    demote_update_apps_task();
     if crate::task::runs_highest("topbar") != Some(true) {
         return;
     }
@@ -47,6 +48,25 @@ pub(crate) fn drop_standing_rights() {
     if !(as_task && crate::task::run("topbar").is_ok()) {
         start_now(&exe);
     }
+}
+
+/// The weekly `winget upgrade` task that debloat's "updaters" group registers (`plugins/debloat`, `WINGET_TASK`).
+const UPDATE_APPS_TASK: &str = r"\WinRust\Update apps";
+
+/// An older debloat registered its weekly task with the highest run level: any program of the user's could start it
+/// and have what it runs elevated with no UAC prompt. debloat itself corrects that only when a group is applied
+/// again, and an update merely replaces its exe. So the installer does it: the task keeps its definition and loses
+/// those rights; one that cannot be registered again is removed, which is said.
+fn demote_update_apps_task() {
+    if crate::task::runs_highest(UPDATE_APPS_TASK) != Some(true) {
+        return;
+    }
+    if crate::task::demote(UPDATE_APPS_TASK).is_ok() && crate::task::runs_highest(UPDATE_APPS_TASK) == Some(false) {
+        log("Update apps: the weekly task no longer asks for the highest run level");
+        return;
+    }
+    let _ = crate::task::stop(UPDATE_APPS_TASK);
+    soft(UPDATE_APPS_TASK, crate::task::delete(UPDATE_APPS_TASK).and_then(|_| Err(t!("еженедельная задача обновления приложений удалена: она работала с правами администратора. Чтобы вернуть её, включите группу «updaters» заново", "the weekly app update task was removed: it ran with administrator rights. Apply the updaters group again to get it back", ja: "アプリを毎週更新するタスクを削除しました: 管理者権限で実行されていました。元に戻すには updaters グループをもう一度適用してください", pt: "a tarefa semanal de atualização de apps foi removida: ela rodava com direitos de administrador. Aplique o grupo updaters de novo para tê-la de volta", zh: "每周更新应用的任务已删除：它以管理员权限运行。重新应用 updaters 组即可恢复", es: "se eliminó la tarea semanal de actualización de apps: se ejecutaba con derechos de administrador. Vuelve a aplicar el grupo updaters para recuperarla", de: "Die wöchentliche Aufgabe zum Aktualisieren der Apps wurde entfernt: Sie lief mit Administratorrechten. Die Gruppe updaters erneut anwenden, um sie zurückzubekommen", fr: "la tâche hebdomadaire de mise à jour des applications a été supprimée : elle s’exécutait avec des droits d’administrateur. Appliquez de nouveau le groupe updaters pour la retrouver", tr: "haftalık uygulama güncelleme görevi kaldırıldı: yönetici haklarıyla çalışıyordu. Geri almak için updaters grubunu yeniden uygulayın", tw: "每週更新應用程式的工作已移除：它以系統管理員權限執行。重新套用 updaters 群組即可還原", uk: "щотижневе завдання оновлення програм видалено: воно працювало з правами адміністратора. Щоб повернути його, увімкніть групу updaters знову").to_string())));
 }
 
 /// The SYSTEM task of the self-updater is not part of this build (`install::UPDATES_ENABLED`): one that an older

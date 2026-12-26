@@ -60,6 +60,13 @@ fn install_preview(args: Result<Vec<&str>, ()>) -> i32 {
 // Exit code 0 = done, 1 = failed, 2 = bad arguments or --yes missing. Run it from an elevated terminal: the manifest
 // demands admin, and from a normal one Windows opens a separate elevated console whose output is lost.
 
+/// After an update that only replaced a tool's exe: the tasks with standing rights of an older install go, as they
+/// do after every install (`drop_standing_rights`), whether or not the exe could be replaced.
+fn refreshed(r: Result<String, String>) -> Result<String, String> {
+    drop_standing_rights();
+    r
+}
+
 pub(crate) fn cli(args: &[String]) -> i32 {
     // A windows-subsystem exe has no console of its own: use stdout if the caller redirected it (pipe, file),
     // else attach to the parent's console and write to it directly.
@@ -174,8 +181,9 @@ pub(crate) fn cli(args: &[String]) -> i32 {
                     say(&format!("{}: {}", PLUGINS[i].name, PLUGINS[i].warn.get()));
                     return { say(t!("Ничего не изменено. Повторите с --yes, чтобы обновить.", "Nothing changed. Repeat with --yes to update.", ja: "何も変更していません。--yes を付けてやり直してください。", pt: "Nada foi alterado. Repita com --yes para atualizar.", zh: "没有任何更改。请加上 --yes 重新执行以更新。", es: "No se cambió nada. Repite con --yes para actualizar.", de: "Nichts geändert. Zum Aktualisieren mit --yes wiederholen.", fr: "Aucune modification. Relancez avec --yes pour mettre à jour.", tr: "Hiçbir şey değiştirilmedi. Güncellemek için --yes ile tekrar deneyin.", tw: "沒有任何變更。請加上 --yes 重新執行以更新。", uk: "Нічого не змінено. Повторіть із --yes, щоб оновити.")); 2 };
                 }
-                UpdateAction::RefreshPurge => tool_install("purge.exe", &pu_dir(), None).map(|_| n.to_string()),
-                UpdateAction::RefreshDebloat => tool_install("debloat.exe", &db_dir(), None).map(|_| n.to_string()),
+                // these two do not go through `install_plugin`: what it takes away from an older install goes here too
+                UpdateAction::RefreshPurge => refreshed(tool_install("purge.exe", &pu_dir(), None).map(|_| n.to_string())),
+                UpdateAction::RefreshDebloat => refreshed(tool_install("debloat.exe", &db_dir(), None).map(|_| n.to_string())),
                 UpdateAction::Install => install_plugin(i),
             },
         },

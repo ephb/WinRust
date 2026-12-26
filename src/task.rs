@@ -129,6 +129,24 @@ pub fn runs_highest(name: &str) -> Option<bool> {
     Some(asks_highest(&xml.to_string()))
 }
 
+/// A task definition that no longer asks for the highest run level; everything else as it was.
+fn without_highest(xml: &str) -> String {
+    xml.replace("<RunLevel>HighestAvailable</RunLevel>", "<RunLevel>LeastPrivilege</RunLevel>")
+}
+
+/// Registers the task `name` (also one in a folder, `\Folder\Name`) again with its own definition, except that it runs
+/// with the user's normal rights. For a task that runs as a signed-in user. The caller checks `runs_highest` afterwards.
+pub fn demote(name: &str) -> Result<(), String> {
+    let v = VARIANT::default();
+    unsafe {
+        let folder = root()?;
+        let xml = folder.GetTask(&BSTR::from(name)).and_then(|t| t.Xml()).map_err(|e| format!("task {name}: {e}"))?;
+        folder.RegisterTask(&BSTR::from(name), &BSTR::from(without_highest(&xml.to_string())), TASK_CREATE_OR_UPDATE.0, &v, &v, TASK_LOGON_INTERACTIVE_TOKEN, &v)
+    }
+    .map(|_| ())
+    .map_err(|e| format!("task {name}: {e}"))
+}
+
 fn already_disabled(on: bool, code: u32) -> bool {
     !on && matches!(code, 0x80070002 | 0x80070003) // HRESULT_FROM_WIN32: file/path not found
 }
@@ -145,6 +163,15 @@ pub fn set_enabled(name: &str, on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_demoted_definition_keeps_everything_but_the_run_level() {
+        let task = Task { name: "t", exe: Path::new(r"C:\x\a.exe"), args: "--weekly", user: Some("S-1-5-21-1-2-3-1001"), highest: true, when: When::Logon };
+        let (was, now) = (task.xml(), without_highest(&task.xml()));
+        assert!(asks_highest(&was) && !asks_highest(&now));
+        assert_eq!(now, Task { highest: false, ..task }.xml());
+        assert_eq!(without_highest(&now), now, "nothing to take from a task with normal rights");
+    }
 
     #[test]
     #[ignore = "creates a real scheduled task of the current user for a moment"]
