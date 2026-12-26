@@ -51,7 +51,9 @@ pub(crate) fn hook() {
 /// One event to the bar, and its word back when `asks`.
 fn send(line: &str, asks: bool) -> Option<String> {
     let mut open = std::fs::OpenOptions::new();
-    open.read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION);
+    // Exactly the rights a client is granted (`pipe_sddl`), not "generic write": that asks for the right to create
+    // pipe instances too, which an elevated bar does not give, and the open would be refused.
+    open.access_mode(CLIENT_RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION);
     let mut tries = 0;
     let mut pipe = loop {
         match open.open(name()) {
@@ -119,10 +121,13 @@ fn security() -> Option<SECURITY_ATTRIBUTES> {
 /// read + write without FILE_CREATE_PIPE_INSTANCE, which "generic write" would include. A bar with the user's own
 /// rights is the user as far as the pipe can tell, and needs that right itself to serve the next client.
 fn pipe_sddl(user: &str, elevated: bool) -> String {
-    // FILE_GENERIC_READ | FILE_GENERIC_WRITE (0x12019F) without FILE_APPEND_DATA / FILE_CREATE_PIPE_INSTANCE (0x4)
-    let rights = if elevated { "0x12019b" } else { "GRGW" };
+    let rights = if elevated { format!("{CLIENT_RIGHTS:#x}") } else { "GRGW".to_string() };
     format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{rights};;;{user})")
 }
+
+/// What a client of the pipe may do, and what `send` asks for when it opens it: FILE_GENERIC_READ |
+/// FILE_GENERIC_WRITE (0x12019F) without FILE_APPEND_DATA, which on a pipe is FILE_CREATE_PIPE_INSTANCE (0x4).
+const CLIENT_RIGHTS: u32 = 0x0012_019b;
 
 #[test]
 fn clients_of_an_elevated_bar_cannot_create_pipe_instances() {
