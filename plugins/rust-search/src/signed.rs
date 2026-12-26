@@ -9,6 +9,13 @@ use sha2::{Digest, Sha256};
 
 pub const KEY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../update-key.pub"));
 
+/// `update-key.pub` is still the key of the project this fork came from. That is harmless while the only list that
+/// counts is the one in this repository at build time (`checked::list`): what it names was reviewed here before the
+/// build. A list that arrives over the network must be signed with a key of this fork's own, kept apart from the
+/// release key. Set this to true together with replacing the key and signing `mods/verified.txt` again.
+const KEY_IS_THIS_FORKS: bool = false;
+const _: () = assert!(!winrust_common::store::DOWNLOADS_ENABLED || KEY_IS_THIS_FORKS, "the mod store must not be switched on while mod lists are verified with another project's key");
+
 pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
