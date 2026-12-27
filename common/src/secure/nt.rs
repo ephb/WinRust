@@ -1,7 +1,7 @@
 //! The NT calls under the link-safe file operations (see `mod.rs`): one path component opened relative to the handle
 //! of its parent, never following a link, and what is done to a file through its handle afterwards.
 
-use std::{ffi::c_void, io, path::Path, ptr::null};
+use std::{ffi::c_void, io, ptr::null};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, RtlNtStatusToDosError},
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle, SetFileInformationByHandle},
@@ -28,7 +28,13 @@ pub(crate) const NOT_DIRECTORY: u32 = 0x0040; // FILE_NON_DIRECTORY_FILE
 const SYNCHRONOUS: u32 = 0x0020; // FILE_SYNCHRONOUS_IO_NONALERT
 const BACKUP_INTENT: u32 = 0x4000; // FILE_OPEN_FOR_BACKUP_INTENT: a directory can be opened for deletion
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const SHARE_ALL: u32 = 7;
+const COMPLETE_IF_OPLOCKED: u32 = 0x0100; // FILE_COMPLETE_IF_OPLOCKED: an opportunistic lock is reported, not waited for
+pub(crate) const SHARE_ALL: u32 = 7;
+/// Read and write, not delete: while such a handle is open, no name of the file can be removed, renamed or replaced.
+pub(crate) const SHARE_NO_DELETE: u32 = 3;
+const OPLOCK_BREAK_IN_PROGRESS: i32 = 0x108; // STATUS_OPLOCK_BREAK_IN_PROGRESS, a success code: the handle is open
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
 const CASE_INSENSITIVE: u32 = 0x40; // OBJ_CASE_INSENSITIVE
 const CREATED: usize = 2; // FILE_CREATED in IO_STATUS_BLOCK.Information
 
@@ -138,6 +144,20 @@ pub(crate) fn info(h: &Handle) -> io::Result<Info> {
 /// root). `security` is the descriptor a newly created file gets, or null for the inherited one. Returns the handle and
 /// whether the file was created by this call.
 pub(crate) fn open(parent: Option<&Handle>, name: &[u16], access: u32, disposition: u32, options: u32, security: *const c_void) -> io::Result<(Handle, bool)> {
+    open_shared(parent, name, access, SHARE_ALL, disposition, options, security)
+}
+
+/// The file is in use in a way that rules the operation out for now: another handle does not share it, or holds an
+/// opportunistic lock on it and has not let go.
+pub(crate) fn busy(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+}
+
+/// [`open`] with the sharing other handles are left (`SHARE_ALL`, `SHARE_NO_DELETE`). Never waits for whoever holds an
+/// opportunistic lock on the file: any user who may open a file can hold one, and never answer. The holder is told to
+/// let go and gets a few moments (a virus scanner or the indexer does at once); after that the file counts as in use,
+/// see [`busy`].
+pub(crate) fn open_shared(parent: Option<&Handle>, name: &[u16], access: u32, share: u32, disposition: u32, options: u32, security: *const c_void) -> io::Result<(Handle, bool)> {
     if parent.is_some() && !component_ok(name) {
         return Err(invalid("not a plain file name"));
     }
@@ -152,13 +172,23 @@ pub(crate) fn open(parent: Option<&Handle>, name: &[u16], access: u32, dispositi
         qos: null(),
     };
     let follow = if parent.is_some() { OPEN_REPARSE_POINT } else { 0 };
-    let mut handle: HANDLE = std::ptr::null_mut();
-    let mut status = IoStatusBlock { status: 0, information: 0 };
-    let r = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE | READ_ATTRIBUTES, &attributes, &mut status, null(), 0x80, SHARE_ALL, disposition, options | SYNCHRONOUS | BACKUP_INTENT | follow, null(), 0) };
-    if r < 0 {
-        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(r) } as i32));
+    let options = options | SYNCHRONOUS | BACKUP_INTENT | COMPLETE_IF_OPLOCKED | follow;
+    for wait_ms in [1, 4, 15, 30, 0] {
+        let mut handle: HANDLE = std::ptr::null_mut();
+        let mut status = IoStatusBlock { status: 0, information: 0 };
+        let r = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE | READ_ATTRIBUTES, &attributes, &mut status, null(), 0x80, share, disposition, options, null(), 0) };
+        if r < 0 {
+            return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(r) } as i32));
+        }
+        let h = Handle(handle);
+        if r != OPLOCK_BREAK_IN_PROGRESS {
+            return Ok((h, status.information == CREATED));
+        }
+        // anything done through this handle would wait for the lock's holder: it is closed, and the open tried again
+        drop(h);
+        std::thread::sleep(std::time::Duration::from_millis(wait_ms));
     }
-    Ok((Handle(handle), status.information == CREATED))
+    Err(io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION))
 }
 
 /// A name that is exactly one path component and means the same to NT and to Win32: no separator, no stream (`:`), no
@@ -173,62 +203,9 @@ pub(crate) fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().collect()
 }
 
-/// The NT directory drive letters are looked up in. An elevated or SYSTEM process asks the machine's own table: the
-/// usual `\??\` looks at the names of the caller's logon session first, where a drive letter can be redefined without
-/// any rights. (A drive mapped or substituted for one session only is then not found, and the operation fails.)
-pub(crate) fn device_root() -> &'static str {
-    if super::elevated() { GLOBAL_DEVICES } else { SESSION_DEVICES }
-}
-
-pub(crate) const GLOBAL_DEVICES: &str = r"\GLOBAL??\";
-pub(crate) const SESSION_DEVICES: &str = r"\??\";
-
-/// An absolute path as the NT name of its volume root (`\??\C:\`, `\??\UNC\server\share\`) and the components below it.
-/// A relative path, a device path, `.` or `..` and names that are not plain components are refused.
-pub(crate) fn split(path: &Path) -> io::Result<(Vec<u16>, Vec<Vec<u16>>)> {
-    split_under(path, device_root())
-}
-
-pub(crate) fn split_under(path: &Path, devices: &str) -> io::Result<(Vec<u16>, Vec<Vec<u16>>)> {
-    let w = wide(path.as_os_str());
-    let sep = |c: u16| c == b'\\' as u16 || c == b'/' as u16;
-    let is = |i: usize, ch: u8| w.get(i).is_some_and(|&c| c == ch as u16);
-    // \\?\C:\x and \\?\UNC\server\share\x are the same places as C:\x and \\server\share\x
-    let (mut rest, mut unc) = (&w[..], false);
-    if w.len() >= 4 && sep(w[0]) && sep(w[1]) && is(2, b'?') && sep(w[3]) {
-        rest = &w[4..];
-        if rest.len() >= 4 && String::from_utf16_lossy(&rest[..3]).eq_ignore_ascii_case("UNC") && sep(rest[3]) {
-            (rest, unc) = (&rest[4..], true);
-        }
-    } else if w.len() >= 2 && sep(w[0]) && sep(w[1]) {
-        (rest, unc) = (&w[2..], true);
-    }
-    let mut parts = rest.split(|&c| sep(c)).filter(|p| !p.is_empty());
-    let mut root: Vec<u16> = devices.encode_utf16().collect();
-    if unc {
-        let (server, share) = (parts.next().ok_or_else(|| invalid("no server"))?, parts.next().ok_or_else(|| invalid("no share"))?);
-        if !component_ok(server) || !component_ok(share) {
-            return Err(invalid("not a share"));
-        }
-        root.extend("UNC\\".encode_utf16());
-        root.extend(server);
-        root.push(b'\\' as u16);
-        root.extend(share);
-    } else {
-        let drive = parts.next().ok_or_else(|| invalid("not an absolute path"))?;
-        let letter = drive.len() == 2 && drive[1] == b':' as u16 && u8::try_from(drive[0]).is_ok_and(|c| c.is_ascii_alphabetic());
-        if !letter || !rest.get(2).is_some_and(|&c| sep(c)) {
-            return Err(invalid("not an absolute path"));
-        }
-        root.extend(drive);
-    }
-    root.push(b'\\' as u16);
-    let parts: Vec<Vec<u16>> = parts.map(<[u16]>::to_vec).collect();
-    if parts.iter().any(|p| !component_ok(p)) {
-        return Err(invalid("not a plain path"));
-    }
-    Ok((root, parts))
-}
+pub(crate) use super::ntpath::split;
+#[cfg(test)]
+pub(crate) use super::ntpath::{GLOBAL_DEVICES, SESSION_DEVICES, split_under};
 
 /// Marks the open file for deletion: it goes when the handle closes. A link opened as itself is removed, not its target.
 pub(crate) fn delete(h: &Handle) -> io::Result<()> {
@@ -289,6 +266,7 @@ pub(crate) fn random_hex<const N: usize>() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()

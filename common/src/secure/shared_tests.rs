@@ -18,13 +18,17 @@ fn hide(p: &Path) {
 fn run(parent: &Path) -> io::Result<()> {
     let me = format!("(A;OICI;FA;;;{})", user_sid().unwrap());
     let not_hidden = |h: &Handle| nt::info(h).is_ok_and(|i| i.attributes & FILE_ATTRIBUTE_HIDDEN == 0);
-    MachineDir { parent, name: "WinRust", users_read: true, user_writable: SHARED }.harden_with(&Rules { set_owner: false, trusted: &not_hidden, more: &me })
+    // "closed to users" is played by the protected list: the tester's own entry is in every list here
+    MachineDir { parent, name: "WinRust", users_read: true, user_writable: SHARED }.harden_with(&Rules { set_owner: false, trusted: &not_hidden, closed: &protected_handle, more: &me })
 }
 
 /// The permission list of `path` takes nothing from the folder above (SE_DACL_PROTECTED).
 fn protected(path: &Path) -> bool {
     let dir = Dir::open_trusted(path.parent().unwrap()).unwrap();
-    let (h, _) = nt::open(Some(&dir.h), &wide(path.file_name().unwrap()), nt::READ_CONTROL, nt::OPEN, 0, null()).unwrap();
+    protected_handle(&nt::open(Some(&dir.h), &wide(path.file_name().unwrap()), nt::READ_CONTROL, nt::OPEN, 0, null()).unwrap().0)
+}
+
+fn protected_handle(h: &Handle) -> bool {
     let (mut buf, mut need, mut control, mut revision) = ([0u64; 128], 0u32, 0u16, 0u32);
     unsafe {
         assert_ne!(GetKernelObjectSecurity(h.0, DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, &mut need), 0);
@@ -130,6 +134,62 @@ fn a_link_in_the_folders_place_is_removed() {
     std::fs::write(d.join("WinRust"), "not a folder").unwrap();
     run(&d).unwrap();
     assert!(d.join("WinRust").join("lang.txt").is_file());
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_shared_file_somebody_holds_or_links_does_not_stop_the_repair() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = scratch("machine-held");
+    let (dir, elsewhere) = (d.join("WinRust"), d.join("elsewhere"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(dir.join("style.txt"), "glass").unwrap();
+    std::fs::write(dir.join("lang.txt"), "uk").unwrap();
+    std::fs::write(dir.join("update-state.txt"), "checked=1").unwrap();
+    // one shared file held open with nothing shared, the other given a second name outside the folder
+    let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(dir.join("style.txt")).unwrap();
+    std::fs::hard_link(dir.join("lang.txt"), elsewhere.join("lang-alias.txt")).unwrap();
+    run(&d).unwrap();
+    assert!(protected(&dir) && protected(&dir.join("update-state.txt")), "the rest was done");
+    assert!(!protected(&dir.join("style.txt")), "the held file was left as it was");
+    assert_eq!(std::fs::read(dir.join("lang.txt")).unwrap(), b"", "the linked file gave way to a new one");
+    assert_eq!(std::fs::read(elsewhere.join("lang-alias.txt")).unwrap(), b"uk", "and was not touched under its other name");
+    assert!(protected(&dir.join("lang.txt")));
+    // held and linked at once: neither settled nor removable, and still no reason to fail
+    std::fs::hard_link(dir.join("style.txt"), elsewhere.join("style-alias.txt")).unwrap();
+    run(&d).unwrap();
+    assert!(!protected(&dir.join("style.txt")));
+    let open = Dir::open_trusted(&dir).unwrap();
+    assert!(crate::secure::is_link_refusal(&open.write_in_place("style.txt", b"x").unwrap_err()) || nt::busy(&open.write_in_place("style.txt", b"x").unwrap_err()), "a writer still checks the file itself");
+    drop(held);
+    run(&d).unwrap();
+    assert!(protected(&dir.join("style.txt")), "settled once it is let go: a new file, the linked one is gone");
+    assert_eq!(std::fs::read(dir.join("style.txt")).unwrap(), b"");
+    assert_eq!(std::fs::read(elsewhere.join("style-alias.txt")).unwrap(), b"glass");
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn an_entry_that_cannot_be_dealt_with_fails_the_repair_only_after_the_rest_was_done() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = scratch("machine-stuck");
+    let dir = d.join("WinRust");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a-theirs.txt"), "x").unwrap();
+    hide(&dir.join("a-theirs.txt")); // not an administrators' file: it has to go, and cannot while it is held
+    std::fs::write(dir.join("z-ours.txt"), "kept").unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("a-theirs.txt")).unwrap();
+    assert!(run(&d).is_err());
+    assert!(protected(&dir) && protected(&dir.join("z-ours.txt")), "the entries after it were gone through");
+    assert!(dir.join("style.txt").is_file() && dir.join("lang.txt").is_file(), "and the shared files made");
+    // an administrators' file that is merely held open is no reason to fail: it is as the repair leaves it already
+    drop(held);
+    run(&d).unwrap();
+    assert!(!dir.join("a-theirs.txt").exists());
+    let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("z-ours.txt")).unwrap();
+    run(&d).unwrap();
+    drop(_held);
     remove_dir_all(&d).unwrap();
 }
 
