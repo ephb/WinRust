@@ -14,7 +14,8 @@ pub(crate) struct Card {
     pub ask: event::Event,
     /// Tick it appeared on screen (0: not drawn yet). "Allow" works only a moment later.
     pub shown: u64,
-    /// The whole call is on the card: without that there is no "Allow".
+    /// The whole request is on the card (tool, working folder, every field of the call, nothing cut and no hidden
+    /// character): without that there is no "Allow".
     pub fits: bool,
     pub reply: Sender<&'static str>,
 }

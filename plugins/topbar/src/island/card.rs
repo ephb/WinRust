@@ -1,9 +1,11 @@
-//! The island's permission card for Claude Code (crate::agent): who asks, the whole call, and three buttons.
+//! The island's permission card for Claude Code (crate::agent): who asks, where, the whole call, and three buttons.
+//! "Allow" is offered only when every part of the request is on the card as it is: the tool's name and the working
+//! folder uncut, every field of the call, and no character that hides or reorders text (`event::showable`).
 use super::*;
 use crate::agent::event;
 
-pub(super) const SIZE: (f32, f32) = (380.0, 160.0);
-const TEXT: (i32, i32) = (348, 64); // the box for the call, logical px
+pub(super) const SIZE: (f32, f32) = (380.0, 176.0);
+const TEXT_H: i32 = 80; // the box for the working folder and the call, logical px
 
 /// Deny, "In terminal" and Allow along the bottom.
 pub(super) fn buttons(w: i32, h: i32) -> [(RECT, Btn); 3] {
@@ -25,25 +27,36 @@ pub(super) unsafe fn draw(dc: HDC, w: i32, h: i32, top: i32, hot: Option<Btn>, t
     let Some(card) = a.card.as_mut() else { return };
     let y = |v: i32| top + sc(v);
     let row = |t: i32, b: i32| RECT { left: sc(16), top: y(t), right: w - sc(16), bottom: y(b) };
+    let width = w - sc(32);
+    // a row of one line: drawn with an ellipsis when it is too long, and then the card does not show all of it
+    let one_line = |s: &str| winrust_common::dwrite::measure_text(dc, s, 0, DT_SINGLELINE | DT_NOPREFIX).0 < width;
+    let name = format!("Claude · {}", card.ask.project);
     SelectObject(dc, title);
-    text(dc, &format!("Claude · {}", card.ask.project), row(10, 28), c.white, DT_LEFT);
+    let mut whole = event::showable(&card.ask) && one_line(&name);
+    text(dc, &name, row(10, 28), c.white, DT_LEFT);
     SelectObject(dc, small);
+    whole &= one_line(&card.ask.tool);
     text(dc, &card.ask.tool, row(28, 44), mix(c.accent, c.white, 0.35), DT_LEFT); // some accents are too dark on black
-    let what = event::detail(&card.ask.input);
-    let mut wide: Vec<u16> = what.chars().take(2000).collect::<String>().encode_utf16().collect();
+    // the working folder in full, then the call: both wrapped into the one box, and both must end inside it
     let flags = DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX | DT_EXPANDTABS;
-    let mut size = RECT { left: 0, top: 0, right: sc(TEXT.0), bottom: 0 };
-    if !wide.is_empty() {
+    let (mut at, end) = (y(48), y(48 + TEXT_H));
+    for (part, ink) in [(card.ask.cwd.clone(), c.dim), (event::detail(&card.ask.tool, &card.ask.input), c.white)] {
+        let mut wide: Vec<u16> = part.chars().take(event::MAX_DETAIL).collect::<String>().encode_utf16().collect();
+        if wide.is_empty() {
+            continue;
+        }
+        let mut size = RECT { left: 0, top: 0, right: width, bottom: 0 };
         DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &mut size, flags | DT_CALCRECT);
+        whole &= size.right <= width;
+        if at < end {
+            SetTextColor(dc, ink);
+            DrawTextW(dc, wide.as_mut_ptr(), wide.len() as i32, &mut RECT { left: sc(16), top: at, right: sc(16) + width, bottom: end }, flags);
+        }
+        at += size.bottom;
     }
     // judged once the card has its full width: while it grows nothing can be allowed anyway
     let grown = w >= sc(SIZE.0 as i32) - 2;
-    card.fits = grown && what.chars().count() <= 2000 && !event::deceptive(&what) && size.right <= sc(TEXT.0) && size.bottom <= sc(TEXT.1);
-    let mut at = row(48, 48 + TEXT.1);
-    SetTextColor(dc, c.white);
-    if !wide.is_empty() {
-        DrawTextW(dc, wide.as_mut_ptr(), wide.len() as i32, &mut at, flags);
-    }
+    card.fits = grown && whole && at <= end;
     if grown && card.shown == 0 {
         card.shown = now();
     }
