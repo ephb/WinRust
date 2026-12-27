@@ -883,6 +883,8 @@ pub struct Renderer {
     scratch: Scratch,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
+    /// The device's lost flag (see [`Gpu`]): a lost device is not polled.
+    lost: Arc<AtomicBool>,
 }
 
 impl Renderer {
@@ -1183,6 +1185,7 @@ impl Renderer {
             quality: Quality::Auto,
             auto: AutoQuality::default(),
             frame_stats: FrameStats::default(),
+            lost: gpu.lost.clone(),
         };
         r.add_image(1, 1, &[255; 4]);
         r
@@ -1230,9 +1233,15 @@ impl Renderer {
         device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
     }
 
-    /// Upload an RGBA8 image (not premultiplied).
+    /// Upload an RGBA8 image (not premultiplied). Pixels that do not match the size, or a size of nothing, give a
+    /// white pixel under the image's id: a caller's mistake is logged and drawn, it does not end the program.
     pub fn add_image(&mut self, w: u32, h: u32, rgba: &[u8]) -> ImageId {
-        assert_eq!(Some(rgba.len()), rgba_byte_len(w, h), "image data does not match its size");
+        let (w, h, rgba) = if w == 0 || h == 0 || Some(rgba.len()) != rgba_byte_len(w, h) {
+            log::error!("image data ({} bytes) does not match its size {w}x{h}", rgba.len());
+            (1, 1, &[255u8; 4][..])
+        } else {
+            (w, h, rgba)
+        };
         let levels = 32 - w.max(h).max(1).leading_zeros();
         let t = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("image"),
@@ -1595,7 +1604,10 @@ impl Renderer {
 
     /// Collect finished backdrop measurements: (key, mean, deviation).
     pub fn poll_stats(&mut self) -> &[(u64, f32, f32)] {
-        let _ = self.device.poll(wgpu::PollType::Poll);
+        // wgpu panics in `poll` on a lost device: once the loss is known, nothing is asked of it any more
+        if !self.lost.load(Ordering::Relaxed) {
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
         let mut out = std::mem::take(&mut self.stats_out);
         out.clear();
         for r in &mut self.readbacks {

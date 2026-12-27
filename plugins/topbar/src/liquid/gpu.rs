@@ -28,6 +28,37 @@ pub(super) static STATE: AtomicU8 = AtomicU8::new(0);
 pub(super) static FAILS: AtomicU32 = AtomicU32::new(0); // ms waited in a row for renders the GPU did not answer
 pub(super) static PAUSED: AtomicU64 = AtomicU64::new(0); // plain surfaces until this moment, ms
 
+thread_local!(static WORKER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) }); // this thread is the GPU worker of that epoch
+static PANICS: AtomicU32 = AtomicU32::new(0);
+
+/// A panic on the GPU worker must not end the bar. wgpu panics when the device is lost during a wait (the driver was
+/// reset or updated, the card went away), `Headless` can only keep clear of that once the loss is known, and the
+/// release build ends on any panic. The panic hook runs before that end: on the worker's own thread it writes the
+/// crash down as ever, gives the glass up for a while the way a lost device is treated (three times, then for good),
+/// and never returns: the thread sleeps on with the dead device. The worker holds no lock of the bar while it draws.
+/// Panics of every other thread go on as before.
+fn survive_worker_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            before(info);
+            let Some(mine) = WORKER.try_with(|w| w.get()).ok().flatten() else { return };
+            let again = PANICS.fetch_add(1, Relaxed) < 3;
+            if_current(mine, |slot| {
+                *slot = None;
+                READY.store(false, Relaxed);
+                PAUSED.store(unsafe { crate::now_ms() } + 30_000, Relaxed);
+                STATE.store(if again { 0 } else { 3 }, Relaxed);
+            });
+            unsafe { InvalidateRect(crate::BAR.load(Relaxed) as HWND, std::ptr::null(), 0) };
+            loop {
+                std::thread::park();
+            }
+        }));
+    });
+}
+
 /// Starts the GPU worker in the background (it takes seconds on a cold start). Safe to call often.
 pub(crate) fn warm() {
     if unsafe { crate::now_ms() } < PAUSED.load(Relaxed) {
@@ -42,7 +73,9 @@ pub(crate) fn warm() {
         *slot = Some(tx);
         EPOCH.load(Relaxed)
     };
+    survive_worker_panics();
     std::thread::spawn(move || {
+        WORKER.set(Some(mine));
         // Bound before `reset` so `reset` clears `TX` and updates `STATE` before `rx` closes.
         let rx = rx;
         struct Reset(u32, bool);
@@ -61,7 +94,9 @@ pub(crate) fn warm() {
             }
         }
         let mut reset = Reset(mine, HAD_GPU.load(Relaxed));
-        if winrust_common::vulkan::crashed() {
+        // An elevated bar draws with DirectX 12 from System32 alone: the Vulkan loader finds its drivers and layers
+        // through the environment and the user's own registry, and each of them is code loaded by its full path.
+        if winrust_common::vulkan::crashed() || winrust_common::secure::elevated() {
             rust_glass::avoid_vulkan();
         }
         if unsafe { cards() } == 1 {
