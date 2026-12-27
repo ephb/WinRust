@@ -1,29 +1,23 @@
-# Builds and tests pushes to main and pull requests. Only pushes to main retain the installer artifact.
+# Builds and tests pull requests into the fork's branches and pushes to hardened. Nothing is uploaded:
+# this fork publishes no binaries, and a build of an unreviewed branch must not look like one.
+# GitHub Actions is switched off in the fork at present; this file is what runs once the owner turns it on.
+# Every action is pinned to a full commit; the version it was taken from is in the trailing comment.
 name: build
 on:
   push:
-    branches: [main]
+    branches: [hardened]
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
-      - '.github/labeler.yml'
-      - '.github/workflows/ai-moderator.yml'
-      - '.github/workflows/comment-guard.yml'
-      - '.github/workflows/issue-claim.yml'
-      - '.github/workflows/labeler.yml'
       - '.github/workflows/no-claude-credit.yml'
       - '.github/workflows/store-manifest.yml'
   pull_request:
+    branches: [hardened, integration]
     paths-ignore:
       - '**.md'
       - 'docs/**'
       - '.github/ISSUE_TEMPLATE/**'
-      - '.github/labeler.yml'
-      - '.github/workflows/ai-moderator.yml'
-      - '.github/workflows/comment-guard.yml'
-      - '.github/workflows/issue-claim.yml'
-      - '.github/workflows/labeler.yml'
       - '.github/workflows/no-claude-credit.yml'
       - '.github/workflows/store-manifest.yml'
   workflow_dispatch:
@@ -42,18 +36,22 @@ jobs:
     strategy:
       fail-fast: false # an ARM64 failure must not cancel the x64 build, or the other way round
       matrix:
-        # Run ARM64 only on main pushes and manual runs to halve Windows runner usage on PRs.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"build","os":"windows-latest","artifact":"WinRust"}]' || '[{"name":"build","os":"windows-latest","artifact":"WinRust"},{"name":"build-arm64","os":"windows-11-arm","artifact":"WinRust-arm64"}]') }}
+        # Run ARM64 only on hardened pushes and manual runs to halve Windows runner usage on PRs.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"build","os":"windows-latest"}]' || '[{"name":"build","os":"windows-latest"},{"name":"build-arm64","os":"windows-11-arm"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Third-party action. It restores earlier build output into target\, which is acceptable only because this job
+      # keeps nothing: a job whose output is published or signed must build without a restored cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             .
             plugins/rust-search
-          # ARM64 saves its cache only from main, so it does not push out the x64 caches
-          save-if: ${{ matrix.name == 'build' || github.ref == 'refs/heads/main' }}
+          # ARM64 saves its cache only from hardened, so it does not push out the x64 caches
+          save-if: ${{ matrix.name == 'build' || github.ref == 'refs/heads/hardened' }}
       - name: Check Traditional Chinese labels and placeholders
         run: python -X utf8 scripts/check-zh-tw.py
       - name: Check ADR-0001 300-line file ceiling
@@ -64,8 +62,3 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-wintools-links.ps1
       - name: Clippy and tests
         run: powershell -ExecutionPolicy Bypass -File scripts\check.ps1
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
-        with:
-          name: ${{ matrix.artifact }}
-          path: target/release/plugin-launcher.exe
