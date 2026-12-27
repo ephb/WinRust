@@ -39,9 +39,20 @@ pub(crate) fn console_dir(dir: &Path) -> bool { dir.is_absolute() && dir.is_dir(
 /// cmd's arguments to start in `dir`. Inside quotes only `%` still means something to cmd (file names cannot hold `"`):
 /// each one goes outside the quotes as `^%`, so a folder named `%x%` is not expanded; /V:OFF keeps `!` plain.
 /// cmd looks for `%name%` before it looks at quotes and carets, so the name it then looks up is `"x"^`: no such
-/// variable exists, unless someone made one to have its value run in this (perhaps elevated) console. Then the
-/// folder is not put on the command line at all, and cmd opens where Windows starts it.
+/// variable exists, unless someone made one to have its value run in this console. Then the folder is not put on
+/// the command line at all, and cmd opens where Windows starts it.
 pub(crate) fn cmd_args(dir: &str) -> String { cmd_args_in(dir, |name| env::var_os(name).is_some()) }
+
+/// The same for the console that runs as administrator. Its variables are not ours (Windows builds them anew for
+/// it), so which names are taken cannot be asked here: a folder with a `%` in its name is not put on the command
+/// line at all. /D: the commands the user's registry has cmd run at every start are not run with these rights.
+fn cmd_admin_args(dir: &str) -> String {
+    if dir.contains('%') { "/D /V:OFF".into() } else { format!("/D {}", cmd_args_in(dir, |_| false)) }
+}
+
+/// Windows PowerShell's arguments for the console that runs as administrator: the user's profile script, a file any
+/// of their programs can write, is not run with these rights.
+fn ps_admin_args(dir: &str) -> String { format!("-NoProfile -NoExit -Command \"{}\"", ps_cd(dir)) }
 
 fn cmd_args_in(dir: &str, defined: impl Fn(&str) -> bool) -> String {
     let quoted = dir.replace('%', "\"^%\"");
@@ -70,6 +81,11 @@ fn a_folder_name_cannot_borrow_a_variable_made_for_it() {
     // across more than one pair
     assert_eq!(cmd_args_in(r"C:\%a%b%c", |n| n == "\"a\"^%\"b\"^"), "/V:OFF");
     assert_eq!(cmd_args_in(r"C:\%a%b%c", |n| n == "a"), "/V:OFF /k pushd \"C:\\\"^%\"a\"^%\"b\"^%\"c\"");
+    // as administrator: nothing of the user's runs at the start, and no name with a % is handed to cmd
+    assert_eq!(cmd_admin_args(r"C:\a b"), "/D /V:OFF /k pushd \"C:\\a b\"");
+    assert_eq!(cmd_admin_args(r"C:\a%x%b"), "/D /V:OFF");
+    assert_eq!(cmd_admin_args(r"C:\100%"), "/D /V:OFF");
+    assert_eq!(ps_admin_args(r"C:\it's"), "-NoProfile -NoExit -Command \"Set-Location -LiteralPath 'C:\\it''s'\"");
 }
 
 /// PowerShell's command to go to `dir`: a single-quoted literal path, PowerShell's four single-quote characters doubled.
@@ -97,7 +113,7 @@ pub(crate) fn open_ps(h: HWND, dir: &Path) {
 pub(crate) fn open_admin(h: HWND, dir: &Path, ps: bool) {
     let Some(sys) = system32() else { return };
     let d = dir.to_string_lossy();
-    let (exe, args) = if ps { (sys.join(POWERSHELL), format!("-NoExit -Command \"{}\"", ps_cd(&d))) } else { (sys.join("cmd.exe"), cmd_args(&d)) };
+    let (exe, args) = if ps { (sys.join(POWERSHELL), ps_admin_args(&d)) } else { (sys.join("cmd.exe"), cmd_admin_args(&d)) };
     let (f, a, v, cwd) = (w(&exe.to_string_lossy()), w(&args), w("runas"), w(&d));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -152,8 +168,15 @@ pub(crate) fn open_code(h: HWND, paths: &[PathBuf]) {
     }
 }
 
-/// Where a shortcut points, when that still exists ("Open file location" on a .lnk).
-pub(crate) fn link_target(lnk: &Path) -> Option<PathBuf> { link_path(lnk).filter(|t| t.exists()) }
+/// Where a shortcut points, when that still exists ("Open file location" on a .lnk). `ask`: the user chose it. To
+/// build the menu, a target on a server or a mapped drive is not asked whether it is there: a shortcut somebody sent
+/// would have that server called, and the user's sign-in offered to it, by a right click alone.
+pub(crate) fn link_target(lnk: &Path, ask: bool) -> Option<PathBuf> {
+    link_path(lnk).filter(|t| t.is_absolute() && if ask || !far(&t.to_string_lossy(), finding::remote(t)) { t.exists() } else { true })
+}
+
+/// A path Windows would leave this computer for: a server by any spelling, a device path, a mapped drive.
+fn far(path: &str, mapped: bool) -> bool { mapped || path.starts_with(r"\\") || path.starts_with("//") }
 
 /// The file or folder a shortcut names, there or not.
 pub(crate) fn link_path(lnk: &Path) -> Option<PathBuf> {
