@@ -346,6 +346,12 @@ mod tests {
             .env("WINRUST_TEST_BOGUS_PF", &bogus_pf)
             .env("WINRUST_TEST_BOGUS_PD", &bogus_pd)
             .env("WINRUST_TEST_BOGUS_WIN", &bogus_win)
+            // the folders as Windows names them here, where nobody has touched the environment
+            .env("WINRUST_TEST_REAL_PF", known_folder_program_files())
+            .env("WINRUST_TEST_REAL_PD", known_folder_program_data())
+            // handed over at the start, as the starter of an elevated program would: Windows keeps ProgramData as
+            // %SystemDrive%\ProgramData, and the known-folder call expands that from the environment of the caller
+            .env("SystemDrive", &root)
             .status()
             .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -356,8 +362,8 @@ mod tests {
     #[ignore = "run by system_folders_ignore_bogus_environment with bogus environment variables"]
     fn system_folders_ignore_bogus_environment_child() {
         use std::path::PathBuf;
-        let real_pf = known_folder_program_files();
-        let real_pd = known_folder_program_data();
+        let real_pf = std::env::var("WINRUST_TEST_REAL_PF").expect("real ProgramFiles");
+        let real_pd = std::env::var("WINRUST_TEST_REAL_PD").expect("real ProgramData");
         let real_win = known_folder_windows();
         let real_pf_path = PathBuf::from(&real_pf);
         let real_pd_path = PathBuf::from(&real_pd);
@@ -365,6 +371,9 @@ mod tests {
         let bogus_pf = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PF").expect("bogus ProgramFiles"));
         let bogus_pd = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_PD").expect("bogus ProgramData"));
         let bogus_win = PathBuf::from(std::env::var_os("WINRUST_TEST_BOGUS_WIN").expect("bogus Windows"));
+        // the starter's SystemDrive is in force: the bogus root, under which a ProgramData folder exists
+        assert_eq!(std::env::var_os("SystemDrive").map(PathBuf::from).as_deref(), bogus_pd.parent());
+        assert_eq!(super::launch::system_drive().as_deref(), Some(&known_folder_windows()[..2]));
         // Windows ignores ProgramFiles changes passed through CreateProcess, so set the variables in this process.
         unsafe {
             std::env::set_var("ProgramFiles", &bogus_pf);
@@ -374,6 +383,8 @@ mod tests {
             std::env::remove_var("WINRUST_TEST_BOGUS_PF");
             std::env::remove_var("WINRUST_TEST_BOGUS_PD");
             std::env::remove_var("WINRUST_TEST_BOGUS_WIN");
+            std::env::remove_var("WINRUST_TEST_REAL_PF");
+            std::env::remove_var("WINRUST_TEST_REAL_PD");
             std::env::remove_var("WINRUST_TEST_ROOT");
             std::env::remove_var("WINRUST_SHORTCUTS");
             std::env::remove_var("APPDATA");
