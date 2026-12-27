@@ -1,4 +1,5 @@
 mod saver;
+mod shell_guard;
 mod watchdog;
 
 fn main() {

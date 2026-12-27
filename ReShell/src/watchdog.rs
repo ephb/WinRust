@@ -4,6 +4,9 @@
 //! ended (Task Manager, taskkill, Stop-Process) stays closed: they get the taskbar back and nothing more. A bar that keeps
 //! dying is given up after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar
 //! then stays. What each try did goes to `%LOCALAPPDATA%\reshell\log.txt`.
+//!
+//! Where WinRust is the shell there is no taskbar of Explorer's: its own shell brings a bar back, and this watchdog
+//! does when that did not happen (`Guard::bare`). With no shell left at all, see shell_guard.rs.
 use std::{io, os::windows::process::CommandExt, path::Path, process::{Command, ExitStatus}, thread, time::Duration};
 use windows_sys::Win32::{Foundation::{CloseHandle, HANDLE, STILL_ACTIVE}, System::{SystemInformation::GetLocalTime, Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}}, UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, IsWindowVisible}};
 
@@ -79,7 +82,10 @@ struct Guard {
     strikes: u32,
     restarts: u32,
     stable: u32,
+    bare: u32,
 }
+
+const BARE_CHECKS: u32 = 4; // ~20 s: longer than WinRust's own shell takes to bring its bar back
 
 impl Guard {
     /// One look (every 5 s): what to do now. `stopped`: the bar that is gone was ended on purpose.
@@ -106,8 +112,23 @@ impl Guard {
     }
 }
 
+impl Guard {
+    /// The bar is gone and there is no taskbar of Explorer's to bring back (WinRust is the shell): true when the bar
+    /// is to be started again. Only a bar that is known to have crashed, after `BARE_CHECKS` looks in a row (the
+    /// shell's own guard comes first), and within the same tries as `step`.
+    fn bare(&mut self, bar_up: bool, tray_present: bool, crashed: bool) -> bool {
+        self.bare = if bar_up || tray_present { 0 } else { self.bare + 1 };
+        let start = self.bare == BARE_CHECKS && crashed && self.restarts < MAX_RESTARTS;
+        if start {
+            self.restarts += 1;
+        }
+        start
+    }
+}
+
 pub fn run() {
     let mut g = Guard::default();
+    let mut shell = crate::shell_guard::ShellGuard::default();
     let mut seen: Option<BarProcess> = None;
     loop {
         thread::sleep(Duration::from_secs(5));
@@ -130,6 +151,22 @@ pub fn run() {
                 log(&recover(&exe.with_file_name("topbar.exe"), end, act == Act::Recover));
             }
         }
+        // the bar crashed where there is no taskbar of Explorer's at all, and nobody brought it back
+        if g.bare(!bar.is_null(), !tray.is_null(), matches!(end_of(seen.as_ref().and_then(BarProcess::exit_code)), End::Crashed(_))) {
+            seen = None;
+            if let Ok(exe) = std::env::current_exe() {
+                log(&format!("topbar crashed, no taskbar to bring back: {}", start_bar(&exe.with_file_name("topbar.exe"))));
+            }
+        }
+        // no shell at all (see shell_guard.rs): Explorer as the way out, and a bar when there is none
+        if shell.step(crate::shell_guard::shell_running()) {
+            let explorer = winrust_common::proc::start_shell_explorer().map_or_else(|e| e.to_string(), |()| "started".into());
+            let bar = match (bar.is_null(), std::env::current_exe()) {
+                (true, Ok(exe)) => start_bar(&exe.with_file_name("topbar.exe")),
+                _ => "bar is running".into(),
+            };
+            log(&format!("no shell of this user in this session: explorer.exe {explorer}, {bar}"));
+        }
     }
 }
 
@@ -147,14 +184,18 @@ fn recover(topbar: &Path, end: End, restart: bool) -> String {
     if !restart {
         return format!("{done}, bar left closed");
     }
-    let start = match Command::new(crate::tool("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
+    format!("{done}, {}", start_bar(topbar))
+}
+
+/// Starts the bar: by its logon task, else from the exe (see `recover`). Returns what happened, for the log.
+pub(crate) fn start_bar(topbar: &Path) -> String {
+    match Command::new(crate::tool("schtasks")).args(["/run", "/tn", "topbar"]).creation_flags(NO_WINDOW).status() {
         Ok(s) if s.success() => "bar started by its task".to_string(),
         task => {
             let exe = Command::new(topbar).creation_flags(NO_WINDOW).spawn(); // detached: the bar outlives this call
             format!("task: {}, bar started from the exe: {}", shown(&task), exe.map_or_else(|e| e.to_string(), |_| "yes".into()))
         }
-    };
-    format!("{done}, {start}")
+    }
 }
 
 fn shown(r: &io::Result<ExitStatus>) -> String {
@@ -235,6 +276,23 @@ mod tests {
         assert_eq!(g.restarts, 0); // no try used up: a crash right after is still brought back
         assert_eq!(g.step(false, true, false), Act::Nothing);
         assert_eq!(g.step(false, true, false), Act::Recover);
+    }
+
+    #[test]
+    fn a_crashed_bar_comes_back_where_there_is_no_taskbar_at_all() {
+        let mut g = Guard::default();
+        for _ in 1..BARE_CHECKS {
+            assert!(!g.bare(false, false, true));
+        }
+        assert!(g.bare(false, false, true));
+        assert!(!g.bare(false, false, true), "once, not at every look");
+        // not a bar that was closed or never seen, not while Explorer's taskbar is there, not past the tries
+        let mut g = Guard::default();
+        assert!((0..20).all(|_| !g.bare(false, false, false)));
+        let mut g = Guard::default();
+        assert!((0..20).all(|i| !g.bare(false, i % 3 == 0, true)));
+        let mut g = Guard { restarts: MAX_RESTARTS, ..Guard::default() };
+        assert!((0..20).all(|_| !g.bare(false, false, true)));
     }
 
     #[test]
