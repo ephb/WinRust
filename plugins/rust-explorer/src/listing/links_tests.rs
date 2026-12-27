@@ -50,3 +50,22 @@ fn no_step_of_the_way_may_leave_this_computer() {
     assert_eq!(go(r"C:\a", "l", &[(r"C:\a\l", "m"), (r"C:\a\m", "l")], &plain), None);
     assert_eq!(go(r"C:\a", "l", &[(r"C:\a\l", r"..\..\..\x")], &plain), None);
 }
+
+#[test]
+fn a_real_link_to_a_folder_of_this_disk_is_settled() {
+    use std::os::windows::process::CommandExt;
+    let d = std::env::temp_dir().join(format!("rx-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("real")).unwrap();
+    std::fs::write(d.join("real").join("f.txt"), "12345").unwrap();
+    let sys = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let made = std::process::Command::new(sys).creation_flags(0x0800_0000).current_dir(&d).args(["/d", "/c", "mklink", "/J", "j", "real"]).output().unwrap();
+    assert!(made.status.success(), "mklink /J");
+    let to = settle(&d, &"j".into(), local_drive, step_on_disk).expect("a junction to the folder next to it");
+    assert!(to.to_string_lossy().to_lowercase().ends_with(r"\real"), "{}", to.display());
+    assert!(target_metadata(&d, &"j".into()).is_some_and(|m| m.is_dir() && !m.is_symlink()));
+    // a plain file is no link: its own data is what the row shows already
+    assert!(matches!(step_on_disk(&d.join("real").join("f.txt")), Step::Plain));
+    let _ = std::fs::remove_dir(d.join("j"));
+    let _ = std::fs::remove_dir_all(&d);
+}
