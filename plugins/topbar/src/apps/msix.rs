@@ -201,11 +201,12 @@ pub(crate) fn icon_res(res: &str) -> (String, i32) {
     (expand_env(file.trim().trim_matches('"')), idx)
 }
 
-/// An icon resource (see `icon_res`) rendered at `px` pixels; null if it cannot be loaded.
+/// An icon resource (see `icon_res`) rendered at `px` pixels; null if it cannot be loaded. The resource is a window's
+/// own choice: only a file on a local disk is opened (`local_file_path`), and callers load it on a worker.
 pub(crate) unsafe fn relaunch_icon(res: &str, px: i32) -> HICON {
     use windows_sys::Win32::UI::Shell::SHDefExtractIconW;
     let (file, idx) = icon_res(res);
-    if file.is_empty() {
+    if !local_file_path(&file) {
         return null_mut();
     }
     let mut big: HICON = null_mut();

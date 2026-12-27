@@ -50,12 +50,16 @@ pub(crate) fn parse_buttons(b: &[u8]) -> Vec<TbButton> {
         .collect()
 }
 
+const MAX_WINDOWS: usize = 256; // windows with buttons kept: any program can send a block for any window
+
 /// An update changes only what it brings: Windows has no call to take a button away, so apps hide it with the flags alone.
+/// A window has seven buttons at most, as on Windows' taskbar: an update that names an eighth does not add it.
 fn merge(have: &mut Vec<TbButton>, got: Vec<TbButton>) {
     for b in got {
-        match have.iter_mut().find(|x| x.id == b.id) {
-            Some(x) => *x = TbButton { id: b.id, icon: if b.icon != 0 { b.icon } else { x.icon }, flags: b.flags.or(x.flags) },
-            None => have.push(b),
+        match have.iter().position(|x| x.id == b.id) {
+            Some(i) => have[i] = TbButton { id: b.id, icon: if b.icon != 0 { b.icon } else { have[i].icon }, flags: b.flags.or(have[i].flags) },
+            None if have.len() < MAX_BTNS => have.push(b),
+            None => {}
         }
     }
 }
@@ -95,7 +99,12 @@ pub(crate) unsafe fn receive(wp: HWND, lp: LPARAM, add: bool) {
                 merge(&mut slot.1, got);
             }
         } else if !got.is_empty() {
-            all.push((key, got));
+            if all.len() >= MAX_WINDOWS {
+                all.retain(|&(h, _)| IsWindow(h as HWND) != 0); // the gone ones first
+            }
+            if all.len() < MAX_WINDOWS {
+                all.push((key, got));
+            }
         }
         all.retain(|(_, b)| !b.is_empty());
     });

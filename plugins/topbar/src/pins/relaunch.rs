@@ -32,17 +32,32 @@ fn pin_name(name: &str) -> String {
     if s.is_empty() { "App".into() } else { s.into() }
 }
 
+/// The program a window may name for its pin sits in the folder of the program the window belongs to (a browser's
+/// `msedge_proxy.exe` beside `msedge.exe`): a window cannot have some other program pinned under its name.
+fn beside(program: &str, window_exe: &str) -> bool {
+    let folder = |p: &str| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().to_lowercase().replace('/', "\\"));
+    !window_exe.is_empty() && folder(program).is_some_and(|d| !d.is_empty() && folder(window_exe) == Some(d))
+}
+
 /// What the window `w` wants pinned. Windows' rule: an app id, a command and a name, or the window is pinned as its program.
+/// All of it is the window's word (any program can set these properties on its window), and this runs on the bar's
+/// thread when the button's menu opens: a path is looked at only on a local disk (`local_file_path`), never on a share.
 pub(crate) unsafe fn relaunch_of(w: HWND) -> Option<Relaunch> {
     let prop = |pid| Some(win_text_prop(w, pid)).filter(|s| !s.trim().is_empty());
     let (id, command, mut name) = (prop(5)?, prop(2)?, prop(4)?);
     let (exe, args) = split_command(&command, |p| {
         let p = expand_env(p);
-        let p = std::path::Path::new(&p);
-        p.is_absolute() && p.is_file()
+        local_file_path(&p) && std::path::Path::new(&p).is_file()
     })?;
+    if !beside(&expand_env(exe), &exe_of(w)) {
+        return None;
+    }
     if name.starts_with('@') {
-        let mut b = [0u16; 512]; // "@C:\app.dll,-101": a string resource
+        // "@C:\app.dll,-101": a string resource, read from a file on a local disk or (a package's) from no file
+        if indirect_file(&name).is_some_and(|f| !local_file_path(&expand_env(f.trim()))) {
+            return None;
+        }
+        let mut b = [0u16; 512];
         SHLoadIndirectString(PCWSTR(wide(&name).as_ptr()), &mut b, None).ok()?;
         name = wstr_of(&b);
     }
@@ -55,7 +70,7 @@ unsafe fn write_link(r: &Relaunch, file: &std::path::Path) -> windows::core::Res
     sl.SetPath(PCWSTR(wide(&r.exe).as_ptr()))?;
     sl.SetArguments(PCWSTR(wide(&r.args).as_ptr()))?;
     let (icon, index) = icon_res(&r.icon);
-    if !icon.is_empty() {
+    if local_file_path(&icon) {
         sl.SetIconLocation(PCWSTR(wide(&icon).as_ptr()), index)?;
     }
     let ps: IPropertyStore = sl.cast()?;
@@ -100,6 +115,17 @@ mod tests {
         for none in ["", "\"", r#""C:\gone\app.exe" --x"#, "shell:::{ED228FDF-9EA8-4870-83B1-96B02CFE0D52}"] {
             assert_eq!(split_command(none, is_file), None, "{none}");
         }
+    }
+
+    #[test]
+    fn a_window_names_only_a_program_beside_its_own() {
+        let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        assert!(beside(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge_proxy.exe", edge));
+        assert!(beside(r"c:\program files (x86)\microsoft\edge\application\MSEDGE.EXE", edge));
+        assert!(!beside(r"C:\Windows\System32\cmd.exe", edge));
+        assert!(!beside(r"C:\Program Files (x86)\Microsoft\Edge\Application\sub\x.exe", edge));
+        assert!(!beside(r"C:\Windows\System32\cmd.exe", ""));
+        assert!(!beside("cmd.exe", "msedge.exe"));
     }
 
     #[test]
