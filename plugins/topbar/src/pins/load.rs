@@ -130,7 +130,7 @@ unsafe fn taskband_links() -> Vec<((String, String), PathBuf)> {
     // where Windows keeps the pins' own shortcuts: the only place an elevated bar restores one to
     let pin_root = crate::trusted::appdata().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned");
     let tmp = dir.join("tmp.lnk");
-    let gone: Vec<String> = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().map(str::to_string).collect();
+    let gone: Vec<String> = crate::trusted::read_text(unpinned_file(), crate::trusted::LIST).unwrap_or_default().lines().map(str::to_string).collect();
     let mut out = vec![];
     for (k, &a) in starts.iter().enumerate() {
         let b = starts.get(k + 1).copied().unwrap_or(blob.len());
@@ -197,9 +197,9 @@ pub(crate) unsafe fn load_pins() {
     // the Windows taskbar's own order (#90) and the pins that have no file in the folder (#93)
     let fav = taskband_links();
     // an order the user set (Move left / right) wins; pins not in it keep the order above, after the listed ones
-    let order: Vec<String> = std::fs::read_to_string(pin_order_file()).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
+    let order: Vec<String> = crate::trusted::read_text(pin_order_file(), crate::trusted::LIST).unwrap_or_default().lines().map(|l| l.to_lowercase()).collect();
     let files = arrange_pins(files, |f| pin_key(&wide(&f.to_string_lossy())), &fav, &order);
-    let suppressed = std::fs::read_to_string(unpinned_file()).unwrap_or_default().lines().any(|s| s == file_manager::UNPINNED);
+    let suppressed = crate::trusted::read_text(unpinned_file(), crate::trusted::LIST).unwrap_or_default().lines().any(|s| s == file_manager::UNPINNED);
     PINS.set(load_pin_files(files, replacement.as_deref(), suppressed));
     // topbar-taskband\pins.log: one line per pin, problems marked, so a blank icon or a dead pin shows up without looking at the bar
     let log: String = PINS.with_borrow(|p| p.iter().map(|x| format!("{}{} | {} {}\n", if x.icon.is_null() { "NO-ICON " } else { "" }, if !x.target.is_empty() && !std::path::Path::new(&x.target).exists() { "MISSING-TARGET" } else { "ok" }, x.target, x.args)).collect());

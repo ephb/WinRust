@@ -116,6 +116,7 @@ mod bar_state;
 mod layout_state;
 mod bar_click;
 mod bar_proc;
+mod bar_reload;
 mod bar_timer;
 mod bar_input;
 mod startup;
@@ -174,7 +175,7 @@ use windows_sys::Win32::{
         LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
         Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
         SystemInformation::{GetLocalTime, GetSystemTime, GetTickCount64},
-        Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess},
+        Threading::{OpenProcess, QueryFullProcessImageNameW},
         Time::{FileTimeToSystemTime, SystemTimeToFileTime},
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},

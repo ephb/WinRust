@@ -24,7 +24,7 @@ pub(crate) fn lock_file() -> PathBuf {
 
 pub(crate) fn locked() -> bool {
     if LOCK.load(Relaxed) == 0xFF {
-        LOCK.store(std::fs::read_to_string(lock_file()).is_ok_and(|s| s.trim() == "1") as u8, Relaxed);
+        LOCK.store(crate::trusted::read_text(lock_file(), crate::trusted::SWITCH).is_ok_and(|s| s.trim() == "1") as u8, Relaxed);
     }
     LOCK.load(Relaxed) == 1
 }

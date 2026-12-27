@@ -91,6 +91,16 @@ pub(crate) fn read(path: impl AsRef<Path>, max: u64) -> std::io::Result<Vec<u8>>
     Ok(out)
 }
 
+/// The most a file that holds one switch or number may be, and the most a list (pins, reminders, an order) may be.
+pub(crate) const SWITCH: u64 = 4 << 10;
+pub(crate) const LIST: u64 = 1 << 20;
+
+/// `std::fs::read_to_string` for a settings file of the bar, through `read`: every per-user file is read this way,
+/// so an elevated bar follows no link and none is read without an end. Text that is not UTF-8 is an error.
+pub(crate) fn read_text(path: impl AsRef<Path>, max: u64) -> std::io::Result<String> {
+    String::from_utf8(read(path, max)?).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
 /// Saves the shortcut `link` as the file `file` in the user's folders (a pin). A bar with the user's own rights lets
 /// the shell write it, as before. An elevated one never hands the shell a path there (it would write through
 /// whatever link stands on the way): the shortcut is taken as bytes and written link-safe, over the file that is
@@ -170,10 +180,11 @@ pub(crate) fn clean_own_env() {
     }
 }
 
-/// A variable an elevated bar must not obey: a switch of the bar, of its graphics stack, or of the .NET runtime.
+/// A variable an elevated bar must not obey: a switch of the bar, of its graphics stack (the Vulkan loader's `VK_*`
+/// name driver and layer files, `ENABLE_VK_*` / `DISABLE_VK_*` switch layers), or of the .NET runtime.
 pub(crate) fn is_switch(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
-    ["WGPU_", "RUST_GLASS_", "OXID_PREVIEW_", "COR_", "CORECLR_", "COMPLUS_", "DOTNET_"].iter().any(|p| n.starts_with(p))
+    ["WGPU_", "RUST_GLASS_", "OXID_PREVIEW_", "VK_", "ENABLE_VK_", "DISABLE_VK_", "COR_", "CORECLR_", "COMPLUS_", "DOTNET_"].iter().any(|p| n.starts_with(p))
         || matches!(n.as_str(), "WINRUST_STYLE" | "WINRUST_GLASS_TRACE" | "PSMODULEPATH" | "__PSLOCKDOWNPOLICY")
 }
 
@@ -273,10 +284,10 @@ mod tests {
 
     #[test]
     fn switches_of_the_bar_and_its_libraries_are_not_obeyed_elevated() {
-        for s in ["WINRUST_STYLE", "winrust_glass_trace", "WGPU_BACKEND", "WGPU_DX12_COMPILER", "WGPU_DX12_AGILITY_SDK_PATH", "RUST_GLASS_TRACE", "OXID_PREVIEW_SHOT", "COR_PROFILER_PATH", "COR_ENABLE_PROFILING", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS", "PSModulePath"] {
+        for s in ["WINRUST_STYLE", "winrust_glass_trace", "WGPU_BACKEND", "WGPU_DX12_COMPILER", "WGPU_DX12_AGILITY_SDK_PATH", "RUST_GLASS_TRACE", "OXID_PREVIEW_SHOT", "COR_PROFILER_PATH", "COR_ENABLE_PROFILING", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS", "PSModulePath", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "vk_layer_path", "VK_ADD_LAYER_PATH", "VK_INSTANCE_LAYERS", "VK_LOADER_DEBUG", "ENABLE_VK_LAYER_x", "DISABLE_VK_LAYER_x"] {
             assert!(is_switch(s), "{s}");
         }
-        for s in ["Path", "TEMP", "SystemRoot", "APPDATA", "USERNAME", "CORE_COUNT", "WINRUST_SID", "LANG"] {
+        for s in ["Path", "TEMP", "SystemRoot", "APPDATA", "USERNAME", "CORE_COUNT", "WINRUST_SID", "LANG", "VKEY", "ENABLED"] {
             assert!(!is_switch(s), "{s}");
         }
     }

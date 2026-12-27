@@ -129,7 +129,7 @@ name = Screenshot %Y-%m-%d %H-%M-%S
 
 /// The text to change and write back. None when the file exists but cannot be read exactly: writing would lose the user's settings.
 fn shot_text() -> Option<String> {
-    match std::fs::read(shot::cfg_file()) {
+    match crate::trusted::read(shot::cfg_file(), 1 << 20) {
         Ok(b) => shotcfg::exact(&b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(SHOT_TEMPLATE.replace('\n', "\r\n")),
         Err(_) => None,
@@ -162,6 +162,9 @@ unsafe fn edit_shot_file() {
 
 unsafe fn pick_folder(owner: HWND) -> Option<String> {
     use windows::Win32::{System::Com::*, UI::Shell::*};
+    if !dialogs::file_dialogs_allowed(owner) {
+        return None;
+    }
     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
     d.SetOptions(d.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;

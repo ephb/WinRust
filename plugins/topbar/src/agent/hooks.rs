@@ -4,6 +4,8 @@
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
+/// Claude Code's settings are a few kilobytes: a file beyond this is not ours to read into memory or rewrite.
+const MAX_SETTINGS: u64 = 4 << 20;
 const EVENTS: [&str; 7] = ["UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"];
 
 pub(crate) fn path() -> Option<PathBuf> {
@@ -58,7 +60,7 @@ pub(crate) fn merge(settings: &str, exe: Option<&str>) -> Result<String, String>
 }
 
 pub(crate) fn installed() -> bool {
-    let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let text = path().and_then(|p| crate::trusted::read_text(p, MAX_SETTINGS).ok()).unwrap_or_default();
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null);
     let groups = v.pointer("/hooks/PermissionRequest").and_then(Value::as_array);
     groups.is_some_and(|g| g.iter().filter_map(|g| g.get("hooks")?.as_array()).flatten().any(ours))
@@ -68,7 +70,7 @@ pub(crate) fn installed() -> bool {
 pub(crate) fn write(path: &Path, exe: Option<&str>) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", path.display());
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()); // a linked dotfile stays a link
-    let old = match std::fs::read_to_string(&target) {
+    let old = match crate::trusted::read_text(&target, MAX_SETTINGS) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(io(e)),

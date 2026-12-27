@@ -18,7 +18,7 @@ pub(crate) fn file() -> PathBuf {
 }
 
 pub(crate) fn order() -> Vec<Entry> {
-    parse(&std::fs::read_to_string(file()).unwrap_or_default())
+    parse(&crate::trusted::read_text(file(), crate::trusted::LIST).unwrap_or_default())
 }
 
 pub(crate) fn save(entries: &[Entry]) {

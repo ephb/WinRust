@@ -36,7 +36,7 @@ fn encode(mode: Mode) -> &'static str {
 }
 
 pub(super) fn load() -> Mode {
-    decode(&std::fs::read_to_string(crate::appdata_file(FILE)).unwrap_or_default())
+    decode(&crate::trusted::read_text(crate::appdata_file(FILE), crate::trusted::SWITCH).unwrap_or_default())
 }
 
 pub(super) fn save(mode: Mode) {

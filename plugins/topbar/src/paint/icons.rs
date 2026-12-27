@@ -194,7 +194,7 @@ unsafe fn attention_dot(dc: HDC, x: i32, y: i32, size: i32) {
 }
 
 pub(crate) fn mark_colors<T>(f: impl FnOnce(&mut HashMap<String, u32>) -> T) -> T {
-    MARK_COLORS.with_borrow_mut(|m| f(m.get_or_insert_with(|| parse_mark_colors(&std::fs::read_to_string(appdata_file("topbar-app-colors.txt")).unwrap_or_default()))))
+    MARK_COLORS.with_borrow_mut(|m| f(m.get_or_insert_with(|| parse_mark_colors(&crate::trusted::read_text(appdata_file("topbar-app-colors.txt"), crate::trusted::LIST).unwrap_or_default()))))
 }
 
 pub(crate) fn parse_mark_colors(s: &str) -> HashMap<String, u32> {
