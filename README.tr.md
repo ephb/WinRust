@@ -1,4 +1,4 @@
-> **Fork notice (English):** this is the hardened fork ephb/WinRust, not affiliated with upstream. It is self-built from audited commit `b9cbbdd7`; auto-update, standing elevation and the store are disabled, and no binaries are published. This translation is upstream's and still describes upstream behaviour: see [About this fork](README.md#about-this-fork).
+> **Bu çatal hakkında.** Bu depo, güvenliği sıkılaştırılmış bir çataldır ([ephb/WinRust](https://github.com/ephb/WinRust)) ve özgün WinRust projesiyle bağlantılı değildir. İndirilebilir dosya yayımlamaz; kaynak koddan derlenir. Otomatik güncelleme kapalıdır. Esas alınacak açıklama [İngilizce README](README.md#about-this-fork) dosyasıdır; bu sayfanın geri kalanı özgün projenin çevirisidir ve o projenin davranışını anlatıyor olabilir.
 
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
@@ -7,10 +7,7 @@
 <p align="center"><b>Gereksiz yüklerden arınmış Windows.</b><br>Görev çubuğu, Dosya Gezgini, dosya arama ve Görev Yöneticisi Rust ile yeniden yazıldı. Windows’ta doğrudan çalışan küçük ve hızlı araçlar.</p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=sürüm&color=B7410E" alt="Son sürüm"></a>
-  <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=indirme&color=0078D4" alt="İndirmeler"></a>
   <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
-  <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=derleme" alt="Derleme"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-katıl-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
@@ -22,7 +19,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><b>WinRust.exe dosyasını indir</b></a> ·
   <a href="#kurulum">Kurulum</a> ·
   <a href="#hangi-bileşenler-kuruluyor">Bileşenler</a> ·
   <a href="#performans-ölçümleri">Performans ölçümleri</a> ·
@@ -37,8 +33,6 @@
 
 > [!WARNING]
 > **Başlamadan önce okuyun.** WinRust, Windows Search hizmetini devre dışı bırakır, görev çubuğunu gizler ve Explorer’ın Windows kabuğu olarak çalışmasını durdurabilir. Çalıştırılabilir dosyada kod imzası bulunmadığından SmartScreen uyarı verir. Kurulum programı önce bir geri yükleme noktası oluşturmaya çalışır. Windows bunu yalnızca Sistem Koruması açıksa ve 24 saatte en fazla bir kez yapar. Bu nedenle WinRust’ı önce yedek bir bilgisayarda veya sanal makinede deneyin.
->
-> Yalnızca [GitHub sürümlerinden](https://github.com/HuhDept/WinRust/releases) indirin. `winrust.com` bize ait değil.
 
 > [!IMPORTANT]
 > **Yapay zekâ eğitimi hakkında.** Anthropic’in WinRust’ı veya ürettiğimiz herhangi bir içeriği model eğitiminde kullanmasına izin vermiyoruz. Bu kapsamda kod, belgeler, sorun kayıtları, çekme istekleri ve yorumlar da yer alır. [Açıklamanın tamamını okuyun](ANTHROPIC-AI-TRAINING-REFUSAL.md).
@@ -94,7 +88,7 @@
 
 ## Kurulum
 
-1. [En son sürümden](https://github.com/HuhDept/WinRust/releases/latest) `WinRust.exe` dosyasını indirin (Windows 10 veya 11, x64).
+1. `WinRust.exe` dosyasını bu deponun kaynak kodundan derleyin (İngilizce README’deki [Build](README.md#build) bölümüne bakın; Windows 10 veya 11, x64). Bu çatal indirilebilir dosya yayımlamaz.
 2. Dosyayı yönetici olarak çalıştırın.
 3. Kurulum penceresi küçük bir masaüstüne benzer. Her pencere ve görev çubuğu birer bileşeni temsil eder. İstediklerinizi seçip **Yükle (Install)** düğmesine basın. WinRust kurulu değilse disk analizi, fotoğraf görüntüleyici ve Ayarlar önceden seçilidir. Bunlar Windows’ta hiçbir şeyi değiştirmez veya kaldırmaz. Kurulu bir bileşeni kaldırmak için üzerine tıklayın. Kurulum programı Windows’ta bir öğeyi değiştirmeden veya kaldırmadan önce ne yapacağını açıklayıp onay ister. Bileşenler bağımlılık sırasına göre kurulur. Bir bileşenin atlanması veya kurulamaması diğerlerini etkilemez. İşlem sonunda her pencere kendi sonucunu gösterir.
 
@@ -107,11 +101,7 @@ Windows Search isteğe bağlıdır. Bu hizmetin çıkarıldığı sadeleştirilm
 
 Kullanıcı Hesabı Denetimi (UAC) **başka bir yöneticinin** parolasını isterse kullanıcıya özel ayarlar yine oturum açmış kullanıcıya uygulanır. Bunlara başlangıç girdileri, zamanlanmış görevler, PowerShell profili ve arama izinleri dahildir. Kurulum programı oturum açan kullanıcıyı belirleyemezse hiçbir değişiklik yapmadan durur.
 
-**Otomatik güncellemeler.** İlk kurulumdan sonra `WinRust-update` adlı zamanlanmış görev, SYSTEM hesabıyla UAC istemi göstermeden sistem açılışında ve çevrimiçiyken her saat başı son sürümü denetler (`rs-du`’nun 30 günlük karantina temizliğini de arka planda başlatır). Yeni `WinRust.exe` dosyasını ve sürümle ayrıca dağıtılan programları indirir. Her dosyayı proje anahtarıyla imzalanmış dosya listesine göre doğrular. Değiştirilmiş veya imzasız sürümleri reddeder. Yeni `WinRust.exe` yalnızca önceden kurulmuş ve pakettekinden farklı olan dosyaları değiştirir. Açık programlar bir sonraki çalıştırmada, örneğin oturum açıldığında veya bilgisayar yeniden başlatıldığında yeni sürüme geçer. Günlük için `%ProgramData%\plugin-launcher\install.log` dosyasındaki `autoupdate:` satırlarına bakın. Otomatik güncellemeleri kapatmak için Görev Zamanlayıcı’da `WinRust-update` görevini devre dışı bırakın. **WinRust’ı kaldır** seçeneği bu görevi siler.
-
-**Güncel `main` derlemeleri.** Bir sonraki sürümden önce birleştirilmiş düzeltmeleri denemek için her `main` gönderiminde **Actions → `build`** altında yüklenen **`WinRust`** (x64) ve **`WinRust-arm64`** paketlerini indirebilirsiniz.
-
-**Elle güncelleme.** Sürümler sayfasından yeni `WinRust.exe` dosyasını indirin, yönetici olarak çalıştırın ve ilk sayfada **Güncelle… (Update…)** düğmesine basın. Düğme, kurulu bileşenlerden en az biri pakettekinden farklıysa görünür. Farklı bileşenler işaretlidir. Değişmesini istemediklerinizin işaretini kaldırıp **Güncelle** düğmesine basın. Ayarlarınız ve Windows’un kaydedilmiş ilk değerleri korunur.
+**Güncellemeler.** Bu çatalda otomatik güncelleme kapalıdır ve güncelleme görevi kaydedilmez. Güncellemek için daha yeni bir commit’i derleyin ve yeni `WinRust.exe` dosyasını yönetici olarak çalıştırın.
 
 **Dil seçimi.** Kurulum programı İngilizce açılır. Pencerenin köşesindeki açılır menüden **Türkçe** seçebilirsiniz. Desteklenen diller İngilizce, Rusça, Japonca, Brezilya Portekizcesi, Basitleştirilmiş Çince, Çekçe, İspanyolca, Almanca, Fransızca, Türkçe, Geleneksel Çince (Tayvan), Korece ve Ukraynacadır. Çevirisi eksik metinler İngilizce görünür. Aynı listeye çubuktaki dişli simgesinden **Bar settings → Language** (Çubuk ayarları → Dil) veya rust-settings uygulamasında **Kişiselleştirme → Arayüz dili** üzerinden ulaşabilirsiniz.
 
@@ -126,8 +116,6 @@ Bazı antivirüsler (Kaspersky, ESET ve VirusTotal’daki bazı tarama motorlar�
 - Çalıştırılabilir dosyanın henüz kod imzası yok.
 - Tüm programlar tek dosyada taşınıyor ve kurulum sırasında çıkarılıyor.
 - WinRust, Windows kabuğunun görevlerini üstleniyor. Oturum açıldığında programlarını zamanlanmış görevlerle başlatıyor, Windows tuşuyla kullanılan kısayolları dinliyor, Explorer ve Windows Search’ü durduruyor.
-
-İndirdiğiniz dosyayı kontrol etmek için `Get-FileHash WinRust.exe` çıktısını aynı sürümün `manifest.txt` dosyasındaki özet değeriyle karşılaştırın. Değerler eşleşmelidir. Projenin anahtarıyla imzalanan bu listeyi otomatik güncelleyici de denetler. Kaynak kodun tamamı bu depoda bulunur. Sürekli entegrasyon sistemi (CI) gönderilen her değişikliği derleyip test eder.
 
 Kurulum programı bir dosyanın kaldırıldığını bildirirse proje ekibi antivirüs karantinasını kontrol etmenizi, yanlış alarm olduğunu doğruladığınız dosyayı geri yüklemenizi ve durumu antivirüs üreticisine bildirmenizi öneriyor. Çoğu üreticinin bunun için bir web formu var.
 
@@ -163,7 +151,7 @@ Dosya sonuçlarının üzerinde hesap makinesi (`2+2*2` yazın, Enter ile sonucu
 
 ### rtaskmgr-win32
 
-Ctrl+Shift+Esc ile Görev Yöneticisi açılır. Sistem dosyasına dokunulmadan `taskmgr.exe` çağrıları bu uygulamaya yönlendirilir. **rs-du** disk temizleyicisi de kurulur (30 günlük karantina saatlik güncelleme görevi tarafından arka planda temizlenir; sürücü harfi verilmeyen `--restore` / `--purge` tüm sürücüleri kapsar). Ayarlardan birden çok işlemi veya işlem ağacını sonlandırma onayı da kapatılabilir.
+Ctrl+Shift+Esc ile Görev Yöneticisi açılır. Sistem dosyasına dokunulmadan `taskmgr.exe` çağrıları bu uygulamaya yönlendirilir. **rs-du** disk temizleyicisi de kurulur (sürücü harfi verilmeyen `--restore` / `--purge` tüm sürücüleri kapsar). Ayarlardan birden çok işlemi veya işlem ağacını sonlandırma onayı da kapatılabilir.
 
 **Hız** sayfasında isteğe bağlı, geri alınabilen ayarlar bulunur.
 
@@ -461,7 +449,7 @@ Windows x64, MSVC araç zinciri ve Rust’ın kararlı sürümü (1.95 veya üze
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
 
-Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Testler için `cargo test --workspace` ve `plugins\rust-search` dizininde `cargo test` çalıştırın. CI her gönderimde x64 ve ARM64 için aynı işlemleri yapar (`.github/workflows/build.yml`).
+Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Testler için `cargo test --workspace` ve `plugins\rust-search` dizininde `cargo test` çalıştırın.
 
 | Betik | İşlev |
 |---|---|
@@ -471,7 +459,6 @@ Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Test
 | `user-mode.ps1`, `dev-update.ps1` | Geliştirici modunda topbar, rust-explorer, rs-shell ve reshell’i Explorer açıkken `%LOCALAPPDATA%` üzerinden çalıştırır. Yönetici yetkisi olmadan değiştirmenizi sağlar. |
 | `check.ps1` | Üç projenin de Clippy denetimlerini ve testlerini çalıştırır. Kodlama ajanlarına yönelik notlar [AGENTS.md](AGENTS.md) dosyasındadır. |
 | `bench.ps1` | Arama ve Görev Yöneticisi performansını ölçer. |
-| `publish.ps1`, `release.ps1` | Değişiklikleri kaydedip uzak depoya gönderir ve `WinRust.exe` içeren GitHub sürümünü yayımlar. |
 
 ### Komut satırı
 
@@ -485,14 +472,12 @@ plugin-launcher update <plugin>|all
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes
 plugin-launcher try [minutes]
-plugin-launcher autoupdate
 ```
 
 - `install` bir veya daha fazla eklenti adı alır. Varsayılan bileşenler için `all` kullanın. Normal kurulumda `--yes` olmadan yalnızca uyarılar yazdırılır.
 - `update`, Cargo ile oluşturulan `target\release` derlemesinde `payload\` dizininden yeniden kurulum yapar.
 - `rollback --yes` bütün bileşenleri kaldırır.
 - `try` çubuğu geçici klasörden varsayılan olarak 15 dakika çalıştırıp eski düzene döner.
-- `autoupdate`, `WinRust-update` görevinin yaptığı güncelleme denetimini hemen bir kez çalıştırır.
 
 Kurulumdan önce `plugin-launcher install rust-explorer topbar --dry-run --json` komutunu çalıştırın. Standart çıktıya `components` dizisi içeren tek bir JSON nesnesi yazılır. Her girdide 1’den başlayan sıra numarası (`order`), ad (`name`) ve uyarı (`warning`) bulunur. Örneğin `topbar` komutta ikinci sırada olsa bile listede `rust-explorer` bileşeninden önce görünür. `install` seçilen bileşenleri bu sırayla işler. Gerçek kurulumda zaten kurulu olanlar atlanır. Önizleme, kurulum programının dili dâhil hiçbir ayarı veya dosyayı değiştirmez. `--dry-run` ve `--json` seçeneklerini birlikte kullanın. Bu komuta `--yes` veya `--lang` eklemeyin.
 

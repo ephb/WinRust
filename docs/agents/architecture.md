@@ -7,12 +7,12 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 
 | Piece | Where | Role |
 |---|---|---|
-| Installer | `src/` | Window (`ui.rs`, `ui/`), command line (`cli.rs`), self update (`update/`), the `PLUGINS` table (`main.rs`). Needs admin. |
+| Installer | `src/` | Window (`ui.rs`, `ui/`), command line (`cli.rs`), self update (`update/`, switched off in this fork), the `PLUGINS` table (`main.rs`). Needs admin. |
 | Install code | `src/install/` | Per plugin: what it changes in Windows and how that is undone. See `src/install/AGENTS.md`. |
 | Shared crate | `common/` | `winrust-common`: translations, style, registry, services, MFT, change journal format. See `common/AGENTS.md`. |
 | Programs | `plugins/*`, `ReShell/` | The exes that run on the user's machine. |
 | Glass UI | `vendor/rust-glass` | Renderer for the macOS-style look (used by topbar and oxid-settings). Own project, not in the workspace. |
-| Signing tool | `tools/winrust-sign` | Signs the update manifest and checks it. |
+| Signing tool | `tools/winrust-sign` | Signs the update manifest and checks it. Not in use: this fork has no signing key yet. |
 | Mods | `mods/` | Scripts for rust-search (`.rhai`, `.txt`) plus the signed list of reviewed ones. |
 
 ## The plugins
@@ -39,9 +39,13 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
    install function, then deletes the folder. Only a cargo `target\release` build reads a `payload\` folder in the repository (two levels up); a `payload\` folder next to the installer is ignored.
 3. Every system change goes through the journal (`src/install/journal.rs`, format in `common/src/journal.rs`): the old value is
    written to `%ProgramFiles%\WinRust\journal\<plugin>.txt` first, and uninstall replays it. Failed first installs roll back at once.
-4. Updates: a SYSTEM scheduled task runs `WinRust.exe autoupdate watch` every hour (one check, then it exits). It reads the signed manifest of the latest GitHub release,
-   downloads only changed exes, and swaps each in by renaming the running one to `.old` (`src/update/`). The signing public key
-   is `update-key.pub`.
+4. Updates are switched off in this fork (`UPDATES_ENABLED = false` in `common/src/install/updates.rs`): no update task is
+   registered, one left by an older install is removed, and nothing asks a server for a release. The code is kept in
+   `src/update/`. Switched on, it would run `WinRust.exe autoupdate watch` every hour from a SYSTEM scheduled task, read the
+   signed manifest of the latest release, download the changed exes and swap each in by renaming the running one to `.old`.
+   The updater's public key (`KEY` in `src/update/mod.rs`) is empty, and an empty key refuses every manifest.
+   `update-key.pub` in the repository root is upstream's key: the updater does not use it; rust-search checks the
+   bundled `mods/verified.txt` against it (`plugins/rust-search/src/signed.rs`). See `CODE_SIGNING.md`.
 5. Programs find each other by path (`targets()` in `src/update/mod.rs` lists where each exe lives), by `winrust-common` helpers
    (`launch`, `settings`, `style`) and by the settings under `%ProgramData%\WinRust` and `%APPDATA%\WinRust`.
 6. Language and style are global: the language file is read by every program and a "style changed" window message makes them repaint.
