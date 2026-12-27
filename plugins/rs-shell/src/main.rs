@@ -23,6 +23,7 @@ mod lnk;
 mod other_entry;
 mod overlay;
 mod overlay_boot;
+mod own_procs;
 mod restarts;
 mod schedule;
 mod shell;

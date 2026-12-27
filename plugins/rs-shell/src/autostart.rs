@@ -232,7 +232,8 @@ pub(crate) fn expected_autostart(list: &[String]) -> (Vec<String>, usize) {
     (exes, untracked)
 }
 
-/// Records every currently running process name (lowercase) so one-shot helpers and user-closed apps stay marked as started.
+/// Records every process name in `running` (lowercase) so one-shot helpers and user-closed apps stay marked as started.
+/// `running`: `own_procs::list()`, this user's programs in this session only.
 pub(crate) fn record_running(seen: &mut std::collections::HashSet<String>, running: &[(u32, String)]) {
     for (_, n) in running {
         let low = n.to_lowercase();
