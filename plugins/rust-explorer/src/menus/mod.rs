@@ -78,7 +78,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         }
         reuse(MENU_WALLPAPER, "\u{E7F4}");
         for i in 0..WALLPAPER_SCREENS as u32 { reuse(MENU_WALLPAPER_SCREEN + i, "\u{E7F4}"); }
-        if single && link_target(&paths[0]).is_some() {
+        if single && link_target(&paths[0], false).is_some() {
             add(MENU_LOCATION, "\u{E838}", t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在的位置", es: "Abrir ubicación del archivo", de: "Dateispeicherort öffnen", fr: "Ouvrir l’emplacement du fichier", tw: "開啟檔案位置", uk: "Відкрити розташування файлу"));
         }
         menu::sep(m);
@@ -230,7 +230,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
             if mutates { record_unsupported(); }
             after_job(h);
         }
-        Ok(sh::MenuChoice::Custom(MENU_LOCATION)) => if let Some(t) = link_target(&paths[0]) { show_in_folder(&t) },
+        Ok(sh::MenuChoice::Custom(MENU_LOCATION)) => if let Some(t) = link_target(&paths[0], true) { show_in_folder(&t) },
         Ok(sh::MenuChoice::Custom(MENU_CALC_SIZE)) => {
             let items = ST.with_borrow(|st| folder_names_for(dir, &st.rows, paths));
             if !items.is_empty() { folder_sizes(h, dir.to_path_buf(), items, None); }

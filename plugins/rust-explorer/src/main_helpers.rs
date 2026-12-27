@@ -10,6 +10,44 @@ pub(crate) fn namespace_target() -> Option<String> {
     })
 }
 
+/// Whether a shell address is handed to Windows' own Explorer with the session user's rights, not opened from here:
+/// this process has more rights than the desktop's programs, and the desktop has a token with normal ones. What
+/// the shell starts for a verb comes from the user's own part of the registry, and would run with ours.
+fn namespace_leaves(elevated: bool, plain_session: impl FnOnce() -> bool) -> bool { elevated && plain_session() }
+
+/// Opens the shell address `t` (a Control Panel page, a named folder) in Windows' own Explorer.
+pub(crate) fn open_namespace(t: String) {
+    let addr = if t.starts_with("::") { format!("shell:{t}") } else { t };
+    if namespace_leaves(winrust_common::proc::elevated(), winrust_common::launch::has_session_user_token) {
+        // started with normal rights or not at all; our copy that Explorer's "open" comes back to has normal rights too
+        let explorer = winrust_common::launch::system_program("explorer.exe");
+        winrust_common::launch::executable_args(Path::new(&explorer), &[&addr]);
+        return;
+    }
+    // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
+    // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
+    // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
+    // handler, so it shows the panel / Recycle Bin in a real Explorer window. The hop mark stops any loop that remains.
+    if env::var_os("RX_NS_HOP").is_some() { return; }
+    unsafe { env::set_var("RX_NS_HOP", "1") }; // inherited by whatever the shell starts from here
+    let (f, v) = (w(&addr), w("explore"));
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = 0x0000_0100 | 0x0000_0400; // SEE_MASK_NOASYNC (we exit right after) | SEE_MASK_FLAG_NO_UI
+    sei.lpVerb = v.as_ptr();
+    sei.lpFile = f.as_ptr();
+    sei.nShow = SW_SHOWNORMAL;
+    unsafe { ShellExecuteExW(&mut sei) };
+}
+
+#[cfg(test)]
+#[test]
+fn an_elevated_start_opens_no_shell_address_itself() {
+    assert!(namespace_leaves(true, || true));
+    assert!(!namespace_leaves(true, || false), "UAC off: the whole desktop has these rights");
+    assert!(!namespace_leaves(false, || panic!("not asked")));
+}
+
 /// `--bin`, or the Recycle Bin's own address (`::{645FF040-...}`, `shell:RecycleBinFolder`) from Start, search or a shortcut.
 pub(crate) fn bin_wanted() -> bool {
     winrust_common::launch::args().any(|a| a == "--bin") || namespace_target().is_some_and(|t| { let l = t.to_lowercase(); l.contains("645ff040-5081-101b-9f08-00aa002f954e") || l.ends_with("recyclebinfolder") })

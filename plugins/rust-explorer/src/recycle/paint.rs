@@ -25,6 +25,16 @@ pub(super) fn matches(it: &Item, q: &str) -> bool {
     q.split_whitespace().all(|w| p.contains(&w.to_lowercase()))
 }
 
+/// The icon of a row. Never asked of the place the `$I` file names: a bin on a drive someone else prepared can name
+/// a server there, and drawing a row would call it. A program's own icon comes from its data in the bin; a shortcut
+/// or a folder gets the general one, as theirs can be a file somewhere else again.
+fn bin_icon(name: &str, data: &Path, dir: bool) -> i32 {
+    let own = |p: &Path| p.extension().is_some_and(|e| ["exe", "ico", "scr"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    // both names: the data is what is read, and it is read as the type its own ending says
+    if dir || !own(Path::new(name)) || !own(data) { return crate::general_icon(name, dir); }
+    icon_of(&data.to_path_buf(), false)
+}
+
 // ---------- the window ----------
 
 pub(super) fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
@@ -222,13 +232,13 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             let row = ITEMS.with(|c| {
                 let v = c.try_borrow().ok()?;
                 let it = v.get(i)?;
-                let fetch = (it.icon < 0).then(|| (it.orig.clone(), it.dir));
+                let fetch = (it.icon < 0).then(|| (it.orig.clone(), it.data.clone(), it.dir));
                 let name = it.orig.file_name().map_or_else(|| it.orig.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
                 Some((name, it.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), it.deleted, it.size, it.icon, fetch))
             });
             let Some((name, from, deleted, size, mut icon, fetch)) = row else { return CDRF_DODEFAULT as isize };
-            if let Some((orig, dir)) = fetch {
-                icon = icon_of(&orig, dir);
+            if let Some((orig, data, dir)) = fetch {
+                icon = bin_icon(&name, &data, dir);
                 ITEMS.with(|c| if let Ok(mut v) = c.try_borrow_mut() {
                     if let Some(it) = v.get_mut(i).filter(|it| it.orig == orig && it.dir == dir && it.icon < 0) {
                         it.icon = icon;

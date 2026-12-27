@@ -23,6 +23,9 @@ macro_rules! library {
             /// Kept loaded for the life of the process, as these function pointers are.
             fn load() -> Option<Lib> {
                 unsafe {
+                    // for good, for the whole process: should the library ever look for a program by name, the folder
+                    // this process happens to be in comes after Windows' own (SAFE_SEARCHMODE | PERMANENT)
+                    windows_sys::Win32::Storage::FileSystem::SetSearchPathMode(0x1 | 0x8000);
                     let dll = LoadLibraryExW(w!("archiveint.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
                     if dll.is_null() { return None; }
                     Some(Lib { $($name: std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "C" fn($($ty),*) -> $ret>(
@@ -35,8 +38,14 @@ macro_rules! library {
 
 library! {
     fn archive_read_new() -> Archive;
-    fn archive_read_support_filter_all(Archive) -> c_int;
-    fn archive_read_support_format_all(Archive) -> c_int;
+    fn archive_read_support_filter_gzip(Archive) -> c_int;
+    fn archive_read_support_filter_bzip2(Archive) -> c_int;
+    fn archive_read_support_filter_xz(Archive) -> c_int;
+    fn archive_read_support_filter_zstd(Archive) -> c_int;
+    fn archive_read_support_format_tar(Archive) -> c_int;
+    fn archive_read_support_format_gnutar(Archive) -> c_int;
+    fn archive_read_support_format_rar(Archive) -> c_int;
+    fn archive_read_support_format_rar5(Archive) -> c_int;
     fn archive_read_set_options(Archive, *const c_char) -> c_int;
     fn archive_read_open_filename_w(Archive, *const u16, usize) -> c_int;
     fn archive_read_next_header(Archive, *mut Entry) -> c_int;
@@ -64,6 +73,25 @@ pub(super) fn stem(p: &Path) -> Option<String> {
     Some(name[..name.len() - end.len()].to_string())
 }
 
+type Support = unsafe extern "C" fn(Archive) -> c_int;
+
+/// The unpackers this Windows' library has code for. Asked for one it was built without, it would start a program
+/// of that name instead, found wherever Windows looks for programs, and say so with a warning: such a one is never
+/// switched on (older Windows: bzip2 and xz). The archive's first bytes choose the unpacker, not its ending.
+fn built_in(lib: &'static Lib) -> &'static [Support] {
+    static OWN: OnceLock<Vec<Support>> = OnceLock::new();
+    OWN.get_or_init(|| unsafe {
+        let all: [Support; 4] = [lib.archive_read_support_filter_gzip, lib.archive_read_support_filter_bzip2, lib.archive_read_support_filter_xz, lib.archive_read_support_filter_zstd];
+        // each asked on an archive of its own that is never opened: there is no taking one back
+        all.into_iter().filter(|on| {
+            let probe = (lib.archive_read_new)();
+            let own = !probe.is_null() && on(probe) == 0;
+            if !probe.is_null() { (lib.archive_read_free)(probe); }
+            own
+        }).collect()
+    })
+}
+
 struct Reader(&'static Lib, Archive);
 
 impl Drop for Reader {
@@ -79,8 +107,9 @@ impl Reader {
         unsafe {
             let r = Reader(lib, (lib.archive_read_new)());
             if r.1.is_null() { return Err("archiveint.dll".into()); }
-            (lib.archive_read_support_filter_all)(r.1);
-            (lib.archive_read_support_format_all)(r.1);
+            // only what the endings promise, each by name: "all" brings every other parser of the library along
+            for on in built_in(lib) { on(r.1); }
+            for on in [lib.archive_read_support_format_tar, lib.archive_read_support_format_gnutar, lib.archive_read_support_format_rar, lib.archive_read_support_format_rar5] { on(r.1); }
             if utf8 { (lib.archive_read_set_options)(r.1, c"hdrcharset=UTF-8".as_ptr()); }
             let path = crate::w(&fs::exact(archive).to_string_lossy());
             if (lib.archive_read_open_filename_w)(r.1, path.as_ptr(), 1 << 18) < WARN { return Err(r.error()); }
@@ -148,6 +177,7 @@ fn unpack(archive: &Path, out: &Path, p: &Progress, utf8: bool, shown: &mut i64,
         let Some(name) = (unsafe { text((r.0.archive_entry_pathname_w)(e)) }) else { return Ok(false) };
         let Some(path) = safe_path(out, &name)? else { continue };
         let ctx = |x: std::io::Error| format!("{name}: {x}");
+        budget.take_entry().map_err(ctx)?; // empty files and folders cost no bytes, and still fill a volume
         let time = u64::try_from(unsafe { (r.0.archive_entry_mtime)(e) }).ok().filter(|&s| s > 0).and_then(|s| UNIX_EPOCH.checked_add(Duration::from_secs(s)));
         let hard = unsafe { text((r.0.archive_entry_hardlink_w)(e)) };
         match unsafe { (r.0.archive_entry_filetype)(e) } & 0xF000 {

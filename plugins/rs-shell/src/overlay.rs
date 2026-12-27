@@ -142,7 +142,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         if replace && !killed {
             // both our surfaces must be on screen before the system's one goes away
             stable = if bar_up() && up() { stable + 1 } else { 0 };
-            record_running(&mut seen_procs, &winrust_common::proc::list());
+            record_running(&mut seen_procs, &crate::own_procs::list());
             let missing = missing_autostart(&expected, &seen_procs);
             last = last_start(&mut kids, winrust_common::proc::children(&winrust_common::proc::shell_explorers()), last, Instant::now());
             // Full custom desktop: do not keep Explorer's shell (a second Progman window) alive for 35-90 s of serial
@@ -175,7 +175,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
                     }
                     let relaunch = if fast_handoff { !handled } else { fallback_allowed(handled, markers_at_start, last != began) };
                     let include_untracked_startup = fast_handoff && !startup_folder_ran();
-                    record_running(&mut seen_procs, &winrust_common::proc::list());
+                    record_running(&mut seen_procs, &crate::own_procs::list());
                     let mut missing_cmds = fallback_commands(&list, &seen_procs, relaunch, include_untracked_startup);
                     // The wallpaper takes the longest to appear and is what the user sees first: start Wallpaper
                     // Engine before the other missed entries (stable sort keeps the Run order for the rest).

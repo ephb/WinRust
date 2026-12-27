@@ -1,4 +1,5 @@
-//! Optional Everything SDK. Load only from the application directory, never the search path.
+//! Optional Everything SDK. Load only from the application directory, never the search path, and only a file that
+//! belongs to Administrators or SYSTEM.
 //! The SDK keeps query and result state globally, so copy results under a single lock.
 use super::*;
 use std::{os::windows::ffi::{OsStrExt, OsStringExt}, sync::{Mutex, OnceLock}};
@@ -13,7 +14,11 @@ fn library() -> Option<PathBuf> {
         "x86" => "Everything32.dll",
         _ => return None,
     };
-    Some(env::current_exe().ok()?.parent()?.join(file))
+    let exe = env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // only a file an administrator put there (the installed folder under Program Files): in a copy of the program
+    // that any of the user's programs can write next to, a file of this name is not loaded for being there
+    winrust_common::secure::admin_owned(dir, Path::new(file)).then(|| dir.join(file))
 }
 
 macro_rules! sdk {

@@ -22,6 +22,10 @@ pub(super) fn hdrop_paths(o: &IDataObject) -> Result<Vec<PathBuf>> {
     unsafe {
         let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let mut med = o.GetData(&fmt)?;
+        if !super::clip::is_global(&med) { // the source handed over something else than the list that was asked for
+            ReleaseStgMedium(&mut med);
+            return Err(DV_E_TYMED.into());
+        }
         let hd = HDROP(med.u.hGlobal.0);
         let mut out = vec![];
         for i in 0..DragQueryFileW(hd, u32::MAX, None) {
