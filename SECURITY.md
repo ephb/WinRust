@@ -3,9 +3,10 @@ This is the fork [ephb/WinRust](https://github.com/ephb/WinRust): upstream commi
 source by whoever runs it. It is not affiliated with the upstream WinRust project.
 ## Supported versions
 Only the current head of the `hardened` branch, once the fixes are merged there. They reach `hardened` through pull
-requests that the owner reviews and merges. Until that has happened, `hardened` is still the unpatched upstream commit
-`b9cbbdd7` (`git rev-parse origin/hardened` prints `b9cbbdd7ec39b2c726a6c318e0633c7142caa902`), and the code that
-holds the fixes, and that reports should be made against, is the head of the `integration` branch.
+requests that the owner reviews and merges. As long as `git rev-parse origin/hardened` prints
+`b9cbbdd7ec39b2c726a6c318e0633c7142caa902`, that has not happened: `hardened` is then still the unpatched upstream
+commit, and the code that holds the fixes, and that reports should be made against, is the head of the `integration`
+branch.
 
 The fork publishes no binaries and has no automatic updates
 (see [CODE_SIGNING.md](CODE_SIGNING.md)); a fix reaches a machine when a newer commit is built and run there.
