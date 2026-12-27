@@ -159,6 +159,7 @@ pub fn ui_face() -> &'static str {
         s if s.mono() => "Consolas",
         Style::Win98 => "Tahoma",
         Style::Mac => mac_face(),
+        s if s.win10() => custom_ui_font().map_or_else(windows_face, |f| intern_face(&f)), // not Windows 11's variable face
         _ => sans_face(),
     }
 }
