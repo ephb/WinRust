@@ -68,7 +68,11 @@ fn refreshed(r: Result<String, String>) -> Result<String, String> {
     r
 }
 
+/// This process runs one command and ends: set by `cli`, never in the window.
+pub(crate) static ONE_COMMAND: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn cli(args: &[String]) -> i32 {
+    ONE_COMMAND.store(true, Relaxed);
     // A windows-subsystem exe has no console of its own: use stdout if the caller redirected it (pipe, file),
     // else attach to the parent's console and write to it directly.
     let stdout_available = || {
@@ -197,9 +201,16 @@ pub(crate) fn cli(args: &[String]) -> i32 {
                 None => uninstall_plugin(i),
             },
         },
-        // Updates are switched off in this build (`install::UPDATES_ENABLED`): every `autoupdate` command, the SYSTEM
-        // task's `watch` of an older install included, says so and does nothing. No check, no download, no task.
-        ["autoupdate", ..] if !i18n::install::UPDATES_ENABLED => Err(i18n::install::updates_disabled()),
+        // Updates are switched off in this build (`install::UPDATES_ENABLED`): no check, no download, no task. What
+        // still gets through takes things away or restarts programs (`update::while_off`): the hourly SYSTEM task of
+        // an older install deletes itself through its own `watch`, and `off` removes it too.
+        ["autoupdate", rest @ ..] if !i18n::install::UPDATES_ENABLED => match while_off(rest) {
+            WhileOff::Watch => autoupdate_watch(),
+            WhileOff::TurnOff => set_autoupdate(false),
+            WhileOff::RestartAll => updater_ui::restart_all_stale().map(|n| format!("restarted {n}")),
+            WhileOff::Restart(id) => updater_ui::restart_component(id).map(|()| format!("restarted {id}")),
+            WhileOff::Refuse => Err(i18n::install::updates_disabled()),
+        },
         ["autoupdate"] => autoupdate(None),
         ["autoupdate", "apply"] => autoupdate_apply(),
         ["autoupdate", "approved", ver] => autoupdate(Some(ver)),

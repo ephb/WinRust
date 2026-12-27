@@ -1,6 +1,6 @@
 //! Self-update. SWITCHED OFF IN THIS BUILD: `i18n::install::UPDATES_ENABLED` is false, so no update task is registered
-//! (one left by an older install is removed), nothing here contacts the network, and every `autoupdate` command and
-//! update check answers `updates_disabled()`. The code stays compiled and tested for the day this fork signs its own
+//! (one left by an older install is removed), nothing here contacts the network, and every `autoupdate` command that
+//! would check, download or install, like every update check, answers `updates_disabled()` (`schedule::while_off`). The code stays compiled and tested for the day this fork signs its own
 //! releases; switching it on again takes that constant, a key in `KEY` and release files at `BASE`.
 //!
 //! What it does when it is on: a scheduled task runs `WinRust.exe autoupdate watch` as SYSTEM every hour. It reads the
@@ -61,6 +61,8 @@ pub(crate) use settings::{
     tracked_version, updater_sync,
 };
 pub(crate) use release_targets::StaleCheck;
+pub(crate) use schedule::{WhileOff, while_off};
+pub(crate) use own_image::start as start_own_image;
 pub(crate) use watch::{
     NEWER, autoupdate_watch, current, internet_online, look_for_update, NOTIFY_SUPPRESSED,
 };

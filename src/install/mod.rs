@@ -5,23 +5,27 @@ mod checks;
 mod explorer;
 mod helper;
 mod journal;
+mod links;
 mod put;
+mod restore_point;
 mod rights;
 mod search;
 mod session;
 mod sid;
 mod spotify;
+mod start_menu;
+mod sweep;
 mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
 mod wintools_links;
-pub(crate) use {explorer::*, helper::*, journal::*, put::*, rights::*, search::*, session::*, sid::*, spotify::*, taskmgr::*, tools::*, topbar::*, trial::*};
+pub(crate) use {explorer::*, helper::*, journal::*, put::*, restore_point::*, rights::*, search::*, session::*, sid::*, spotify::*, start_menu::*, sweep::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
     let owned: Vec<String> = if prog == "reg" { i18n::reg::user_args(args) } else { args.iter().map(|a| a.to_string()).collect() };
-    let o = Command::new(winrust_common::launch::system_program(prog)).args(&owned).creation_flags(0x0800_0000).output().map_err(|e| format!("{prog}: {e}"))?;
+    let o = elevated_command(Path::new(&winrust_common::launch::system_program(prog))).args(&owned).output().map_err(|e| format!("{prog}: {e}"))?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
@@ -56,28 +60,13 @@ pub(crate) fn program_data() -> PathBuf {
     PathBuf::from(winrust_common::launch::program_data_dir())
 }
 
-/// Start Menu shortcut: search and the bar's Start panel list Start Menu shortcuts only.
-pub(crate) fn start_lnk(name: &str) -> PathBuf {
-    program_data().join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk"))
-}
-
-/// Windows PowerShell for the installer's own few scripts (shortcuts, the restore point). It runs with the installer's
-/// rights, so the commands it loads by themselves come only from the modules Windows ships: left to its defaults it
-/// also looks in `Documents\WindowsPowerShell\Modules` of the account, where any program of the user's can put one.
-pub(crate) fn powershell(script: &str) -> Result<(), String> {
-    let modules = format!(r"{}\WindowsPowerShell\v1.0\Modules", winrust_common::launch::system32_dir());
-    let o = Command::new(winrust_common::launch::system_program("powershell")).env("PSModulePath", modules).args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x0800_0000).output().map_err(|e| format!("powershell: {e}"))?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(format!("powershell: {}{}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim()))
-    }
-}
-
-pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> {
-    // every piece is a quoted PowerShell string of its own: an apostrophe in a path cannot end it
-    let q = |s: std::path::Display| checks::ps_quote(&s.to_string());
-    powershell(&format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath={}; $s.Arguments={}; $s.Save()", q(lnk.display()), q(target.display()), checks::ps_quote(args)))
+/// A program the installer starts with its own rights and waits for: a tool of Windows by its full path, or an exe
+/// of ours under Program Files. Its environment is put right first (`launch::clean_env`): what the installer
+/// inherited comes from whoever started it, and the child would hand it on to what it starts in turn. No console.
+pub(crate) fn elevated_command(exe: &Path) -> Command {
+    let mut c = Command::new(exe);
+    winrust_common::launch::clean_env(&mut c).creation_flags(0x0800_0000);
+    c
 }
 
 /// `%ProgramData%\plugin-launcher`: the install log and the overlay's shortcut. `%ProgramData%` lets every user make
@@ -159,14 +148,6 @@ pub(crate) fn program_files() -> PathBuf {
     PathBuf::from(winrust_common::launch::program_files_dir())
 }
 
-// shortcut: Windows makes at most one restore point per 24 h and it needs System Protection on; failures are ignored.
-pub(crate) fn checkpoint() -> Result<(), String> {
-    // a stuck System Restore must not hold the whole install (#331); powershell is left to finish on its own
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(powershell("Checkpoint-Computer -Description 'Plugin Launcher' -RestorePointType MODIFY_SETTINGS")));
-    rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or_else(|_| Err("Checkpoint-Computer: > 120 s".into()))
-}
-
 // Shared by the window and the command line, so both do exactly the same thing.
 pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let p = &PLUGINS[i];
@@ -228,6 +209,8 @@ pub(crate) fn leftovers(name: &str) -> bool {
         // Task Manager is Windows' own again, but what the Speed page switched on could not be undone yet
         "rtaskmgr-win32" => return tm_dir().join("rtaskmgr-win32.exe").is_file(),
         "view-bar-spotify" => return vbs_leftovers(),
+        // its exe is gone but what the base group changed is still in force, with the undo file to take it back
+        "debloat" => return db_undo_files().iter().any(|n| n.eq_ignore_ascii_case(DB_UNDO_BASE)),
         "topbar" => bar_dir(),
         "wiztree" => wz_dir(),
         "photoview" => pv_dir(),
@@ -253,6 +236,13 @@ pub(crate) fn rollback() -> Result<String, String> {
     let note = if warnings.is_empty() { "" } else {
         log(&format!("rollback: {warnings}"));
         t!(" Есть предупреждения (см. %ProgramData%\\plugin-launcher\\install.log).", " See warnings in %ProgramData%\\plugin-launcher\\install.log.", ja: " 警告は %ProgramData%\\plugin-launcher\\install.log を参照してください。", pt: " Veja os avisos em %ProgramData%\\plugin-launcher\\install.log.", zh: " 警告请见 %ProgramData%\\plugin-launcher\\install.log。", es: " Consulta las advertencias en %ProgramData%\\plugin-launcher\\install.log.", de: " Warnungen siehe %ProgramData%\\plugin-launcher\\install.log.", fr: " Voir les avertissements dans %ProgramData%\\plugin-launcher\\install.log.", tr: " %ProgramData%\\plugin-launcher\\install.log dosyasındaki uyarıları inceleyin.", tw: " 請參閱 %ProgramData%\\plugin-launcher\\install.log 中的警告。", uk: " Див. попередження у %ProgramData%\\plugin-launcher\\install.log.")
+    };
+    // nothing is left: what the programs shared goes too, and what stays is named
+    let kept = if errs.is_empty() && !PLUGINS.iter().any(|p| (p.installed)() || leftovers(p.name)) { sweep_after_rollback() } else { vec![] };
+    let note = if kept.is_empty() { note.to_string() } else {
+        let kept = kept.join(", ");
+        log(&format!("rollback: kept {kept}"));
+        format!("{note}{}", tf!(" Оставлено: {kept}.", " Kept: {kept}.", ja: " 残したもの: {kept}。", pt: " Mantido: {kept}.", zh: " 已保留：{kept}。", es: " Se conservó: {kept}.", de: " Behalten: {kept}.", fr: " Conservé : {kept}.", tr: " Korunanlar: {kept}.", tw: " 已保留：{kept}。", ko: " 남겨 둔 항목: {kept}.", uk: " Залишено: {kept}."))
     };
     if errs.is_empty() {
         Ok(tf!("Все плагины удалены.{note}", "All plugins removed.{note}", ja: "すべてのプラグインを削除しました。{note}", pt: "Todos os plugins foram removidos.{note}", zh: "所有插件已移除。{note}", es: "Se quitaron todos los plugins.{note}", de: "Alle Plugins entfernt.{note}", fr: "Tous les composants ont été supprimés.{note}", tr: "Bütün pluginler yok edildi 💥.{note}", tw: "所有外掛程式已移除。{note}", uk: "Усі плагіни видалено.{note}"))
