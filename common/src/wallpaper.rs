@@ -38,12 +38,12 @@ fn value() -> Option<String> {
 /// The picture to show: the WallPaper value, else Explorer's own decoded copy (Spotlight, slideshow and a moved or deleted
 /// source still leave it). None = a solid colour.
 fn source() -> Option<PathBuf> {
-    let transcoded = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
+    let transcoded = crate::launch::roaming_app_data_dir().map(|a| a.join(r"Microsoft\Windows\Themes\TranscodedWallpaper"));
     value().map(PathBuf::from).into_iter().chain(transcoded).find(|p| p.is_file())
 }
 
 fn copy_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("rs-shell").join("wallpaper.bmp"))
+    crate::launch::local_app_data_dir().map(|b| b.join("rs-shell").join("wallpaper.bmp"))
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
@@ -111,7 +111,7 @@ pub fn screen_stamp(key: &str) -> (Option<PathBuf>, Option<SystemTime>) {
 
 /// The screens with a picture of their own: `monitor key<TAB>file`, one per line.
 fn screens_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\wallpaper-screens.txt"))
+    crate::launch::roaming_app_data_dir().map(|a| a.join(r"WinRust\wallpaper-screens.txt"))
 }
 
 fn parse_screens(s: &str) -> Vec<(String, PathBuf)> {
@@ -132,14 +132,13 @@ pub fn screens() -> Vec<(String, PathBuf)> {
 /// Gives the screen `key` a picture of its own; the other screens keep theirs.
 pub fn set_screen(key: &str, p: &Path) -> std::io::Result<()> {
     let f = screens_file().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::create_dir_all(f.parent().unwrap_or(&f))?;
     let list = with_screen(screens(), key, p);
-    std::fs::write(f, list.iter().map(|(k, p)| format!("{k}\t{}\n", p.display())).collect::<String>())
+    crate::secure::user_write(&f, list.iter().map(|(k, p)| format!("{k}\t{}\n", p.display())).collect::<String>().as_bytes())
 }
 
 /// Every screen shows the common picture again.
 pub fn clear_screens() -> std::io::Result<()> {
-    match screens_file().map(std::fs::remove_file) {
+    match screens_file().map(|f| crate::secure::user_remove_file(&f)) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -173,6 +172,11 @@ pub fn bmp(changed: bool) -> Option<PathBuf> {
     // the system wallpaper may be our own copy (rs-shell sets it): removing it here would delete the source
     if src.to_string_lossy().eq_ignore_ascii_case(&dst.to_string_lossy()) {
         return Some(src);
+    }
+    if crate::secure::elevated() {
+        // the copy is made by plain path (GDI+ saves to a file name) in a folder of the user's profile: not something an
+        // elevated process does. It shows a picture that is a bitmap already, or a copy made earlier.
+        return if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) { Some(src) } else { dst.is_file().then_some(dst) };
     }
     std::fs::create_dir_all(dst.parent()?).ok()?;
     if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("bmp")) {
