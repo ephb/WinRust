@@ -3,6 +3,11 @@
 #   scripts\update-plugin.ps1 rust-search|rtaskmgr-win32|topbar|rust-explorer|wiztree|photoview|rust-settings|rust-shortcuts|wintools|debloat
 # Build + copy need no admin. The update step does: from a normal shell this script asks for it via a UAC prompt (the user clicks Yes),
 # then prints the last lines of %ProgramData%\plugin-launcher\install.log (the elevated window's own output is lost).
+#
+# A limit this script cannot remove: the launcher it asks to elevate is unsigned and lies in the checkout, as do payload\ and the
+# shortcut used to start it, and every program running under your account can write there. The UAC prompt names no publisher and
+# cannot tell the exe built here from one put in its place, so answering Yes trusts everything that runs as you on this machine.
+# It is a developer's shortcut for a machine you trust, not the way to install (see Build in README.md).
 param([Parameter(Mandatory)][ValidateSet('rust-search', 'rtaskmgr-win32', 'topbar', 'rust-explorer', 'wiztree', 'photoview', 'rust-settings', 'rust-shortcuts', 'wintools', 'debloat')][string]$name)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot

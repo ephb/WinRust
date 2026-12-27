@@ -6,6 +6,11 @@
 # This script is the by-hand form of the same steps, kept so that the order is written down and checked:
 #   1. The version in Cargo.toml is already the one asked for (the bump is an ordinary reviewed commit).
 #   2. The working tree is clean and the commit is on GitHub: what is built is what the tag names, nothing else.
+#      Clean includes the files git ignores: target\ and payload\ are ignored, and cargo reuses what it finds there.
+#      So the script runs only in a tree without any ignored or untracked file (a fresh clone or worktree) and
+#      without environment variables that change how cargo or rustc build.
+#      Not checked, and to be ruled out by where this runs: the user's own cargo configuration (%CARGO_HOME%\config.toml,
+#      one in a folder above the checkout) and the installed toolchain. A release machine should hold nothing else.
 #   3. Everything is built with --locked.
 #   4. manifest.txt gets an `expires` line (the updater refuses a manifest without one, see src/update/manifest.rs)
 #      and is signed with winrust-sign. Without a key the release stops before anything is tagged.
@@ -19,6 +24,17 @@ if ($ValidDays -lt 1 -or $ValidDays -gt 90) { throw 'ValidDays must be 1..90: th
 if ((git remote get-url origin) -notmatch 'github\.com[/:]ephb/WinRust(\.git)?$') { throw 'origin is not ephb/WinRust' }
 function Clean { -not (git status --porcelain) }
 if (-not (Clean)) { throw 'the working tree has changes: commit them (through a pull request) before a release' }
+# `git status` alone does not list ignored files, and the whole build cache is ignored (.gitignore: target/, payload exes).
+# An object file or exe left there that cargo takes for up to date would be hashed into the manifest and signed.
+$left = @(git status --porcelain --ignored)
+if ($LASTEXITCODE) { throw 'git status failed' }
+if ($left) { throw "the tree holds ignored or untracked files (target\, payload\, ...): release from a fresh clone. First: $($left[0])" }
+foreach ($d in 'target', 'payload', 'plugins\rust-search\target') {
+    # an empty folder is invisible to git; a link in its place would send the build output somewhere else
+    if (Test-Path -LiteralPath "$root\$d") { throw "$d already exists: release from a fresh clone" }
+}
+$set = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|CARGO_(BUILD|PROFILE|TARGET|UNSTABLE)_.*)$' } | ForEach-Object Name)
+if ($set) { throw "unset these build overrides before a release: $($set -join ', ')" }
 # the installer shows its own version (CARGO_PKG_VERSION) and compares it with the latest release
 if ((Get-Content "$root\Cargo.toml" -Raw) -notmatch "(?m)^version = `"$([regex]::Escape($Version.TrimStart('v')))`"") {
     throw "Cargo.toml does not say version $($Version.TrimStart('v')): change it in a commit first"
