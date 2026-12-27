@@ -7,6 +7,10 @@ use std::{io, path::Path};
 /// a tenth of what is free, at most this much.
 const RESERVE: u64 = 1 << 30;
 
+/// The most files and folders one extraction makes: empty ones cost no bytes that could be counted, and millions of
+/// them fill the volume's file table all the same. Far above what a source tree or a backup holds.
+const ENTRIES: u64 = 2_000_000;
+
 pub struct Budget {
     left: u64,
     /// How many files and folders may still be made.
@@ -21,10 +25,10 @@ impl Budget {
     /// without a Cancel button. A great many empty files take as long to make as a few big ones.
     pub fn fixed(bytes: u64, entries: u64) -> Budget { Budget { left: bytes, entries, disk: false, spent: false } }
 
-    /// What the volume of `out` (a folder that need not exist yet) has free now, less the reserve. No limit when
-    /// Windows cannot tell: a full disk still ends the writing.
+    /// What the volume of `out` (a folder that need not exist yet) has free now, less the reserve, in at most `ENTRIES`
+    /// files and folders. No limit of bytes when Windows cannot tell: a full disk still ends the writing.
     pub fn for_dir(out: &Path) -> Budget {
-        Budget { left: free_space(out).map_or(u64::MAX, allowance), entries: u64::MAX, disk: true, spent: false }
+        Budget { left: free_space(out).map_or(u64::MAX, allowance), entries: ENTRIES, disk: true, spent: false }
     }
 
     /// Counts `bytes` about to be written; an error when that is more than allowed.
@@ -113,6 +117,13 @@ mod tests {
         assert!(few.take_entry().is_err() && few.spent());
         let mut any = Budget { left: 0, entries: u64::MAX, disk: true, spent: false };
         assert!((0..10_000).all(|_| any.take_entry().is_ok()));
+    }
+
+    #[test]
+    fn an_extraction_into_a_folder_makes_only_so_many_files() {
+        let mut b = Budget::for_dir(&std::env::temp_dir());
+        assert!((0..ENTRIES).all(|_| b.take_entry().is_ok()) && !b.spent());
+        assert!(b.take_entry().is_err() && b.spent(), "what was made is taken back");
     }
 
     #[test]
