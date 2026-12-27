@@ -7,6 +7,7 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
 use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCount64};
 
 mod frame;
+mod kept;
 mod thumb_rename;
 mod list_draw;
 mod overlays;
@@ -241,11 +242,12 @@ pub(crate) fn hover_amt(key: i32, on: bool) -> f32 { hv(key, on) }
 /// Press flash (1..0) of such an element.
 pub(crate) fn press_amt(key: i32) -> f32 { press_t(key) }
 
-/// `font`, kept for good: for a paint that runs on every frame. Never `DeleteObject` it.
+/// `font`, kept between frames: for a paint that runs on every frame. Never `DeleteObject` it, and do not hold it
+/// past the paint it was asked in: `kept` lets go of fonts that were not asked for in a long while.
 pub(crate) fn kept_font(px: i32, weight: i32, face: &'static str) -> isize {
-    thread_local!(static KEPT: RefCell<HashMap<(i32, i32, &'static str), isize>> = RefCell::new(HashMap::new()));
+    thread_local!(static KEPT: RefCell<kept::Kept<(i32, i32, &'static str)>> = RefCell::new(kept::Kept::new()));
     let height = sc(px); // the few sizes of the look, once per scale the window has been at
-    KEPT.with_borrow_mut(|k| *k.entry((height, weight, face)).or_insert_with(|| font_px(height, weight, face)))
+    KEPT.with_borrow_mut(|k| k.get((height, weight, face), || font_px(height, weight, face), |old| unsafe { DeleteObject(old as _); }))
 }
 
 pub fn font(px: i32, weight: i32, face: &str) -> isize {
