@@ -143,12 +143,17 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
             // a link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not
             let shown = !desk() && SHOW_HIDDEN.load(Relaxed);
             if m.as_ref().is_some_and(|m| concealed(m.file_attributes(), shown, SHOW_SYSTEM.load(Relaxed))) { continue; }
-            let m = if m.as_ref().is_none_or(|m| m.is_symlink() || (m.file_attributes() & 0x400 != 0)) {
-                fs::metadata(e.path()).ok().or(m)
-            } else {
-                m
+            // a link shows its target's size and date, when the way there stays on this computer (`links`)
+            let m = match m {
+                Some(own) if own.is_symlink() => super::links::target_metadata(d, &e.file_name()).or(Some(own)),
+                // kept elsewhere by a driver of this computer (a cloud file, a packed one): Windows knows its size
+                Some(own) if own.file_attributes() & 0x400 != 0 => fs::metadata(e.path()).ok().or(Some(own)),
+                Some(own) => Some(own),
+                None => fs::symlink_metadata(e.path()).ok(),
             };
             let name = if n == 0 { exact::show_name(&e.file_name()) } else { exact::show_name(e.path().as_os_str()) };
+            // a name a disk cannot hold, as only a server could send it: `row_path` would take it for another place
+            if n == 0 && !exact::one_name(&name) { continue; }
             rows.push(row(name, m.as_ref()));
         }
     }
