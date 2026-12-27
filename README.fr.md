@@ -1,4 +1,4 @@
-> **Fork notice (English):** this is the hardened fork ephb/WinRust, not affiliated with upstream. It is self-built from audited commit `b9cbbdd7`; auto-update, standing elevation and the store are disabled, and no binaries are published. This translation is upstream's and still describes upstream behaviour: see [About this fork](README.md#about-this-fork).
+> **À propos de ce fork.** Ceci est un fork à la sécurité renforcée ([ephb/WinRust](https://github.com/ephb/WinRust)), sans lien avec le projet WinRust d’origine. Il ne publie aucun téléchargement : il se compile à partir du code source. La mise à jour automatique est désactivée. Le [README anglais](README.md#about-this-fork) fait foi ; le reste de cette page est la traduction du projet d’origine et peut décrire son comportement.
 
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
@@ -7,10 +7,7 @@
 <p align="center"><b>Windows, sans le superflu.</b><br>La barre des tâches, l’Explorateur de fichiers, la recherche de fichiers et le Gestionnaire des tâches réécrits en Rust : natifs, compacts et rapides.</p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
-  <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
@@ -22,7 +19,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><b>Télécharger WinRust.exe</b></a> ·
   <a href="#installation">Installation</a> ·
   <a href="#composants-installés">Composants</a> ·
   <a href="#banc-dessai">Banc d’essai</a> ·
@@ -37,8 +33,6 @@
 
 > [!WARNING]
 > **À lire avant toute chose.** WinRust désactive Windows Search, masque la barre des tâches et peut désactiver Explorer comme shell. L’exécutable n’est pas signé : SmartScreen affichera un avertissement. L’installateur tente d’abord de créer un point de restauration (uniquement si la protection du système est activée, au plus un par 24 heures) ; essayez d’abord le programme sur une machine de test ou virtuelle.
->
-> Téléchargez uniquement depuis [GitHub Releases](https://github.com/HuhDept/WinRust/releases) ; `winrust.com` ne nous appartient pas.
 
 <details>
 <summary><b>Sommaire</b></summary>
@@ -92,7 +86,7 @@
 
 ## Installation
 
-1. Téléchargez `WinRust.exe` depuis la [dernière version](https://github.com/HuhDept/WinRust/releases/latest) (Windows 10/11, x64).
+1. Compilez `WinRust.exe` à partir du code source de ce dépôt (voir [Build](README.md#build) dans le README anglais ; Windows 10/11, x64). Ce fork ne publie aucun téléchargement.
 2. Exécutez-le en tant qu’administrateur.
 3. La fenêtre est un petit bureau : chaque fenêtre qui s’y trouve, ainsi que la barre des tâches, est un composant. Cliquez sur ceux que vous voulez, puis sur **Installer**. Sur un système sans WinRust, l’analyse de disque, la visionneuse de photos et Paramètres sont déjà choisis : ils ne remplacent et ne suppriment rien dans Windows. Cliquez sur un composant installé pour le supprimer. Avant de remplacer ou de supprimer quoi que ce soit dans Windows, l’installeur indique ce qui va changer et demande confirmation. L’installation respecte l’ordre requis ; l’échec ou l’omission d’un composant n’empêche pas les autres, et chaque fenêtre affiche son résultat à la fin.
 
@@ -105,11 +99,7 @@ Windows Search est facultatif : sur une version allégée de Windows (par exempl
 
 Si l’UAC demande le mot de passe **d’un autre administrateur**, les paramètres propres à l’utilisateur (éléments de démarrage, tâches planifiées, profil PowerShell, autorisations de recherche) restent associés à l’utilisateur connecté, et non à l’administrateur dont les identifiants sont saisis. Si l’installateur ne parvient pas à identifier cet utilisateur, il s’arrête avant toute modification.
 
-**Mises à jour automatiques :** après la première installation, une tâche planifiée `WinRust-update` (exécutée en tant que SYSTEM, sans demande UAC) vérifie la dernière version au démarrage puis toutes les heures lorsque vous êtes en ligne (et lance en arrière-plan la purge de la quarantaine de 30 jours de `rs-du`). Elle télécharge le nouveau `WinRust.exe` (et tout programme publié séparément avec une version), puis vérifie chaque fichier à l’aide du manifeste signé avec la clé du projet ; une version altérée ou non signée est refusée. Le nouveau `WinRust.exe` remplace ensuite les programmes installés qui diffèrent de ceux qu’il contient. Seuls les fichiers déjà installés sont remplacés. Un programme en cours d’exécution adopte la nouvelle version à son prochain démarrage (ouverture de session ou redémarrage). Journal : `%ProgramData%\plugin-launcher\install.log` (lignes `autoupdate:`). Pour désactiver cette fonction, désactivez la tâche `WinRust-update` dans le Planificateur de tâches ; **Remove WinRust** la supprime.
-
-**Builds récents de `main` :** chaque push sur `main` publie les artefacts **`WinRust`** (x64) et **`WinRust-arm64`** dans **Actions → `build`** pour tester les correctifs avant la prochaine version.
-
-**Mise à jour manuelle :** téléchargez le nouveau `WinRust.exe` depuis la page des versions, exécutez-le en tant qu’administrateur et cliquez sur **Update…** sur la première page : tous les composants installés sont cochés, décochez ceux qui doivent rester tels quels puis cliquez sur **Update**. Vos paramètres et les valeurs Windows d’origine sauvegardées sont conservés.
+**Mises à jour :** la mise à jour automatique est désactivée dans ce fork et aucune tâche de mise à jour n’est enregistrée. Pour mettre à jour, compilez un commit plus récent et exécutez le nouveau `WinRust.exe` en tant qu’administrateur.
 
 L’installateur est en anglais. Le menu déroulant de langue se trouve dans son coin : English, Русский, 日本語, Português (Brasil), 简体中文, Čeština, Español, Deutsch, Français, Türkçe, 繁體中文（台灣）, 한국어, Українська (un texte non traduit s’affiche en anglais). La même liste se trouve derrière l’engrenage de la barre (**Bar settings → Language**) et sur la page Personnalisation de rust-settings (**Interface language**). Le choix est enregistré dans `%ProgramData%\WinRust\lang.txt` (`en`, `ru`, `ja`, `pt`, `zh`, `cs`, `es`, `de`, `fr`, `tr`, `zh-TW`, `ko`, `uk`) ; tous les programmes WinRust en cours adoptent la langue en moins d’une seconde, sans redémarrage. Les fenêtres qui construisent certains textes à leur ouverture (menus ou en-têtes de colonnes, par exemple) les affichent dans la nouvelle langue la prochaine fois qu’elles sont ouvertes.
 
@@ -122,11 +112,6 @@ Certains antivirus (Kaspersky, ESET, quelques moteurs sur VirusTotal) signalent 
 - l’exe n’est pas encore signé ;
 - il transporte ses programmes dans un seul fichier et les décompresse pendant l’installation ;
 - il fait ce que doit faire un remplaçant du shell : il lance ses programmes à l’ouverture de session par des tâches planifiées, écoute les raccourcis de la touche Windows, arrête l’Explorateur et Windows Search.
-
-Pour vérifier ce que vous avez téléchargé :
-
-- `Get-FileHash WinRust.exe` doit correspondre au hachage du `manifest.txt` de la même version (signé avec la clé du projet ; la mise à jour automatique vérifie le même fichier) ;
-- tout le code source est dans ce dépôt, et la CI compile et teste chaque push.
 
 Si l’installateur indique qu’un fichier a été supprimé, c’est l’antivirus : restaurez-le depuis la quarantaine et signalez le faux positif à l’éditeur (la plupart ont un formulaire en ligne).
 
@@ -147,7 +132,7 @@ Si l’installateur indique qu’un fichier a été supprimé, c’est l’antiv
 | Module | Fonctionnalités | Modifications de Windows |
 |---|---|---|
 | **rust-search** | Recherche de fichiers sur tous les disques NTFS, Alt+Espace. Avec topbar, Win+R ouvre son mode Exécuter : historique, complétion de dossiers (Tab), Ctrl+Shift+Entrée exécute en administrateur. Win+S et Win+Q ouvrent aussi la recherche. Lignes instantanées au-dessus des fichiers : calculatrice (`2+2*2`, Entrée copie), outils et paramètres Windows par nom, `kill <nom>` termine un programme, commandes de vos mods. Le **magasin de mods** est épinglé en haut de Démarrer (ou tapez `mods`) : mods de la communauté dans le langage WinRust (raccourcis, commandes de recherche, minuteurs, réactions aux fenêtres / batterie / presse-papiers, widgets de barre, abréviations ; en bac à sable, permissions affichées avant installation), marqués **✓ Vérifié par un modérateur** lorsqu’ils sont vérifiés et signés ([créez le vôtre](mods/README.md)). Pour exclure des dossiers, listez-les dans `%APPDATA%\WinRust\search-exclude.txt`, un par ligne : `D:\Builds`, `W:` (tout le disque) ou `node_modules` (partout) ; la recherche suivante en tient compte. Pour arrêter l’indexation d’un disque, désactivez sa tâche `rs-search-<lettre>` dans le Planificateur de tâches (admin) : les réinstallations et mises à jour la gardent désactivée. Recherche dans le contenu des fichiers : `text:phrase *.rs C:\folder` (extensions et dossier facultatifs ; par défaut, votre profil utilisateur). Lit le texte brut, les PDF et les documents Office, en commençant par les fichiers récemment modifiés. Aucune indexation en arrière-plan : la première recherche lit les fichiers et peut prendre plusieurs minutes (l’antivirus analyse chacun à l’ouverture), les suivantes quelques secondes. Ce qui est mémorisé est dans `%LOCALAPPDATA%\rs-search\content.bin` (quelques centaines de Mo pour des centaines de milliers de fichiers). | Désactive le service Windows Search, bloque SearchHost.exe, masque le champ de recherche de la barre des tâches. |
-| **rtaskmgr-win32** | Gestionnaire des tâches (Ctrl+Shift+Échap l’ouvre). | `taskmgr.exe` y est redirigé (le fichier système reste intact). Installe aussi le nettoyeur **rs-du** (sa quarantaine de 30 jours est purgée en arrière-plan par la tâche horaire, et `--restore` / `--purge` sans lettre de lecteur couvrent tous les lecteurs). Les paramètres permettent aussi de désactiver la confirmation avant de terminer plusieurs processus ou une arborescence. La page **Vitesse** propose des options réversibles : profils Jeu / Travail, vidage du cache mémoire standby, blocage de Démarrer / widgets / Mobile connecté, `winget upgrade` hebdomadaire, exclusions Defender, NTFS plus rapide, hosts anti-pub, moins d’activité en arrière-plan (analyses planifiées de Defender en priorité basse comprises) et désactivation de VBS / intégrité de la mémoire (avec confirmation). **Démarrage** affiche aussi les tâches de connexion/démarrage et les services tiers ; **Ce qui ralentit** affiche DPC/interruptions, fenêtres figées, disque lent et temps de démarrage. La désinstallation rétablit tout. |
+| **rtaskmgr-win32** | Gestionnaire des tâches (Ctrl+Shift+Échap l’ouvre). | `taskmgr.exe` y est redirigé (le fichier système reste intact). Installe aussi le nettoyeur **rs-du** (`--restore` / `--purge` sans lettre de lecteur couvrent tous les lecteurs). Les paramètres permettent aussi de désactiver la confirmation avant de terminer plusieurs processus ou une arborescence. La page **Vitesse** propose des options réversibles : profils Jeu / Travail, vidage du cache mémoire standby, blocage de Démarrer / widgets / Mobile connecté, `winget upgrade` hebdomadaire, exclusions Defender, NTFS plus rapide, hosts anti-pub, moins d’activité en arrière-plan (analyses planifiées de Defender en priorité basse comprises) et désactivation de VBS / intégrité de la mémoire (avec confirmation). **Démarrage** affiche aussi les tâches de connexion/démarrage et les services tiers ; **Ce qui ralentit** affiche DPC/interruptions, fenêtres figées, disque lent et temps de démarrage. La désinstallation rétablit tout. |
 | **topbar** | Barre façon Windows 11 : fenêtres, horloge, volume, notifications contextuelles sans Explorer ; Recherche, Vue des tâches et engrenage masquables ; champ de recherche large, taille du texte, bouton de clavier tactile. Options : rangée d’applications centrée ; chaque barre n’affiche que les fenêtres de son écran ; aperçu de plusieurs fenêtres au clic ; capture de région avec PrtSc ; désactivation du survol Alt+Tab et de la bannière Store. Clic sur une notification pour en lire le texte complet ; bouton VPN dans la liste réseau. Depuis la v0.8.7 : aperçu de l'ancrage pendant le glissement, Win+flèches sans l'Explorateur, bureaux virtuels depuis le bouton Vue des tâches, listes de raccourcis des applications, un fichier déposé sur le bouton d'une application s'y ouvre, tuile VPN et mélangeur de volume dans les réglages rapides, calendrier sous la date de l'îlot, confirmation avant de verrouiller, mettre en veille ou éteindre, bouton Corbeille et widget GPU en option, taille des icônes de la zone de notification et espacement des icônes. Win+Maj+S ouvre une barre d’outils : zone, fenêtre ou plein écran, en capture ou en vidéo ; Win+Maj+R démarre et arrête l’enregistrement (MP4 avec le son de l’ordinateur et, si vous l’activez, le micro, dans `Videos\Screen Recordings`). | Masque la barre Windows. Installe aussi **reshell** (raccourcis : Win+Ctrl+1/2/3 et Win+\` changent de bureau virtuel (Win+1..9 ouvrent les boutons d’applications de la barre), Win+D affiche le bureau, Win+I ouvre Paramètres, Win+E le gestionnaire de fichiers ; restaure la barre Windows si topbar s’arrête), **rs-du**, et un bloc dans le profil PowerShell (`zoxide`, `grep`=rg, `ll`=eza, `cat`=bat ; sans effet si ces outils ne sont pas installés). Lorsque **rust-settings** est aussi installé, **Bar settings** ouvre la page **Topbar** dans les Paramètres WinRust (grille de 8 cartes, aperçus en direct, éditeur natif du menu de la barre et interrupteurs pour l’horloge et l’icône de son). Sans **rust-settings**, l’engrenage (ou **Bar settings** dans le menu contextuel) ouvre la fenêtre autonome : Thème et couleurs (style, couleurs de la barre et des fenêtres WinRust, opacité), Apparences enregistrées, Position et taille (bas / haut / gauche / droite, masquage auto, tailles), Boutons de la barre (centrés ou alignés à gauche comme Windows 10, Démarrer à l’extrême gauche, boutons affichés), Fenêtres et notifications (ancrage, mosaïque, barre sur chaque écran, Alt+Tab), Langue et Réinitialiser ; application immédiate et navigation au clavier (flèches, Entrée, Tab, Échap). Réorganisation des boutons par glisser-déposer. Démarrer regroupe les applications selon leurs dossiers (épinglées en premier) ; avec la recherche large, saisie directe et résultats superposés ; widgets CPU/mémoire ; icônes de notification propres à chaque écran ; clic milieu pendant le déplacement d’une fenêtre pour l’envoyer à l’écran suivant. |
 | **rust-explorer** | Gestionnaire de fichiers à onglets, Corbeille du bureau, WSL et OneDrive dans le volet gauche ; ouvrir dans Terminal / VS Code ; option pour ouvrir tous les dossiers dans une seule fenêtre ; copie de fichiers depuis et vers les téléphones. F11 plein écran, Ctrl+Y pour rétablir, suppression vers la Corbeille en arrière-plan, liste des partages `\\serveur`, épinglage de dossiers réseau, sauvegarde et restauration de la disposition des icônes du bureau, glisser-déposer au clic droit avec menu (confirmation pour la Corbeille et les exécutables) et invite de déverrouillage BitLocker. | Ouvre les dossiers et lecteurs ; **Explorer cesse d’être le shell** (revient automatiquement si topbar tombe en panne). Sur les nouvelles installations, ajuste les démarrages d’InventorySvc et DoSvc et le seuil de regroupement svchost lorsque leurs valeurs peuvent être sauvegardées. Copieur intégré (plusieurs fichiers à la fois sur SSD, sans tampon pour les gros fichiers, progression dans la barre d’état) ; menu contextuel **Compresser en ZIP** (tous les cœurs) / **Extraire ici** (ZIP et 7z), moteur ZIP intégré ; un `.zip` s’ouvre comme un dossier (navigation, copie, ouverture de fichiers). « Afficher dans le dossier » sélectionne le fichier (dossiers courants, y compris les éléments épinglés, même sans fenêtre ouverte) ; boutons Précédent/Suivant de la souris ; clic droit sur le bureau pour masquer ou redimensionner icônes et texte, ouvrir Affichage ou Personnalisation ; menus du bureau et des dossiers pour lancer cmd ou PowerShell comme administrateur dans ce dossier ; téléphones et appareils photo sous Appareils portables (navigation et ouverture). topbar requis. |
 | **rust-explorer-app** | Gestionnaire rust-explorer seul, à côté de la barre Windows normale (« WinRust Explorer » dans Démarrer) ; topbar non requis. | Aucun changement hormis le fichier et un raccourci. |
@@ -347,7 +332,7 @@ Nécessite Windows x64, Rust stable (1.95+) et la chaîne d’outils MSVC.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
-Résultat : `target\release\plugin-launcher.exe`, avec tous les modules intégrés. Fermez d’abord tout installateur en cours d’exécution. Tests : `cargo test --workspace` (et `cargo test` dans `plugins\rust-search`). La CI exécute la même commande à chaque push pour x64 et ARM64 (`.github/workflows/build.yml`).
+Résultat : `target\release\plugin-launcher.exe`, avec tous les modules intégrés. Fermez d’abord tout installateur en cours d’exécution. Tests : `cargo test --workspace` (et `cargo test` dans `plugins\rust-search`).
 
 | Script | Fonction |
 |---|---|
@@ -357,7 +342,6 @@ Résultat : `target\release\plugin-launcher.exe`, avec tous les modules intégr�
 | `user-mode.ps1`, `dev-update.ps1` | mode développeur : exécuter topbar, rust-explorer, rs-shell et reshell depuis `%LOCALAPPDATA%` au-dessus d’Explorer, les remplacer sans droits admin |
 | `check.ps1` | clippy et tests des trois projets ; notes pour les agents de code dans [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | benchmark de recherche et du Gestionnaire des tâches |
-| `publish.ps1`, `release.ps1` | commit et push ; publication GitHub contenant `WinRust.exe` |
 
 ### Ligne de commande
 
@@ -370,7 +354,6 @@ plugin-launcher update <plugin>|all        (réinstalle depuis payload\ dans une
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (tout supprimer)
 plugin-launcher try [minutes]            (barre pendant 15 min depuis un dossier temporaire, puis retour à l’état initial)
-plugin-launcher autoupdate               (vérification immédiate : commande exécutée par la tâche WinRust-update)
 ```
 
 Avant l’installation, exécutez `plugin-launcher install rust-explorer topbar --dry-run --json`. La commande écrit un objet JSON sur stdout avec un tableau `components`. Chaque entrée comporte un `order` (commençant à 1), un `name` et un `warning`. Par exemple, `topbar` est listé avant `rust-explorer` même si vous le nommez en second. C’est l’ordre dans lequel `install` traite les composants sélectionnés. Une installation réelle ignore ceux déjà installés. L’aperçu ne modifie ni paramètres ni fichiers, y compris la langue de l’installateur. Utilisez les deux options sans `--yes` ni `--lang`.

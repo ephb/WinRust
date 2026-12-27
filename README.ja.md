@@ -1,4 +1,4 @@
-> **Fork notice (English):** this is the hardened fork ephb/WinRust, not affiliated with upstream. It is self-built from audited commit `b9cbbdd7`; auto-update, standing elevation and the store are disabled, and no binaries are published. This translation is upstream's and still describes upstream behaviour: see [About this fork](README.md#about-this-fork).
+> **このフォークについて。** これはセキュリティを強化したフォーク ([ephb/WinRust](https://github.com/ephb/WinRust)) で、本家の WinRust プロジェクトとは関係ありません。ダウンロードは公開していません。ソースからビルドして使います。自動更新は無効です。正式な説明は[英語版 README](README.md#about-this-fork) です。このページの残りは本家の翻訳であり、本家の動作を説明している場合があります。
 
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
@@ -7,10 +7,7 @@
 <p align="center"><b>Windows を、もっと速く、もっと軽く。</b><br>タスク バー、エクスプローラー、ファイル検索、タスク マネージャーを Rust で再構築。ネイティブで小さく、速い。</p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
-  <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
@@ -22,7 +19,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><b>WinRust.exe をダウンロード</b></a> ·
   <a href="#インストール">インストール</a> ·
   <a href="#インストールされるもの">インストール内容</a> ·
   <a href="#ベンチマーク">ベンチマーク</a> ·
@@ -37,8 +33,6 @@
 
 > [!WARNING]
 > **最初にお読みください。** WinRust は Windows 検索を無効にし、タスクバーを隠し、シェルとしてのエクスプローラーを無効にすることもできます。exe にはコード署名がないため、SmartScreen が警告を表示します。インストーラーは先に復元ポイントの作成を試みます (システムの保護が有効な場合のみ、24 時間に 1 回まで)。まず予備のマシンか VM で試してください。
->
-> ダウンロードは [GitHub Releases](https://github.com/HuhDept/WinRust/releases) からのみ。`winrust.com` は当プロジェクトとは無関係です。
 
 <details>
 <summary><b>目次</b></summary>
@@ -92,7 +86,7 @@
 
 ## インストール
 
-1. [最新リリース](https://github.com/HuhDept/WinRust/releases/latest)から `WinRust.exe` をダウンロードします (Windows 10/11、x64)。
+1. このリポジトリのソースから `WinRust.exe` をビルドします (英語版 README の [Build](README.md#build) を参照。Windows 10/11、x64)。このフォークはダウンロードを公開していません。
 2. 管理者として実行します。
 3. ウィンドウは小さなデスクトップになっていて、その上の各ウィンドウとタスクバーがそれぞれコンポーネントです。欲しいものをクリックして **インストール** を押します。WinRust が入っていないシステムでは、ディスク分析、フォト ビューアー、設定が最初から選ばれています。これらは Windows のものを何も置き換えず削除もしません。インストール済みのものをクリックすると削除の対象になります。Windows の何かを置き換えたり削除したりする前に、何が変わるかを表示して確認します。正しい順序でインストールされ、失敗またはスキップされたものがあっても他は止まらず、最後に各ウィンドウに結果が表示されます。
 
@@ -105,11 +99,7 @@ Windows 検索は任意です。Windows 検索サービスのない軽量化さ�
 
 UAC が**別の管理者**のパスワードを求めた場合でも、ユーザーごとの設定 (スタートアップ項目、スケジュールされたタスク、PowerShell プロファイル、検索の権限) は、入力した管理者ではなく、サインイン中のユーザーに適用されます。インストーラーがそれを特定できない場合は、何も変更せずに停止します。
 
-**自動更新:** 初回インストール後、`WinRust-update` というスケジュールされたタスク (SYSTEM で実行、UAC の確認なし) が、起動時とオンライン時の 1 時間ごとに最新リリースを確認します (`rs-du` の 30 日隔離の削除もバックグラウンドで起動します)。新しい `WinRust.exe` (リリースが個別に添付するプログラムがあればそれも) をダウンロードし、各ファイルをプロジェクトの鍵で署名されたマニフェストと照合します (改ざんされた、または署名のないリリースは拒否)。その後、新しい `WinRust.exe` が、内蔵しているものと異なるインストール済みプログラムを置き換えます。置き換えるのはすでにインストールされているファイルだけです。実行中のプログラムは、次回の起動時 (サインインまたは再起動) に新しいバージョンに切り替わります。ログ: `%ProgramData%\plugin-launcher\install.log` (`autoupdate:` の行)。無効にするには、タスク スケジューラで `WinRust-update` タスクを無効にします。**すべて削除**でもこのタスクは削除されます。
-
-**`main` の最新ビルド:** 次のリリース前の修正を試したい場合は、**Actions → `build`** に push ごとにアップロードされる **`WinRust`** (x64) / **`WinRust-arm64`** を取得できます。
-
-**手動更新:** リリース ページから新しい `WinRust.exe` をダウンロードし、管理者として実行して、更新またはインストールするコンポーネントを選びます。既存の `rust-explorer` は、更新時には既定で選択されたままになります。設定と、保存された Windows の元の値は保持されます。
+**更新:** このフォークでは自動更新は無効で、更新用のタスクは登録されません。更新するには、新しいコミットをビルドし、できた `WinRust.exe` を管理者として実行します。
 
 インストーラーは英語で表示されます。右上の言語ドロップダウン (English、Русский、日本語、Português (Brasil)、简体中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська (訳のない文は英語))、バーの歯車 (**バーの設定 → 言語**)、rust-settings の **個人用設定** ページ (**表示言語**) のどれからでも切り替えられます。選択は `%ProgramData%\WinRust\lang.txt` (`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`) に保存され、実行中のすべての WinRust プログラムが 1 秒以内に切り替わり、再起動は不要です (メニューや列見出しなど、開いたときに作られるテキストは、次に開いたときに新しい言語になります)。
 
@@ -122,11 +112,6 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 - exe にはまだコード署名がありません。
 - プログラムを 1 つのファイルにまとめて持ち、インストール時に展開します。
 - シェルの置き換えに必要な処理を行います: タスク スケジューラでサインイン時にプログラムを起動し、Win キーのショートカットを監視し、エクスプローラーと Windows Search を停止します。
-
-ダウンロードしたファイルの確認方法:
-
-- `Get-FileHash WinRust.exe` の結果が同じリリースの `manifest.txt` のハッシュと一致すること（プロジェクトの鍵で署名され、自動更新も同じファイルを確認します）。
-- ソースはすべてこのリポジトリにあり、CI がプッシュごとにビルドとテストを行います。
 
 インストーラーがファイルの削除を報告した場合は、ウイルス対策ソフトが取り除いています。検疫から復元し、誤検出としてベンダーに報告してください（多くのベンダーに報告用のフォームがあります）。
 
@@ -147,7 +132,7 @@ UAC が**別の管理者**のパスワードを求めた場合でも、ユーザ
 | プラグイン | 得られるもの | Windows で変更されるもの |
 |---|---|---|
 | **rust-search** | すべての NTFS ドライブを対象にしたファイル検索 (Alt+Space)。topbar があれば Win+R で実行モードが開きます: 履歴、フォルダー補完 (Tab)、Ctrl+Shift+Enter で管理者として実行。Win+S と Win+Q でも検索が開きます。ファイルの上に即答の行: 電卓 (`2+2*2`、Enter でコピー)、Windows のツールと設定を名前で、`kill <名前>` でプログラムを終了、MOD のコマンド。**MOD ストア** はスタートの一番上に固定されています (または `mods` と入力): WinRust MOD 言語で書かれたコミュニティ製の MOD (ホットキー、検索コマンド、タイマー、ウィンドウ / バッテリー / クリップボードへの反応、バーのウィジェット、テキスト展開。サンドボックスで動作し、権限はインストール前に表示)。確認・署名済みのものには **✓ モデレーター確認済み** が付きます ([自分で作る](mods/README.md))。結果から除外したいフォルダーは `%APPDATA%\WinRust\search-exclude.txt` に 1 行ずつ書きます (`D:\Builds`、ドライブ全体の `W:`、任意の場所の同名項目 `node_modules`)。次の検索から反映されます。ドライブのインデックス作成を止めるには、タスク スケジューラ (管理者) で `rs-search-<文字>` タスクを無効にします (再インストールや更新でも無効のまま保たれます)。ファイル内のテキスト検索: `text:phrase *.rs C:\folder` (拡張子とフォルダーは省略可、既定はユーザープロファイル)。プレーンテキスト、PDF、Office 文書を読み、最近変更したファイルから調べます。バックグラウンドのインデックス作成はありません。最初の検索はファイルを読むため数分かかることがあり (ウイルス対策が開くたびに検査します)、以降は数秒です。覚えた内容は `%LOCALAPPDATA%\rs-search\content.bin` に保存されます (数十万ファイルで数百 MB)。 | Windows 検索サービスを無効にし、SearchHost.exe をブロックし、タスクバーの検索ボックスを隠します |
-| **rtaskmgr-win32** | タスク マネージャー (Ctrl+Shift+Esc で開きます) | `taskmgr.exe` がこちらにリダイレクトされます (システム ファイルには手を加えません)。ディスク クリーナー **rs-du** も一緒にインストールされます (30 日経過した隔離項目は毎時の更新タスクからバックグラウンドで削除され、ドライブ文字なしの `--restore` / `--purge` は全ドライブが対象です)。設定から複数プロセスやプロセス ツリー終了時の確認をオフにもできます。**速度**ページには、オプトインで元に戻せるスイッチがあります: ゲーム / 作業プロファイル (バックグラウンド サービスを停止し、ランチャーや同期アプリを終了し、再び起動。ゲーム中は CPU コアを占有するバックグラウンドのプログラムが効率モードになります)、メモリのスタンバイ キャッシュの消去 (今すぐ、または topbar の実行中に自動で)、Windows のスタート メニュー、ウィジェット、スマートフォン連携のプロセスのブロック、サードパーティの更新ツールの代わりに週 1 回の `winget upgrade`、ビルド キャッシュとゲーム ライブラリの Defender 除外、高速 NTFS (最終アクセス日時と 8.3 名なし)、広告をブロックする hosts ファイル、バックグラウンド処理の削減 (ストア アプリをバックグラウンドで実行しない、更新のピア共有なし、スタートアップの遅延なし、Defender の定期スキャンは低優先度)、仮想化ベースのセキュリティとメモリ整合性のオフ (ゲームは速くなり、カーネル保護は弱くなります。先に確認します)。**スタートアップ**には、ログオン/起動タスクとサードパーティの自動開始サービスも一覧表示され、それぞれが直近の起動をどれだけ遅くしたか (Windows 自身の起動ログ) が分かります。**遅い原因**には、ドライバーの時間 (DPC/割り込み)、ハングしたウィンドウ、遅いディスク、起動時間が表示されます。アンインストールするとすべて元に戻ります |
+| **rtaskmgr-win32** | タスク マネージャー (Ctrl+Shift+Esc で開きます) | `taskmgr.exe` がこちらにリダイレクトされます (システム ファイルには手を加えません)。ディスク クリーナー **rs-du** も一緒にインストールされます (ドライブ文字なしの `--restore` / `--purge` は全ドライブが対象です)。設定から複数プロセスやプロセス ツリー終了時の確認をオフにもできます。**速度**ページには、オプトインで元に戻せるスイッチがあります: ゲーム / 作業プロファイル (バックグラウンド サービスを停止し、ランチャーや同期アプリを終了し、再び起動。ゲーム中は CPU コアを占有するバックグラウンドのプログラムが効率モードになります)、メモリのスタンバイ キャッシュの消去 (今すぐ、または topbar の実行中に自動で)、Windows のスタート メニュー、ウィジェット、スマートフォン連携のプロセスのブロック、サードパーティの更新ツールの代わりに週 1 回の `winget upgrade`、ビルド キャッシュとゲーム ライブラリの Defender 除外、高速 NTFS (最終アクセス日時と 8.3 名なし)、広告をブロックする hosts ファイル、バックグラウンド処理の削減 (ストア アプリをバックグラウンドで実行しない、更新のピア共有なし、スタートアップの遅延なし、Defender の定期スキャンは低優先度)、仮想化ベースのセキュリティとメモリ整合性のオフ (ゲームは速くなり、カーネル保護は弱くなります。先に確認します)。**スタートアップ**には、ログオン/起動タスクとサードパーティの自動開始サービスも一覧表示され、それぞれが直近の起動をどれだけ遅くしたか (Windows 自身の起動ログ) が分かります。**遅い原因**には、ドライバーの時間 (DPC/割り込み)、ハングしたウィンドウ、遅いディスク、起動時間が表示されます。アンインストールするとすべて元に戻ります |
 | **topbar** | Windows 11 風のバー: ウィンドウ、時計、音量、メニュー。エクスプローラーなしでも通知がポップアップします。検索・タスク ビュー・歯車は非表示にでき、幅の広い検索ボックス、文字サイズ、タッチ キーボード ボタンもあります。新しいオプション: アプリを中央に配置、各モニターのバーにそのモニターのウィンドウだけを表示、複数ウィンドウはクリックでプレビュー、PrtSc で範囲を切り取り、Alt+Tab のホバー選択とストアのバナーをオフ。通知をクリックすると全文を表示し、ネットワーク一覧に VPN ボタンがあります。 v0.8.7 から: ウィンドウのドラッグ中にスナップ先を表示、Explorer なしでも Win+矢印、タスクビューボタンから仮想デスクトップ、アプリのジャンプリスト、アプリのボタンにドロップしたファイルをそのアプリで開く、クイック設定の VPN タイルと音量ミキサー、アイランドの日付からカレンダー、ロック・スリープ・シャットダウン前の確認、ごみ箱ボタンと GPU ウィジェット（任意）、トレイアイコンのサイズとアイコンの間隔。 Win+Shift+S でツールバーを表示: 範囲・ウィンドウ・全画面をスクリーンショットまたは動画で保存。Win+Shift+R で録画の開始と終了（PC の音声付き MP4、マイクも録音可能、保存先は `Videos\Screen Recordings`）。 | 標準のタスクバーを隠します。**reshell** (ホットキー: Win+Ctrl+1/2/3 と Win+\` でデスクトップを切り替え (Win+1..9 はバーのアプリ ボタンを開く)、Win+D でデスクトップを表示、Win+I で設定、Win+E でファイル マネージャーを開く。バーが落ちた場合はタスクバーを復活させます)、**rs-du**、PowerShell プロファイル内のブロック (`zoxide`、`grep`=rg、`ll`=eza、`cat`=bat。存在しなければ何もしません) も一緒にインストールされます。**rust-settings** も入っている場合、**バーの設定** は WinRust 設定内の **Topbar** ページ (8 カード構成、ライブ プレビュー、バー メニュー編集、時計と音量アイコンの表示切り替え) を開きます。**rust-settings** がない場合、歯車 (またはバーの右クリック メニューの **バーの設定**) で左にセクションが並ぶ単体の設定ウィンドウが開きます: テーマと色 (スタイル、バーと WinRust ウィンドウの任意の色、バーの不透明度)、保存した外観 (自分の外観を保存して切り替え)、位置とサイズ (下/上/左/右の端、自動的に隠す、バー・アイコン・文字のサイズ)、バーのボタン (中央、または Windows 10 のように左端、スタートを左端の角に配置、表示するボタン)、ウィンドウと通知 (吸着、並べて表示、すべてのモニターにバー、Alt+Tab)、言語、リセット。変更はすぐに反映され、キーボード (矢印、Enter、Tab、Esc) でも操作できます。アプリのボタンはドラッグで並べ替えられます。さらに: スタートはスタート メニューのフォルダーごとにアプリをまとめます (ピン留めは上、ほかのアプリも一覧に残ります)。幅の広い検索欄を有効にすると、そこに直接入力でき、結果はその上に開きます。CPU とメモリのウィジェットを内蔵。追加モニターのバーごとに表示するトレイ アイコンを選べます。ウィンドウのドラッグ中に中クリックすると次のモニターへ移動します。 |
 | **rust-explorer** | タブ付きのファイル マネージャーとデスクトップ。左ペインにごみ箱・WSL・OneDrive。「ターミナル / VS Code で開く」、すべてのフォルダーを 1 つのウィンドウで開く設定、スマートフォンとのファイルのコピーにも対応。 F11 で全画面、Ctrl+Y でやり直し、ごみ箱への削除をバックグラウンドで実行、`\\server` の共有一覧、ネットワークフォルダーのピン留め、デスクトップアイコン配置の保存と復元、右ドラッグ メニュー (ごみ箱や実行ファイルは確認あり)、ロックされたドライブの BitLocker ロック解除ダイアログ。 | フォルダーとドライブはこちらで開き、**エクスプローラーはシェルではなくなります** (topbar が失敗した場合は自動的に戻ります)。新規インストールでは、値をバックアップできる場合に、InventorySvc、DoSvc のスタートアップ設定と svchost のグループ化しきい値を調整します。独自のコピー機能 (SSD では複数ファイルを同時に、大きなファイルはバッファなし、進行状況はステータス行に表示) と、右クリックの **ZIP に圧縮** (全コア) / **ここに展開** (ZIP と 7z)、独自の ZIP エンジン。`.zip` はフォルダーのように開きます (閲覧、コピー、ファイルを開く)。他のプログラムからの「フォルダーで表示」ではファイルが選択されます (ダウンロード、ドキュメント、デスクトップ、ピクチャ、ミュージック、ビデオ、ピン留めしたフォルダーなど。ウィンドウが開いていなくても動作)。マウスの戻る/進むボタンが使えます。デスクトップを右クリックするとアイコンを隠したり、アイコンと文字のサイズを変更したり、ディスプレイ設定や個人用設定を開いたりできます。デスクトップとフォルダーのメニューからは、そのフォルダーで管理者としてコマンド プロンプトや PowerShell を開けます。スマートフォンやカメラは Portable devices に表示されます (閲覧、ファイルを開く)。topbar が必要です |
 | **rust-explorer-app** | ファイル マネージャー rust-explorer のみを、通常の Windows タスク バーと併用します (スタートの「WinRust Explorer」)。topbar は不要。 | ファイルとショートカット以外は何も変えません |
@@ -343,7 +328,7 @@ Windows x64、Rust stable (1.95+) の MSVC ツールチェーンが必要です�
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
-結果: `target\release\plugin-launcher.exe` (すべてのプラグイン入り)。先に実行中のインストーラーを閉じてください。テスト: `cargo test --workspace` (および `plugins\rust-search` での `cargo test`)。CI は push のたびに x64 と ARM64 の両方で同じ処理を実行します (`.github/workflows/build.yml`)。
+結果: `target\release\plugin-launcher.exe` (すべてのプラグイン入り)。先に実行中のインストーラーを閉じてください。テスト: `cargo test --workspace` (および `plugins\rust-search` での `cargo test`)。
 
 | スクリプト | 内容 |
 |---|---|
@@ -353,7 +338,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `user-mode.ps1`、`dev-update.ps1` | 開発者モード: topbar、rust-explorer、rs-shell、reshell を Explorer の上で `%LOCALAPPDATA%` から実行し、管理者権限なしで入れ替え |
 | `check.ps1` | 3 つのプロジェクトの clippy とテスト。コーディング エージェント向けのメモは [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | 検索とタスク マネージャーのベンチマーク |
-| `publish.ps1`、`release.ps1` | コミットと push。`WinRust.exe` 付きの GitHub リリース |
 
 ### コマンド ライン
 
@@ -365,7 +349,6 @@ plugin-launcher update <plugin>|all        (cargo の target\release ビルド�
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (すべて削除)
 plugin-launcher try [分]                 (一時フォルダーからバーを 15 分間試用し、その後すべて元どおり)
-plugin-launcher autoupdate               (今すぐ 1 回の更新確認: WinRust-update タスクが実行するもの)
 ```
 
 何も変更せずにインストール内容を確認: `plugin-launcher install <plugin>...|all --dry-run --json`。
