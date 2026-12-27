@@ -84,7 +84,7 @@ pub(super) fn taskbar_state_file() -> PathBuf {
 /// The taskbar mode (always on top / auto-hide bits) the user had before the bar hid it. It lives in a file so that
 /// `--restore` (reshell's watchdog after a crash) puts back the user's own mode, not the Windows default.
 pub(super) fn saved_taskbar_state() -> Option<usize> {
-    std::fs::read_to_string(taskbar_state_file()).ok()?.trim().parse().ok()
+    crate::trusted::read_text(taskbar_state_file(), crate::trusted::SWITCH).ok()?.trim().parse().ok()
 }
 
 pub(super) fn forget_taskbar_state() {
@@ -133,6 +133,7 @@ pub(super) unsafe fn restore_taskbar() {
     }
     show_taskbar(saved.unwrap_or(ABS_ALWAYSONTOP as usize));
     forget_taskbar_state();
+    desk_icons::give_back(); // a killed bar left the desktop icons clear of its strip
 }
 
 // explorer re-shows its taskbar on hover / restart; hide it again
