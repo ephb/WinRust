@@ -71,8 +71,8 @@ pub fn system_vars() -> Vec<(&'static str, String)> {
         ("PATHEXT", ".COM;.EXE;.BAT;.CMD".to_string()),
         ("PSModulePath", powershell_modules()),
     ]);
-    if let Some(x86) = program_files_x86_dir() {
-        // a 64-bit Windows: the 64-bit folders under their second names, and the 32-bit ones
+    if let Some(x86) = program_files_x86_dir().filter(|_| cfg!(target_pointer_width = "64")) {
+        // a 64-bit program on a 64-bit Windows: the 64-bit folders under their second names, and the 32-bit ones
         vars.extend([
             ("CommonProgramW6432", format!(r"{programs}\Common Files")),
             ("ProgramW6432", programs),
