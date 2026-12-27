@@ -1,5 +1,5 @@
 //! UI, sans, Oxid, and icon font selection and private font loading.
-use super::{Cached, GlassCfg, Style, broadcast, data_dir, glass::GLASS, glass_cfg, glass_text, parse_glass, storage::{clear_file_in, read_or_missing, write_file_in}, style};
+use super::{Cached, GlassCfg, Style, broadcast, data_dir, glass::GLASS, glass_cfg, glass_text, parse_glass, storage::{clear_file_in, read_file_or_missing_in, write_file_in}, style};
 use std::{path::{Path, PathBuf}, sync::atomic::Ordering::Relaxed};
 
 
@@ -7,10 +7,16 @@ fn font_file(name: &str) -> bool {
     PathBuf::from(crate::launch::windows_dir()).join("Fonts").join(name).is_file()
 }
 
-/// Extracts the target font face from a Windows `FontSubstitutes` value (stripping any `,charset` suffix).
+/// The longest name a font can have: LF_FACESIZE (32) UTF-16 units with the closing zero.
+const MAX_FACE: usize = 31;
+
+/// Extracts the target font face from a Windows `FontSubstitutes` value (stripping any `,charset` suffix). None for
+/// what cannot be a font's name: longer than Windows allows one, or with a control character in it. The text may come
+/// from a file every local user can write (`ui-font.txt`).
 pub(super) fn parse_font_substitute(raw: &str) -> Option<&str> {
     let face = raw.split(',').next().unwrap_or("").trim();
-    (!face.is_empty() && !face.eq_ignore_ascii_case("Segoe UI")).then_some(face)
+    let plain = face.encode_utf16().take(MAX_FACE + 1).count() <= MAX_FACE && !face.chars().any(char::is_control);
+    (plain && !face.is_empty() && !face.eq_ignore_ascii_case("Segoe UI")).then_some(face)
 }
 
 /// Custom system UI font configured by the user via `FontSubstitutes["Segoe UI"]`, if any.
@@ -31,15 +37,27 @@ pub fn custom_ui_font() -> Option<String> {
     CUSTOM_FONT.get(|t| t.and_then(|s| parse_font_substitute(s).map(str::to_string)))
 }
 
+/// How many different font names one process keeps for good. A person tries a handful; the name can also come from a
+/// file every local user may rewrite, and what is handed out as `&'static str` is never freed.
+const MAX_FACES: usize = 64;
+
+/// The name as a `&'static str`: one kept copy per distinct name, at most `MAX_FACES` of at most `MAX_FACE` units
+/// each. A name past that is not kept: the Windows font is used instead.
 fn intern_face(face: &str) -> &'static str {
     static INTERNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut list = INTERNED.lock().unwrap();
+    intern_in(&mut INTERNED.lock().unwrap_or_else(|e| e.into_inner()), face).unwrap_or("Segoe UI")
+}
+
+fn intern_in(list: &mut Vec<&'static str>, face: &str) -> Option<&'static str> {
     if let Some(&s) = list.iter().find(|&&s| s == face) {
-        return s;
+        return Some(s);
+    }
+    if list.len() >= MAX_FACES || face.encode_utf16().count() > MAX_FACE {
+        return None;
     }
     let leaked: &'static str = Box::leak(face.to_string().into_boxed_str());
     list.push(leaked);
-    leaked
+    Some(leaked)
 }
 
 pub(super) fn set_custom_ui_font_in(
@@ -50,7 +68,7 @@ pub(super) fn set_custom_ui_font_in(
 ) -> Result<(), String> {
     let clean = parse_font_substitute(face).map(str::to_string);
     // Read now, not from the cache: after a failed read that holds the defaults, and writing them would lose the Oxid settings.
-    let glass = dir.and_then(|d| read_or_missing(&d.join("glass.txt")).ok()).map(|t| parse_glass(&t));
+    let glass = dir.and_then(|d| read_file_or_missing_in(d, "glass.txt").ok()).map(|t| parse_glass(&t));
     match &clean {
         Some(name) => write_file_in(dir, "ui-font.txt", name).map_err(|e| e.to_string())?,
         None => clear_file_in(dir, "ui-font.txt").map_err(|e| e.to_string())?,
@@ -176,4 +194,38 @@ pub fn icon_face() -> &'static str {
 pub(super) fn invalidate_fonts() {
     CUSTOM_FONT.invalidate();
     *WINDOWS_FACE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_font_name_is_as_long_as_windows_allows_and_no_longer() {
+        assert_eq!(parse_font_substitute(" Inter , 204"), Some("Inter"));
+        assert_eq!(parse_font_substitute("segoe ui"), None);
+        assert_eq!(parse_font_substitute(""), None);
+        let longest = "x".repeat(MAX_FACE);
+        assert_eq!(parse_font_substitute(&longest), Some(longest.as_str()));
+        assert_eq!(parse_font_substitute(&"x".repeat(MAX_FACE + 1)), None);
+        assert_eq!(parse_font_substitute(&"x".repeat(1 << 20)), None, "a megabyte of name");
+        assert_eq!(parse_font_substitute(&"\u{1F600}".repeat(16)), None, "counted in UTF-16 units");
+        assert_eq!(parse_font_substitute(&"\u{4E2D}".repeat(MAX_FACE)).map(|f| f.chars().count()), Some(MAX_FACE));
+        assert_eq!(parse_font_substitute("Inter\u{7}Bold"), None, "a control character");
+        assert_eq!(parse_font_substitute("Inter\nBold"), None);
+    }
+
+    #[test]
+    fn only_so_many_font_names_are_kept() {
+        let mut list = Vec::new();
+        let first = intern_in(&mut list, "Face 0").unwrap();
+        assert!(std::ptr::eq(first, intern_in(&mut list, "Face 0").unwrap()), "one copy per name");
+        for i in 1..MAX_FACES {
+            assert!(intern_in(&mut list, &format!("Face {i}")).is_some());
+        }
+        assert_eq!(intern_in(&mut list, "One more"), None);
+        assert_eq!(intern_in(&mut list, "Face 7"), Some("Face 7"), "a kept name is still found");
+        assert_eq!(list.len(), MAX_FACES);
+        assert_eq!(intern_in(&mut Vec::new(), &"x".repeat(MAX_FACE + 1)), None);
+    }
 }

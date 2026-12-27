@@ -56,16 +56,29 @@ pub const BAD: u32 = rgb(255, 69, 58);
 pub fn pal() -> &'static Pal {
     let base = if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
     let Some(o) = custom_colors() else { return base };
-    // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
-    static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
+    static CACHE: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+    kept_pal(&mut CACHE.lock().unwrap_or_else(|e| e.into_inner()), base, o).unwrap_or(base)
+}
+
+/// (the style's palette, the overrides, the two put together)
+type Kept = (usize, [u32; 7], &'static Pal);
+
+/// How many palettes one process keeps for good. `pal()` has to hand out a reference, so a copy is kept per (style,
+/// overrides) and never freed. A person picks a few colour sets in a dialog; the colours can also come from a file every
+/// local user may rewrite, so the number has an end. Past it a new colour set shows the style's own colours.
+const MAX_PALS: usize = 256;
+
+fn kept_pal(kept: &mut Vec<Kept>, base: &'static Pal, o: [u32; 7]) -> Option<&'static Pal> {
     let key = base as *const Pal as usize;
-    let mut v = CACHE.lock().unwrap();
-    if let Some(e) = v.iter().find(|e| e.0 == key && e.1 == o) {
-        return e.2;
+    if let Some(e) = kept.iter().rev().find(|e| e.0 == key && e.1 == o) {
+        return Some(e.2);
+    }
+    if kept.len() >= MAX_PALS {
+        return None;
     }
     let p: &'static Pal = Box::leak(Box::new(custom_pal(base, o)));
-    v.push((key, o, p));
-    p
+    kept.push((key, o, p));
+    Some(p)
 }
 
 /// The style's palette with the user's colours on top. Lines, hover and pressed colours that were not set follow the
@@ -183,4 +196,25 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
 pub(super) fn invalidate_colors() {
     COLORS.invalidate();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_so_many_palettes_are_kept() {
+        let mut kept = Vec::new();
+        let set = |i: u32| { let mut o = [u32::MAX; 7]; o[4] = i; o };
+        let first = kept_pal(&mut kept, &PALS[0], set(0)).unwrap();
+        assert_eq!(first.accent, 0);
+        assert!(std::ptr::eq(first, kept_pal(&mut kept, &PALS[0], set(0)).unwrap()), "one copy per colour set");
+        assert!(!std::ptr::eq(first, kept_pal(&mut kept, &PALS[1], set(0)).unwrap()), "and per style");
+        for i in 1..MAX_PALS as u32 - 1 {
+            assert_eq!(kept_pal(&mut kept, &PALS[0], set(i)).unwrap().accent, i);
+        }
+        assert!(kept_pal(&mut kept, &PALS[0], set(u32::MAX - 1)).is_none(), "the next one is not kept");
+        assert!(std::ptr::eq(first, kept_pal(&mut kept, &PALS[0], set(0)).unwrap()), "a kept one is still found");
+        assert_eq!(kept.len(), MAX_PALS);
+    }
 }
