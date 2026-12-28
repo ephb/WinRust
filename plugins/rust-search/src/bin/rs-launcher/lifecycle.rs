@@ -257,7 +257,8 @@ pub(crate) unsafe fn search_text(h: HWND, seq: u64, q: String) {
             }
         };
         // matches appear as they are found: a first search over cold files can take minutes
-        let res = match content::search(&query, || QUERY_SEQ.load(SeqCst) == seq, |sofar| post(sofar.to_vec())) {
+        let files = |found: &[String]| found.iter().filter(|p| crate::common::drive_path(p)).cloned().collect::<Vec<_>>();
+        let res = match content::search(&query, || QUERY_SEQ.load(SeqCst) == seq, |sofar| post(files(sofar))).map(|found| files(&found)) {
             Some(found) if !found.is_empty() => found,
             Some(_) => vec![hint(winrust_common::t!("Ничего не найдено", "Nothing found", ja: "見つかりません", pt: "Nada encontrado", zh: "未找到任何内容", es: "No se encontró nada", de: "Nichts gefunden", fr: "Aucun résultat", tr: "Hiçbir şey bulunamadı", tw: "找不到任何內容", ko: "결과 없음", uk: "Нічого не знайдено"))],
             None => vec![hint(winrust_common::t!("Служба поиска не отвечает", "The search service does not answer", ja: "検索サービスが応答しません", pt: "O serviço de busca não responde", zh: "搜索服务无响应", es: "El servicio de búsqueda no responde", de: "Der Suchdienst antwortet nicht", fr: "Le service de recherche ne répond pas", tr: "Arama hizmeti yanıt vermiyor", tw: "搜尋服務沒有回應", ko: "검색 서비스가 응답하지 않습니다", uk: "Служба пошуку не відповідає"))],

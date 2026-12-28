@@ -15,9 +15,13 @@ const FOOT_H: i32 = 54;
 const CARD_H: i32 = 132;
 const GAP: i32 = 14;
 
+// What the worker threads found waits in these queues; the messages only say that something is there.
 const WM_APPS_DATA: u32 = WM_APP + 21;
 const WM_APPS_INSTALL_DONE: u32 = WM_APP + 22;
-const WM_APPS_CONFIRM: u32 = WM_APP + 23; // lParam = Box<Checked>: the manifest was fetched and matches the index
+const WM_APPS_CONFIRM: u32 = WM_APP + 23; // the manifest was fetched and matches the index
+static APPS_DATA: inbox::Inbox<Option<Vec<store::IndexEntry>>> = inbox::Inbox::new();
+static APPS_DONE: inbox::Inbox<String> = inbox::Inbox::new();
+static APPS_CONFIRM: inbox::Inbox<Checked> = inbox::Inbox::new();
 
 /// What the worker thread found out about a project before anything is downloaded.
 type Checked = (store::IndexEntry, Result<store::Prepared, String>);
@@ -149,20 +153,23 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             0
         }
         WM_APPS_DATA => {
-            let l = *Box::from_raw(lp as *mut Option<Vec<store::IndexEntry>>);
-            ss(|s| s.list = Some(l));
-            InvalidateRect(h, null(), 0);
+            if let Some(l) = APPS_DATA.take(h as isize).pop() {
+                ss(|s| s.list = Some(l));
+                InvalidateRect(h, null(), 0);
+            }
             0
         }
         WM_APPS_CONFIRM => {
-            let (entry, prepared) = *Box::from_raw(lp as *mut Checked);
-            confirm(h, entry, prepared);
+            for (entry, prepared) in APPS_CONFIRM.take(h as isize) {
+                confirm(h, entry, prepared);
+            }
             0
         }
         WM_APPS_INSTALL_DONE => {
-            let msg = *Box::from_raw(lp as *mut String);
-            ss(|s| { s.busy = false; s.status = msg; });
-            InvalidateRect(h, null(), 0);
+            if let Some(msg) = APPS_DONE.take(h as isize).pop() {
+                ss(|s| { s.busy = false; s.status = msg; });
+                InvalidateRect(h, null(), 0);
+            }
             0
         }
         WM_ERASEBKGND => 1,
@@ -237,8 +244,7 @@ unsafe fn load(h: HWND) {
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
     std::thread::spawn(move || {
-        let l = winrust_common::mods::store_apps_catalog();
-        unsafe { PostMessageW(hw as HWND, WM_APPS_DATA, 0, Box::into_raw(Box::new(l)) as isize) };
+        APPS_DATA.post(hw, WM_APPS_DATA, winrust_common::mods::store_apps_catalog());
     });
 }
 
@@ -262,10 +268,7 @@ unsafe fn click(h: HWND, hit: Option<Hit>) {
                 let entry = e.clone();
                 std::thread::spawn(move || {
                     let prepared = store::prepare_project(&entry);
-                    let ptr = Box::into_raw(Box::new((entry, prepared)));
-                    if unsafe { PostMessageW(hw as HWND, WM_APPS_CONFIRM, 0, ptr as isize) } == 0 {
-                        unsafe { drop(Box::from_raw(ptr)) };
-                    }
+                    APPS_CONFIRM.post(hw, WM_APPS_CONFIRM, (entry, prepared));
                 });
             }
         }

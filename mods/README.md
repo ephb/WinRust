@@ -117,7 +117,7 @@ Without a permission its functions stop the block with a clear error (a `hotkey`
 | Permission | The mod can |
 |---|---|
 | *(none)* | add its own commands to the search card, run timers, show widgets on the bar, keep its own settings / memory / log, open Settings pages, shell folders, folders and safe documents |
-| `clipboard` | read and change the clipboard |
+| `clipboard` | read and change the clipboard: every text you copy, passwords too. A copy its program marked as private (password managers do: `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory` = 0) is not handed to a mod: no `on clipboard` event, and `paste()` gives an empty text |
 | `windows` | see, switch, move and close windows |
 | `system` | read CPU, memory and battery; press the media and volume keys |
 | `search` | see everything you type into the search card |

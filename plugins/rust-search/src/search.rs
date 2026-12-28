@@ -225,6 +225,21 @@ mod hit_key_tests {
         }
     }
 
+    #[test]
+    fn every_line_of_a_reply_is_one_path_on_the_drive() {
+        let mut idx = Index::new();
+        idx.insert(5, 0, "Docs");
+        idx.insert(6, 5, "evil.txt\n\\\\server\\share\\x.lnk");
+        idx.insert(7, 5, "evil2\r\n\u{1}row.lnk");
+        idx.insert(8, 6, "evil child.lnk");
+        let replies = [render(&idx, 'C', &["evil".into()], &[]), list_files(&idx, 'C', "C:\\\u{2}lnk", &[]), list_files(&idx, 'C', "C:\\Docs\u{2}\u{2}evil", &[])];
+        for reply in replies {
+            let lines: Vec<&str> = reply.lines().filter(|l| !l.starts_with(LIST)).collect();
+            assert_eq!(lines.len(), 3, "{reply:?}");
+            assert!(lines.iter().all(|l| path_on(l, 'C') && l.starts_with("C:\\Docs\\evil")), "{reply:?}");
+        }
+    }
+
     fn lowered(name: &str, t: &str) -> (u8, u8, usize) {
         let n = name.to_lowercase();
         let stem = strip_app_ext(&n);
