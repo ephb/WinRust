@@ -52,10 +52,12 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
     if redirect.is_ok() {
         let _ = run("reg", &["delete", TM_STATE, "/f"]);
     }
-    let _ = fs::remove_file(start_lnk("Task manager"));
+    remove_start_lnk("Task manager");
     // Then what the Speed page switched on (profile, shell blocks, debloat groups): the exe undoes it, with debloat.exe
     // next to it. An exe that cannot be started is replaced by the copy in this installer.
-    let undone = match if exe.is_file() { helper_or_payload(&exe, "Task manager.exe", &["debloat.exe"], &["--undo-speed"]) } else { Helper::Done } {
+    // Asked for by what is still switched on, not by the exe being there: one an antivirus took leaves the Defender
+    // exclusions, the hosts entries and the rest in force, and the copy in this installer undoes them.
+    let undone = match if exe.is_file() || speed_pending() { helper_or_payload(&exe, "Task manager.exe", &["debloat.exe"], &["--undo-speed"]) } else { Helper::Done } {
         Helper::Done => Ok(()),
         // neither copy starts: waiting for one would keep the uninstall from ever finishing
         Helper::Broken(e) => {
@@ -80,6 +82,13 @@ pub(crate) fn tm_uninstall() -> Result<(), String> {
     r
 }
 
+/// Something the Speed page switched on is still recorded: an undo file of one of debloat's optional groups, or the
+/// saved profile (`%ProgramData%\WinRust\profile.txt`).
+fn speed_pending() -> bool {
+    db_undo_files().iter().any(|n| !n.eq_ignore_ascii_case(DB_UNDO_BASE))
+        || winrust_common::secure::Dir::open_trusted(&program_data()).and_then(|d| d.dir("WinRust", false)).and_then(|d| d.info("profile.txt")).is_ok_and(|i| !i.is_dir() && !i.is_link())
+}
+
 /// The drives with files in the disk cleaner's quarantine: it keeps a non-empty list for each drive next to its exe.
 fn quarantined() -> Vec<char> {
     ('A'..='Z').filter(|d| fs::metadata(tm_dir().join(format!("quarantine-{d}.tsv"))).is_ok_and(|m| m.len() > 0)).collect()
@@ -92,7 +101,7 @@ pub(crate) fn purge_old_quarantine() {
     if quarantined().is_empty() || !exe.is_file() {
         return;
     }
-    if let Err(e) = Command::new(&exe).arg("--purge-old").creation_flags(0x0800_0000).spawn() {
+    if let Err(e) = elevated_command(&exe).arg("--purge-old").spawn() {
         log(&format!("quarantine purge spawn: {e}"));
     }
 }

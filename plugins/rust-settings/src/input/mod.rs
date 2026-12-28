@@ -173,12 +173,23 @@ pub(super) fn ping() {
     unsafe { PostMessageW(MAIN.load(std::sync::atomic::Ordering::Relaxed) as HWND, WM_REFRESH, 0, 0) };
 }
 
+/// Texts on their way to the bottom bar. They wait here and the message only says "look": a message can come from
+/// any program on the desktop, so nothing in it is taken for an address.
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Shows `s` in the bottom bar and reads the page again (from any thread).
 pub(super) fn note(s: String) {
-    let b = Box::into_raw(Box::new(s));
-    if unsafe { PostMessageW(MAIN.load(std::sync::atomic::Ordering::Relaxed) as HWND, WM_NOTE, 0, b as isize) } == 0 {
-        drop(unsafe { Box::from_raw(b) });
-    }
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    notes.push(s);
+    let over = notes.len().saturating_sub(8); // nobody took them: the window is gone or busy, the newest are enough
+    notes.drain(..over);
+    drop(notes);
+    unsafe { PostMessageW(MAIN.load(std::sync::atomic::Ordering::Relaxed) as HWND, WM_NOTE, 0, 0) };
+}
+
+/// The newest text `note` left, for the window's WM_NOTE.
+pub(super) fn take_note() -> Option<String> {
+    std::mem::take(&mut *NOTES.lock().unwrap_or_else(|e| e.into_inner())).pop()
 }
 
 

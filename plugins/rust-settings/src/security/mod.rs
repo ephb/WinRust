@@ -152,9 +152,12 @@ pub(super) fn forget() {
 }
 
 
+mod broad;
 mod cards;
+mod confirm;
 mod defender;
 mod icons;
+mod labels;
 mod ops;
 mod paint;
 mod rows;
@@ -206,6 +209,11 @@ mod tests {
             assert_eq!(parse_op(&s(&["excl-add", bad])), None, "{bad:?}");
         }
         assert_eq!(parse_op(&s(&["excl-add", r"D:\Games\Some Game"])), Some(SecOp::AddExclusion(r"D:\Games\Some Game".into())));
+        // nor a folder nearly everything lies under, or a path that does not read on screen as it is
+        let windows = winrust_common::launch::windows_dir();
+        for wide in [windows.clone(), format!(r"{windows}\"), winrust_common::launch::program_files_dir(), winrust_common::launch::program_data_dir(), "D:\\Games\\\u{202E}exe.txt".to_string(), "D:\\Ga\u{200B}mes".to_string()] {
+            assert_eq!(parse_op(&s(&["excl-add", &wide])), None, "{wide:?}");
+        }
         // taking an exclusion away is never refused for its form
         assert_eq!(parse_op(&s(&["excl-rm", r"C:\"])), Some(SecOp::RemoveExclusion(r"C:\".into())));
         assert_eq!(parse_op(&s(&["excl-rm", r"C:\*"])), Some(SecOp::RemoveExclusion(r"C:\*".into())));

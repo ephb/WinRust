@@ -77,15 +77,13 @@ fn wt_restore() -> Result<(), String> {
     if errs.is_empty() { Ok(()) } else { Err(errs.join("; ")) }
 }
 
+/// The Start Menu shortcuts of the tools: made, or (with `remove`) taken away, each under whichever of its names it
+/// has (`wintools_links::names`). The installer does it itself, without a script (`links.rs`).
 fn wt_links(remove: bool) {
     let exe = wt_dir().join("wintools.exe");
-    let quote = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
     for (i, (ru, en, tool)) in WT_LINKS.into_iter().enumerate() {
-        let preferred = start_lnk(i18n::tables::extra(en, t!(ru, en)));
-        let names = wintools_links::names(ru, en).into_iter().map(|n| quote(&start_lnk(n))).collect::<Vec<_>>().join(",");
-        let script = format!("& {{\n{}\n}} {} '{tool}' {i} {} @({names}) ${remove}",
-            include_str!("../wintools-link.ps1"), quote(&exe), quote(&preferred));
-        soft(en, powershell(&script));
+        let preferred = i18n::tables::extra(en, t!(ru, en));
+        soft(en, start_links_sync(&wintools_links::names(ru, en), preferred, &exe, tool, i as i32, remove));
     }
 }
 

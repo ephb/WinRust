@@ -25,6 +25,9 @@ mod userdata;
 const TOOLS: [&str; 8] = ["notepad", "calc", "regedit", "events", "devices", "disks", "player", "notify"];
 
 fn main() {
+    // first, while this is the only thread: as administrator, nothing the user's environment says about where code
+    // or the system folders are reaches this program or the tools it starts
+    winrust_common::launch::clean_own_env();
     if winrust_common::secure::elevated() {
         winrust_common::secure::system_dlls_only(); // as administrator no library comes from a folder a user can write to
     }

@@ -15,6 +15,8 @@
 //! is the desktop's. Unelevated callers start executables directly (with ShellExecuteW for apps that ask UAC).
 
 mod donor;
+mod env;
+mod folders;
 mod job;
 mod known;
 mod lnk;
@@ -23,7 +25,9 @@ mod session;
 
 pub use job::leave_job;
 pub use known::known_dir;
-pub use paths::{file_command_lines, is_program, local_app_data_dir, program_data_dir, program_files_dir, program_files_x86_dir, roaming_app_data_dir, system32_dir, system_program, system_tool, syswow64_dir, windows_dir};
+pub use env::{POWERSHELL_HEAD, clean_command, clean_env, clean_own_env, loads_code, powershell_command, powershell_modules, system_vars};
+pub use folders::{local_app_data_dir, program_data_dir, program_files_dir, program_files_x86_dir, roaming_app_data_dir, system32_dir, system_drive, syswow64_dir, windows_dir};
+pub use paths::{file_command_lines, is_program, system_program, system_tool};
 pub use donor::{has_session_user_token, session_user_sid};
 pub use session::profile_dir;
 
@@ -293,7 +297,9 @@ fn shell_execute_args(file: &str, args: &str) -> bool {
 mod tests {
     use super::{
         ProgramAction, UrlAction, console_exe, exe_dir, file_command_lines, is_program, plan_program, plan_url, subsystem_at,
-        paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, line_params, script_line, shortcut_line, system32_dir, system_program_with, within, windows_dir},
+        folders::within,
+        paths::{args_cmdline, cpl_target, exe_target, explorer_select_arg, line_params, script_line, shortcut_line, system_program_with},
+        system32_dir, windows_dir,
         system_program, url,
     };
     use std::path::Path;

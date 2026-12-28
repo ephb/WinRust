@@ -123,8 +123,10 @@ pub(crate) fn db_install() -> Result<(), String> {
 pub(crate) fn db_uninstall() -> Result<(), String> {
     // An exe that cannot be started (damaged, or an antivirus holds it) is replaced by the copy in this installer: the
     // undo file is in ProgramData, not next to the exe. On failure the exe and the undo file stay, so it can be repeated.
+    // Whether there is anything to undo is told by the undo files, not by the exe: with the exe gone (an antivirus
+    // took it) the policies, services and exclusions would stay in force behind an uninstall that said it worked.
     let exe = db_dir().join("debloat.exe");
-    if exe.is_file() {
+    if exe.is_file() || !db_undo_files().is_empty() {
         // The optional groups (Defender exclusions, the weekly winget task, VBS, DNS, NTFS, background apps) are applied
         // with this exe too, and nothing could undo them once it is gone: `--all` plays every group's undo file back. While
         // the task manager is installed its Speed page owns those groups (same undo files, its own copy of the exe, undone

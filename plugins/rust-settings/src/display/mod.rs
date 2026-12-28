@@ -185,7 +185,8 @@ pub fn set_orientation(o: u32, save: bool) -> bool {
 
 /// The test run refuses a mode the driver cannot set before anything on the screen changes.
 fn change(d: &DEVMODEW, save: bool) -> bool {
-    let name = dev_ptr(&dev());
+    let dev = dev(); // kept for both calls: `name` points into it
+    let name = dev_ptr(&dev);
     unsafe {
         ChangeDisplaySettingsExW(name, d, null_mut(), CDS_TEST, null()) == DISP_CHANGE_SUCCESSFUL
             && ChangeDisplaySettingsExW(name, d, null_mut(), if save { CDS_UPDATEREGISTRY } else { CDS_FULLSCREEN }, null()) == DISP_CHANGE_SUCCESSFUL

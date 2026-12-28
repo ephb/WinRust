@@ -52,6 +52,22 @@ pub(crate) fn open_locked() -> Result<fs::File, String> {
     Ok(f)
 }
 
+/// Starts this program again with `args`, with this process's own rights, and does not wait for it. The file is held
+/// through `open_locked` from before the start until the new process exists, and what is started is the file behind
+/// that handle: by the path the program was loaded from, another file that took its name meanwhile would be started
+/// instead (the folder is the user's), elevated and with no question asked. The child's environment is put right
+/// first (`launch::clean_env`).
+pub(crate) fn start(args: &[&str]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let held = open_locked()?;
+    let now = image_path().ok_or("this installer's file cannot be named")?;
+    let mut cmd = std::process::Command::new(&now);
+    winrust_common::launch::clean_env(&mut cmd).args(args).creation_flags(0x0800_0000);
+    let started = cmd.spawn().map(|_| ()).map_err(|e| format!("{}: {e}", now.display()));
+    drop(held); // not before the new process has its image
+    started
+}
+
 /// A copy of the own exe in `dir` (a folder only administrators can write), deleted when dropped.
 pub(crate) struct Staged(PathBuf);
 

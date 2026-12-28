@@ -151,12 +151,15 @@ fn detect() -> Result<Session, String> {
     }
 }
 
-/// First thing in `main` of this elevated program. DLLs it loads by name come from System32 only, not from the folder
-/// it was started in (a Downloads folder). And WINRUST_SID as it was handed over is dropped: an elevated process gets
-/// its environment from whatever started it and from `HKCU\Environment`; `init` sets the variable again from what the
-/// session says.
+/// First thing in `main` of this elevated program, while it is the only thread. DLLs it loads by name come from
+/// System32 only, not from the folder it was started in (a Downloads folder). Its environment is put right: an
+/// elevated process gets it from whatever started it and from `HKCU\Environment`, so the variables that make a
+/// runtime load code go, and the ones that name system folders are set from Windows (`launch::clean_own_env`); what
+/// the installer starts with its own rights is cleaned once more (`elevated_command`). And WINRUST_SID as it was
+/// handed over is dropped: `init` sets the variable again from what the session says.
 pub(crate) fn secure_start() {
     winrust_common::secure::system_dlls_only();
+    winrust_common::launch::clean_own_env();
     unsafe { env::remove_var(i18n::reg::SID_ENV) };
 }
 

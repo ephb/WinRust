@@ -1,4 +1,4 @@
-use super::{HEADS, Volume, current, list_h, load};
+use super::{HEADS, Volume, current, guard, list_h, load};
 use crate::gui::*;
 use std::ptr::null;
 use windows_sys::Win32::{
@@ -48,6 +48,9 @@ pub(super) fn letter(h: HWND) {
     if v.mount.eq_ignore_ascii_case(&system) {
         return info(h, t!("Букву системного диска менять нельзя", "The system drive keeps its letter", tw: "無法變更系統磁碟機的代號", uk: "Літеру системного диска змінювати не можна", es: "La unidad del sistema conserva su letra", fr: "Le lecteur système garde sa lettre", de: "Das Systemlaufwerk behält seinen Buchstaben", tr: "Sistem sürücüsü harfini korur"));
     }
+    if v.mount.is_empty() && !v.role.changeable() {
+        return info(h, guard::refusal()); // such a partition may lose a letter it was given, never get one
+    }
     if !v.mount.is_empty() && v.mount.len() != 3 {
         return info(h, t!("Том подключён в папку, здесь его не переназначить", "The volume is mounted in a folder; it cannot be changed here", tw: "此磁碟區已掛接至資料夾，無法在此變更", uk: "Том підключено до теки, тут його не перепризначити", es: "El volumen está montado en una carpeta; no se puede cambiar aquí", fr: "Le volume est monté dans un dossier ; il ne peut pas être modifié ici", de: "Das Volume ist in einem Ordner bereitgestellt; es kann hier nicht geändert werden", tr: "Birim bir klasöre bağlı; burada değiştirilemez"));
     }
@@ -60,10 +63,16 @@ pub(super) fn letter(h: HWND) {
             _ => return info(h, t!("Эта буква занята или не подходит", "That letter is taken or not valid", tw: "此磁碟機代號已被使用或無效", uk: "Ця літера зайнята або не підходить", es: "Esa letra está ocupada o no es válida", fr: "Cette lettre est déjà prise ou n’est pas valide", de: "Dieser Buchstabe ist vergeben oder ungültig", tr: "Bu harf kullanılıyor veya geçerli değil")),
         }
     };
+    if new.is_some() && !v.role.changeable() {
+        return info(h, guard::refusal()); // said before the question below, and asked from the disk again after it
+    }
     if !v.mount.is_empty() && !confirm(h, &tf!("Программы, которые обращаются к {}, перестанут находить файлы. Продолжить?", "Programs that use {} will no longer find their files. Continue?", tw: "使用 {} 的程式將無法再找到檔案。確定要繼續嗎？", uk: "Програми, які звертаються до {}, перестануть знаходити файли. Продовжити?", es: "Los programas que usan {} dejarán de encontrar sus archivos. ¿Continuar?", fr: "Les programmes qui utilisent {} ne trouveront plus leurs fichiers. Continuer ?", de: "Programme, die {} verwenden, finden ihre Dateien nicht mehr. Fortfahren?", tr: "{} kullanan programlar dosyalarını artık bulamayacak. Devam edilsin mi?", v.mount)) {
         return;
     }
     if !v.mount.is_empty() && !still_there(h, &v) {
+        return;
+    }
+    if new.is_some() && !guard::allowed(h, &v) {
         return;
     }
     // a volume holds one letter here: free the old one first and give it back if the new one fails
@@ -96,7 +105,7 @@ pub(super) fn open(h: HWND) {
 }
 
 /// The letter of a volume that may be formatted, deleted or resized: "D:\\" that is neither the system drive
-/// nor the one holding `exe`.
+/// nor the one holding `exe`. What its partition is for is a second question: `guard::allowed`.
 pub fn destructible(mount: &str, system: &str, exe: &str) -> Option<char> {
     let m = mount_point(mount).filter(|m| mount.len() == 3 && m.eq_ignore_ascii_case(mount))?;
     let on = |path: &str| path.get(..2).is_some_and(|p| p.eq_ignore_ascii_case(&m[..2]));
@@ -105,6 +114,10 @@ pub fn destructible(mount: &str, system: &str, exe: &str) -> Option<char> {
 
 pub(super) fn target(h: HWND) -> Option<(Volume, char)> {
     let v = current(h)?;
+    if !v.role.changeable() {
+        info(h, guard::refusal());
+        return None;
+    }
     let system = system_drive();
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     match destructible(&v.mount, &system, &exe) {
@@ -114,6 +127,12 @@ pub(super) fn target(h: HWND) -> Option<(Volume, char)> {
             None
         }
     }
+}
+
+/// Asked last, straight before the change: the letter still leads to the volume that was picked, and its partition
+/// is still one that may be changed.
+fn unchanged(h: HWND, v: &Volume) -> bool {
+    still_there(h, v) && guard::allowed(h, v)
 }
 
 /// The letter still leads to the volume that was picked: after a stick is swapped, the list still shows the old one.
@@ -138,22 +157,37 @@ pub(super) fn typed_letter(h: HWND, letter: char) -> bool {
     same
 }
 
-fn powershell_program() -> String {
-    winrust_common::launch::system_program("powershell")
+/// A Storage command between the lines every one of them needs: stop at the first error and print its text.
+macro_rules! script {
+    ($($body:expr),+) => {
+        concat!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ", $($body),+, " | Out-Null } catch { [Console]::Out.Write($_.Exception.Message); exit 1 }")
+    };
 }
 
-/// One Storage command; only numbers and a checked letter ever go into it.
-pub(super) fn storage(h: HWND, command: String) {
-    use std::os::windows::process::CommandExt;
-    let script = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; try {{ {command} | Out-Null }} catch {{ [Console]::Out.Write($_.Exception.Message); exit 1 }}");
+/// The partition behind the letter, refused once more by Windows' own account of it: the one Windows runs or starts
+/// from, and the EFI, reserved and recovery types of both partition tables.
+macro_rules! picked {
+    () => {
+        "$p = Get-Partition -DriveLetter $env:WINRUST_LETTER; if ($p.IsSystem -or $p.IsBoot -or $p.GptType -in '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}','{e3c9e316-0b5c-4db8-817d-f92df00215ae}','{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -or $p.MbrType -in 39,238,239) { throw $env:WINRUST_REFUSED }; "
+    };
+}
+
+const DELETE: &str = script!(picked!(), "$p | Remove-Partition -Confirm:$false");
+const RESIZE: &str = script!(picked!(), "$p | Resize-Partition -Size ([uint64]$env:WINRUST_SIZE)");
+/// Only the partition made here is formatted. An empty size is all the free space.
+const CREATE: &str = script!("$n = [uint32]$env:WINRUST_DISK; $p = if ($env:WINRUST_SIZE) { New-Partition -DiskNumber $n -Size ([uint64]$env:WINRUST_SIZE) -AssignDriveLetter } else { New-Partition -DiskNumber $n -UseMaximumSize -AssignDriveLetter }; $p | Format-Volume -FileSystem NTFS -Confirm:$false");
+
+/// One Storage command. The script is one of the constants above; the letter, disk number and size reach it as
+/// environment variables (`vars`, every one the script reads), so nothing typed ever becomes script text.
+pub(super) fn storage(h: HWND, script: &str, vars: &[(&str, String)]) {
     // shortcut: the window waits for the command; move to a thread if a resize takes too long to sit through
-    let out = std::process::Command::new(powershell_program())
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(0x0800_0000)
-        .output();
+    let out = match winrust_common::launch::powershell_command(script) {
+        Some(mut ps) => ps.envs(vars.iter().map(|(k, v)| (*k, v.as_str()))).env("WINRUST_REFUSED", guard::refusal()).output(),
+        None => Err(std::io::ErrorKind::NotFound.into()),
+    };
     match out {
         Ok(o) if o.status.success() => {}
-        Ok(o) => info(h, &format!("{}\n\n{}", String::from_utf8_lossy(&o.stdout).trim(), t!("Возможно, нужны права администратора: меню «Действие».", "Administrator rights may be needed: see the Action menu.", tw: "可能需要系統管理員權限：請見「動作」選單。", uk: "Можливо, потрібні права адміністратора: див. меню «Дія».", es: "Pueden necesitarse derechos de administrador: consulte el menú Acción.", fr: "Les droits d’administrateur sont peut-être nécessaires : voir le menu Action.", de: "Möglicherweise sind Administratorrechte erforderlich: siehe Menü „Aktion“.", tr: "Yönetici hakları gerekebilir: Eylem menüsüne bakın."))),
+        Ok(o) => info(h, &format!("{}\n\n{}", String::from_utf8_lossy(&o.stdout).trim(), t!("Возможно, нужны права администратора: меню «Действие».", "Administrator rights may be needed: see the Action menu.", tw: "可能需要系統管理員權限：請見「動作」選單。", uk: "Можливо, потрібні права адміністратора: див. меню «Дія».", es: "Pueden necesitarse derechos de administrador: consulte el menú Acción.", fr: "Les droits d’administrateur sont peut-être nécessaires : voir le menu Action.", de: "Möglicherweise sind Administratorrechte erforderlich: siehe Menü „Aktion“.", tr: "Yönetici hakları gerekebilir: Eylem menüsüne bakın."))),
         Err(e) => info(h, &e.to_string()),
     }
     load();
@@ -161,7 +195,7 @@ pub(super) fn storage(h: HWND, command: String) {
 
 pub(super) fn format_volume(h: HWND) {
     let Some((v, c)) = target(h) else { return };
-    if !still_there(h, &v) {
+    if !unchanged(h, &v) {
         return;
     }
     // Windows' own dialog: it shows what will be lost and asks again
@@ -175,8 +209,8 @@ pub(super) fn format_volume(h: HWND) {
 pub(super) fn delete(h: HWND) {
     let Some((v, c)) = target(h) else { return };
     let what = tf!("Удалить раздел {c}: «{}» и все файлы на нём? Это не отменить.", "Delete partition {c}: '{}' and every file on it? This cannot be undone.", tw: "要刪除磁碟分割 {c}:「{}」及其上的所有檔案嗎？此操作無法復原。", uk: "Видалити розділ {c}: «{}» і всі файли на ньому? Цю дію не можна скасувати.", es: "¿Eliminar la partición {c}: «{}» y todos sus archivos? Esto no se puede deshacer.", fr: "Supprimer la partition {c}: « {} » et tous ses fichiers ? Cette action est irréversible.", de: "Partition {c}: „{}“ mit allen Dateien darauf löschen? Das lässt sich nicht rückgängig machen.", tr: "{c}: \"{}\" bölümü ve içindeki tüm dosyalar silinsin mi? Bu işlem geri alınamaz.", v.label);
-    if confirm(h, &what) && typed_letter(h, c) && still_there(h, &v) {
-        storage(h, format!("Remove-Partition -DriveLetter {c} -Confirm:$false"));
+    if confirm(h, &what) && typed_letter(h, c) && unchanged(h, &v) {
+        storage(h, DELETE, &[("WINRUST_LETTER", c.to_string())]);
     }
 }
 
@@ -191,66 +225,48 @@ pub(super) fn resize(h: HWND) {
     let Some(s) = prompt(h, &tf!("Новый размер {c}: в гигабайтах", "New size of {c}: in gigabytes", tw: "{c}: 的新大小 (GB)", uk: "Новий розмір {c}: у гігабайтах", es: "Nuevo tamaño de {c}: en gigabytes", fr: "Nouvelle taille de {c}: en gigaoctets", de: "Neue Größe von {c}: in Gigabyte", tr: "{c}: için gigabayt olarak yeni boyut"), "") else { return };
     let Some(bytes) = gigabytes(&s) else { return info(h, t!("Это не размер", "That is not a size", tw: "這不是有效的大小", uk: "Це не розмір", es: "Ese no es un tamaño", fr: "Ce n’est pas une taille", de: "Das ist keine Größe", tr: "Bu bir boyut değil")) };
     let what = tf!("Изменить размер {c}: на {s} ГБ?", "Resize {c}: to {s} GB?", tw: "要將 {c}: 調整大小為 {s} GB 嗎？", uk: "Змінити розмір {c}: на {s} ГБ?", es: "¿Cambiar {c}: a {s} GB?", fr: "Redimensionner {c}: à {s} Go ?", de: "{c}: auf {s} GB ändern?", tr: "{c}: boyutu {s} GB yapılsın mı?");
-    if confirm(h, &what) && typed_letter(h, c) && still_there(h, &v) {
-        storage(h, format!("Resize-Partition -DriveLetter {c} -Size {bytes}"));
+    if confirm(h, &what) && typed_letter(h, c) && unchanged(h, &v) {
+        storage(h, RESIZE, &[("WINRUST_LETTER", c.to_string()), ("WINRUST_SIZE", bytes.to_string())]);
     }
 }
 
 /// A new NTFS volume in the free space of the selected disk; nothing existing is touched.
 pub(super) fn create(h: HWND) {
     let row = selected(list_h());
-    let Some(n) = HEADS.with_borrow(|v| v.iter().find(|d| Some(d.0) == row).map(|d| d.1)) else {
+    let Some((n, seen)) = HEADS.with_borrow(|v| v.iter().find(|d| Some(d.0) == row).map(|d| (d.1, d.2))) else {
         return info(h, t!("Выберите строку диска", "Select a disk line", tw: "請選擇磁碟列", uk: "Виберіть рядок диска", es: "Seleccione una línea de disco", fr: "Sélectionnez la ligne d’un disque", de: "Wählen Sie die Zeile eines Datenträgers aus", tr: "Bir disk satırı seç"));
     };
     let Some(s) = prompt(h, t!("Размер в гигабайтах (пусто — всё свободное)", "Size in gigabytes (empty = all free space)", tw: "大小 (GB，留空代表使用全部可用空間)", uk: "Розмір у гігабайтах (порожньо — усе вільне)", es: "Tamaño en gigabytes (vacío = todo el espacio libre)", fr: "Taille en gigaoctets (vide = tout l’espace libre)", de: "Größe in Gigabyte (leer = gesamter freier Platz)", tr: "Gigabayt olarak boyut (boş = tüm boş alan)"), "") else { return };
     let size = if s.trim().is_empty() {
-        "-UseMaximumSize".to_string()
+        String::new()
     } else {
         match gigabytes(&s) {
-            Some(b) => format!("-Size {b}"),
+            Some(b) => b.to_string(),
             None => return info(h, t!("Это не размер", "That is not a size", tw: "這不是有效的大小", uk: "Це не розмір", es: "Ese no es un tamaño", fr: "Ce n’est pas une taille", de: "Das ist keine Größe", tr: "Bu bir boyut değil")),
         }
     };
     if confirm(h, &tf!("Создать новый том NTFS на диске {n}?", "Create a new NTFS volume on disk {n}?", tw: "要在磁碟 {n} 上建立新的 NTFS 磁碟區嗎？", uk: "Створити новий том NTFS на диску {n}?", es: "¿Crear un nuevo volumen NTFS en el disco {n}?", fr: "Créer un nouveau volume NTFS sur le disque {n} ?", de: "Ein neues NTFS-Volume auf Datenträger {n} erstellen?", tr: "{n} numaralı diskte yeni bir NTFS birimi oluşturulsun mu?")) {
-        // only the partition made here is formatted
-        storage(h, format!("New-Partition -DiskNumber {n} {size} -AssignDriveLetter | Format-Volume -FileSystem NTFS -Confirm:$false"));
+        // the prompts stood open for a while: a disk that was swapped since has the same number
+        if !guard::same_disk(n, seen) {
+            info(h, &tf!("Диск {} сменился, список обновлён. Ничего не изменено.", "Drive {} has changed, the list was refreshed. Nothing was done.", tw: "磁碟機 {} 已變更，清單已重新整理。未進行任何修改。", uk: "Диск {} змінився, список оновлено. Нічого не змінено.", es: "La unidad {} ha cambiado, se actualizó la lista. No se hizo nada.", fr: "Le lecteur {} a changé, la liste a été actualisée. Rien n’a été fait.", de: "Laufwerk {} hat sich geändert, die Liste wurde aktualisiert. Es wurde nichts getan.", tr: "{} sürücüsü değişti, liste yenilendi. Hiçbir işlem yapılmadı.", n));
+            return load();
+        }
+        storage(h, CREATE, &[("WINRUST_DISK", n.to_string()), ("WINRUST_SIZE", size)]);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<std::ffi::OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, val: &str) -> Self {
-            let old = std::env::var_os(key);
-            unsafe { std::env::set_var(key, val) };
-            Self { key, old }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.old {
-                Some(v) => unsafe { std::env::set_var(self.key, v) },
-                None => unsafe { std::env::remove_var(self.key) },
-            }
-        }
-    }
+    use super::{CREATE, DELETE, RESIZE};
 
     #[test]
-    fn powershell_program_ignores_system_root_env() {
-        let bogus = r"C:\winrust-bogus-systemroot";
-        let _guard = EnvGuard::set("SystemRoot", bogus);
-        let p = powershell_program();
-        assert!(!p.to_ascii_lowercase().starts_with(&bogus.to_ascii_lowercase()), "{p}");
-        assert!(p.to_ascii_lowercase().ends_with(r"\system32\windowspowershell\v1.0\powershell.exe"), "{p}");
-        assert!(std::path::Path::new(&p).is_file(), "{p}");
+    fn scripts_are_constant_and_read_their_values_from_the_environment() {
+        for (script, reads) in [(DELETE, vec!["WINRUST_LETTER", "WINRUST_REFUSED"]), (RESIZE, vec!["WINRUST_LETTER", "WINRUST_SIZE", "WINRUST_REFUSED"]), (CREATE, vec!["WINRUST_DISK", "WINRUST_SIZE"])] {
+            assert!(script.starts_with("$ErrorActionPreference='Stop';") && script.ends_with("exit 1 }"), "{script}");
+            let read: Vec<&str> = script.split("$env:").skip(1).map(|s| s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap()).collect();
+            assert!(reads.iter().all(|r| read.contains(r)) && read.iter().all(|r| reads.contains(r)), "{read:?}");
+        }
+        // a partition is looked at again before it is removed or resized
+        assert!(DELETE.find("throw") < DELETE.find("Remove-Partition") && RESIZE.find("throw") < RESIZE.find("Resize-Partition"));
     }
 }
-
