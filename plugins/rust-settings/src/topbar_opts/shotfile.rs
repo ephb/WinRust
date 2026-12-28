@@ -31,7 +31,7 @@ fn ansi(data: &[u8]) -> String {
 /// The value of the `url` line the bar uses: the key in lower case only, `#` lines skipped, the last one wins.
 pub(super) fn url(text: &str) -> String {
     let lines = text.lines().map(|l| l.trim_start_matches('\u{feff}').trim()).filter(|l| !l.starts_with('#'));
-    lines.filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "url").next_back().map(|(_, v)| v.trim().to_string()).unwrap_or_default()
+    lines.filter_map(|l| l.split_once('=')).rfind(|(k, _)| k.trim() == "url").map(|(_, v)| v.trim().to_string()).unwrap_or_default()
 }
 
 /// The computer an upload to `url` goes to, with its port when one is named. None for an address the bar refuses

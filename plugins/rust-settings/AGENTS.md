@@ -25,7 +25,7 @@ documented Win32 or WinRT calls only: no `reg.exe`, no shell, no strings run as 
 | `netdata.rs` | the Network page's data, read in a thread (`WM_NET`) |
 | `net.rs`, `wifi/` (`mod`, `profile`), `hotspot.rs`, `bt/` (`mod`, `device`) | adapters, WLAN API and XML profiles, mobile hotspot, Bluetooth radios/pairing/audio |
 | `power.rs`, `power_mode.rs`, `disk.rs` | battery, power plan, lid/timeout actions; power mode row; drive info and free space |
-| `security/` (`mod`, `ops`, `wmi`, `defender`, `status`, `cards`, `icons`, `paint`, `rows`), `wu.rs` | Security Center, WMI/Defender CLI, security page cards/painting/rows; Windows Update Agent |
+| `security/` (`mod`, `ops`, `wmi`, `defender`, `status`, `cards`, `icons`, `paint`, `rows`, `labels`, `confirm`, `broad`), `wu.rs` | Security Center, WMI/Defender CLI, security page cards/painting/rows; the question the elevated `--sec` helper asks before it lowers a protection (`confirm`) and the folders it never excludes (`broad`); Windows Update Agent |
 | `wall/` (`mod`, `link`, `address`, `download`, `image`) | a solid color as the wallpaper and keeping a picture as the wallpaper; the rows for wallpaper sites and a copied link; which addresses may be opened; the download (WinINet); whether the picture is complete |
 | `backdrop.rs` | the desktop picture, on every display or on one |
 | `live/` (`mod`, `engine`) | local video wallpapers and Wallpaper Engine Workshop integration (played by `plugins/rs-wallpaper`) |

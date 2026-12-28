@@ -20,7 +20,7 @@ every permission change to a text file with the key's old descriptor: keep that.
 | `calc/` | standard, scientific, programmer, converter (`mod.rs`, `eval.rs`, `keys.rs`: what the buttons type, `num.rs`: whole numbers kept exact, `ui.rs`) |
 | `regedit/`, `regsearch.rs`, `regperm.rs` | registry editor (`mod.rs`, `ops.rs`, `value.rs`, `multi.rs`, `address.rs`: the path field, `context.rs`: the right-click menu), search, permissions |
 | `events.rs`, `events/copy.rs`, `events/message.rs` | event log viewer, an event on the clipboard and the right-click menu, the publisher's text of an event |
-| `devices.rs`, `devices/menu.rs`, `disks/` | Device Manager and its right-click menu, Disk Management (`disks/mod.rs`, `disks/ops.rs`, the picture in `disks/map.rs`) |
+| `devices.rs`, `devices/menu.rs`, `disks/` | Device Manager and its right-click menu, Disk Management (`disks/mod.rs`, `disks/ops.rs`, `disks/guard.rs`: the partitions that are never changed, the picture in `disks/map.rs`) |
 | `player/` | audio and video through Media Foundation (MFPlay): `mod.rs`, `gdip.rs`, `icons.rs`, `layout.rs`, `media.rs`, `paint.rs`, `playlist.rs`, `state.rs`, `wndproc.rs` |
 | `notify/` | `notify <title> <text> [--open <file or link>]` card and history (`mod.rs`, `centre.rs`, `history.rs`, `toast.rs`) |
 | `redirect.rs` | standing in for Windows programs (IFEO) |
