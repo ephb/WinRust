@@ -38,6 +38,24 @@ pub fn decode(b: &[u8]) -> Option<Vec<(u64, u64)>> {
     Some(runs)
 }
 
+/// The runs of the record table lie on a volume of `total` clusters the way a real table does: each one inside the
+/// volume, no cluster in two of them, and the table no longer (`valid_len` bytes, clusters of `cluster` bytes) than
+/// the volume. A list that names the same clusters over and over would have the same records read again under new
+/// numbers, each one kept: memory without end from a volume of any size. Sparse runs (lcn 0) take no clusters.
+pub(crate) fn fits_volume(runs: &[(u64, u64)], total: u64, cluster: u64, valid_len: u64) -> bool {
+    let mut real: Vec<(u64, u64)> = runs.iter().copied().filter(|&(lcn, clusters)| lcn != 0 && clusters != 0).collect();
+    real.sort_unstable();
+    let mut end = 0u64; // first cluster after the runs seen so far
+    for (lcn, clusters) in real {
+        let Some(next) = lcn.checked_add(clusters) else { return false };
+        if lcn < end || next > total {
+            return false;
+        }
+        end = next;
+    }
+    total.checked_mul(cluster).is_some_and(|bytes| valid_len <= bytes)
+}
+
 /// Room to reserve for the record table before the first record is read. The table's length is what the volume says of
 /// itself (a crafted one may say anything): it is a hint, never an amount of memory to commit up front.
 pub(crate) fn reserve(valid_len: u64, record_size: usize) -> usize {
@@ -118,6 +136,24 @@ mod tests {
         // LCN 5, sparse run of 4 (on == 0), then delta +2 -> LCN 7
         let b = [0x11, 0x02, 0x05, 0x01, 0x04, 0x11, 0x01, 0x02, 0x00];
         assert_eq!(decode(&b), Some(vec![(5, 2), (0, 4), (7, 1)]));
+    }
+
+    #[test]
+    fn a_table_lies_inside_its_volume_and_names_no_cluster_twice() {
+        let fits = |runs: &[(u64, u64)]| fits_volume(runs, 1000, 4096, 100 * 4096);
+        assert!(fits(&[(10, 20), (0, 500), (40, 60), (30, 10)]), "fragments in any order, a sparse run between");
+        assert!(fits(&[(990, 10)]), "up to the last cluster");
+        assert!(!fits(&[(990, 11)]), "past the end of the volume");
+        assert!(!fits(&[(10, 20), (29, 5)]), "the last cluster of one run again");
+        assert!(!fits(&[(10, 20), (10, 20)]), "the same run twice");
+        assert!(!fits(&[(40, 60), (10, 31)]), "overlapping, the later one first on the disk");
+        assert!(!fits(&[(u64::MAX, 2)]));
+        assert!(!fits(&[(5, u64::MAX)]));
+        assert!(fits(&[(0, u64::MAX)]), "a sparse run names no cluster; the table's length bounds it");
+        assert!(fits_volume(&[(1, 1)], 1000, 4096, 1000 * 4096));
+        assert!(!fits_volume(&[(1, 1)], 1000, 4096, 1000 * 4096 + 1), "a table longer than the volume");
+        assert!(!fits_volume(&[(1, 1)], u64::MAX, 4096, 1), "a volume size that cannot be");
+        assert!(!fits_volume(&[(1, 1)], 0, 4096, 1));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Owners and permissions of files, read and set through the open handle (no path is resolved again, and nothing is
 //! propagated into a tree behind the caller's back).
 
-use super::{Dir, dir::read_all, nt::{self, Handle}, token::sid_text};
+use super::{Dir, nt::{self, Handle}, raw::read_all, token::sid_text};
 use std::{ffi::c_void, io, path::Path};
 use windows_sys::Win32::{
     Foundation::LocalFree,
@@ -42,16 +42,22 @@ pub(crate) enum Kind {
 
 /// The SDDL of a protected (nothing inherited from above) permission list: SYSTEM and Administrators full control;
 /// Users read when `users_read`, read and write for a shared file. With `owner` the owner becomes Administrators.
+///
+/// "Write" for a shared file is its bytes only (`SHARED_WRITE`): not its attributes or extended attributes, which no
+/// settings program touches and which Windows asks for before it gives a file a second name (a hard link).
 pub(crate) fn sddl(kind: Kind, users_read: bool, owner: bool) -> String {
     let inherit = if kind == Kind::Dir { "OICI" } else { "" };
     let users = match kind {
-        Kind::SharedFile => "(A;;0x12019f;;;BU)".to_string(),                     // FILE_GENERIC_READ | FILE_GENERIC_WRITE
+        Kind::SharedFile => format!("(A;;{SHARED_WRITE:#x};;;BU)"),
         Kind::Dir if users_read => format!("(A;{inherit};0x1200a9;;;BU)"),         // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
         Kind::File if users_read => "(A;;0x120089;;;BU)".to_string(),              // FILE_GENERIC_READ
         _ => String::new(),
     };
     format!("{}D:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA){users}", if owner { "O:BA" } else { "" })
 }
+
+/// FILE_GENERIC_READ with FILE_WRITE_DATA and FILE_APPEND_DATA.
+const SHARED_WRITE: u32 = 0x120089 | 0x2 | 0x4;
 
 #[cfg(test)]
 pub(crate) fn descriptor(kind: Kind, users_read: bool, owner: bool) -> io::Result<Sd> {
@@ -190,9 +196,11 @@ mod tests {
         assert_eq!(sddl(Kind::File, true, false), "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120089;;;BU)");
         assert_eq!(sddl(Kind::File, false, true), "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)");
         // a shared file is writable by users whether or not the folder lets them read the rest
-        assert_eq!(sddl(Kind::SharedFile, false, false), "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019f;;;BU)");
+        assert_eq!(sddl(Kind::SharedFile, false, false), "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12008f;;;BU)");
+        // ... and neither the attributes (0x100) nor the extended attributes (0x10) of a shared file are the users' to write
+        assert_eq!(SHARED_WRITE & 0x110, 0);
         // none of the user entries carries delete (0x10000), WRITE_DAC (0x40000) or WRITE_OWNER (0x80000)
-        for mask in [0x12019fu32, 0x1200a9, 0x120089] {
+        for mask in [SHARED_WRITE, 0x1200a9, 0x120089] {
             assert_eq!(mask & 0x000D_0000, 0);
         }
         for kind in [Kind::Dir, Kind::File, Kind::SharedFile] {

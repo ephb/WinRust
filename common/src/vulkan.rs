@@ -23,13 +23,32 @@ pub fn crashed() -> bool {
             unsafe { SetUnhandledExceptionFilter(Some(on_crash)) };
         }
     }
-    std::fs::read(note).ok().and_then(|b| driver_in(&b)).is_some_and(|f| f.exists())
+    read_note(&note).and_then(|b| driver_in(&b)).is_some_and(|f| f.exists())
 }
 
-/// The driver a note names: its path in UTF-16.
+/// As long as the path `on_crash` can write: 1024 UTF-16 units.
+const MAX_NOTE: u64 = 2048;
+
+/// The note's bytes; None for a longer file. The note lies in the user's profile: an elevated process reads it
+/// without following a link (`secure::read`).
+fn read_note(note: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if crate::secure::elevated() {
+        return crate::secure::read(note, MAX_NOTE).ok();
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(note).ok()?.take(MAX_NOTE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_NOTE).then_some(bytes)
+}
+
+/// The driver a note names: its path in UTF-16. Only a full path on a local drive (`C:\...`) is a driver's: anything
+/// else is not looked up (a share would be asked over the network, a device path opened).
 fn driver_in(note: &[u8]) -> Option<PathBuf> {
     let units: Vec<u16> = note.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    String::from_utf16(&units).ok().filter(|s| !s.is_empty()).map(PathBuf::from)
+    let path = String::from_utf16(&units).ok()?;
+    let b = path.as_bytes();
+    let local = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !path.chars().any(|c| c.is_control() || "/*?\"<>|".contains(c)) && !path[2..].contains(':');
+    local.then(|| PathBuf::from(path))
 }
 
 unsafe extern "system" fn on_crash(info: *const EXCEPTION_POINTERS) -> i32 {
@@ -71,6 +90,10 @@ mod tests {
         let note: Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(driver_in(&note), Some(PathBuf::from(path)));
         assert_eq!(driver_in(b""), None);
+        let odd = |p: &str| driver_in(&p.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        for p in [r"\\server\share\igvk64.dll", r"\\?\C:\Windows\igvk64.dll", r"\\.\pipe\x", r"igvk64.dll", r"C:igvk64.dll", r"C:\a\b.dll:stream", "C:\\a\0b.dll", r"C:/Windows/igvk64.dll", r"C:\"] {
+            assert_eq!(odd(p), None, "{p:?}");
+        }
         assert_eq!(driver_in(&[0x00, 0xD8]), None, "half a character");
     }
 

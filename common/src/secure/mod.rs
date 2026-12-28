@@ -19,12 +19,15 @@
 
 mod acl;
 mod dir;
+mod raw;
 mod nt;
+mod ntpath;
 mod shared;
 mod token;
 
 pub use acl::{admin_owned, read_admin_owned};
-pub use dir::{Dir, Entry};
+pub use dir::Dir;
+pub use raw::Entry;
 pub use nt::Info;
 pub use shared::MachineDir;
 pub use token::{INTEGRITY_HIGH, INTEGRITY_MEDIUM, elevated, integrity_level, is_system, user_sid};
@@ -143,5 +146,7 @@ pub fn user_remove_file(path: &Path) -> io::Result<()> {
     if elevated() { remove_file(path) } else { std::fs::remove_file(path) }
 }
 
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod tests;

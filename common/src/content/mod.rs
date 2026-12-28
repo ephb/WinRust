@@ -144,7 +144,7 @@ fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> 
         while alive() && hit_count.load(Relaxed) < LIMIT {
             let i = next.fetch_add(1, Relaxed);
             let Some(f) = files.get(i) else { break };
-            let matched = file_matches(f, phrase, cache);
+            let matched = file_matches(f, phrase, cache, &alive);
             // Indices are assigned in order. After LIMIT matches, no unassigned file
             // can rank ahead of all of them, but earlier reads must still finish.
             if matched {
@@ -167,12 +167,14 @@ fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> 
     ordered.into_inner().unwrap_or_else(|e| e.into_inner()).2
 }
 
-fn file_matches(f: &File, phrase: &str, cache: &Mutex<Cache>) -> bool {
+/// `alive` reaches into the reading of one file: a large document, or one made to take long, does not keep a search
+/// that was typed past (and with it every thread of this one) busy until it is through.
+fn file_matches(f: &File, phrase: &str, cache: &Mutex<Cache>, alive: &dyn Fn() -> bool) -> bool {
     let known = f.stamp.and_then(|s| cache.lock().unwrap_or_else(|e| e.into_inner()).may_hold(f.path, s, phrase));
     if known == Some(false) {
         return false;
     }
-    let Some(text) = extract::text(f.path) else { return false };
+    let Some(text) = extract::text_while(f.path, alive) else { return false };
     if known.is_none() {
         if let Some(s) = f.stamp {
             let bloom = bloom(&text);

@@ -200,6 +200,8 @@ fn scan_mft(drive: char) -> Result<HashMap<u32, Rec>, String> {
     // the ioctl already hands back a record with the fixups undone (raw reads below do not)
     let runs = data_runs(&rec0).ok_or_else(|| t!("в записи $MFT нет потоков $DATA", "no $DATA runs in the $MFT record", ja: "$MFT レコードに $DATA のランがありません", pt: "não há runs $DATA no registro $MFT", zh: "$MFT 记录里没有 $DATA 数据运行", es: "el registro de $MFT no tiene tramos de $DATA", de: "keine $DATA-Läufe im $MFT-Eintrag", tr: "$MFT kaydında $DATA akışı yok", tw: "$MFT 記錄中沒有 $DATA 資料區段", uk: "у записі $MFT немає потоків $DATA").to_string())?;
     if vd.MftValidDataLength <= 0 { return Err(t!("размер таблицы MFT равен нулю", "the MFT valid data length is zero", tw: "MFT 有效資料長度為零", uk: "розмір таблиці MFT дорівнює нулю", es: "la longitud de datos válidos de la MFT es cero").to_string()); }
+    let off_volume = || t!("смещение фрагмента MFT выходит за пределы допустимого диапазона", "MFT data run byte offset overflow", ja: "MFT データランのバイトオフセットがオーバーフローしました", pt: "estouro no deslocamento de bytes do trecho de dados da MFT", zh: "MFT 数据运行的字节偏移溢出", cs: "přetečení bajtového posunu úseku dat MFT", es: "desbordamiento del desplazamiento de bytes del tramo de datos de la MFT", de: "Byte-Offset-Überlauf im MFT-Datenlauf", fr: "dépassement du décalage d’octets d’un segment de données MFT", tr: "MFT veri akışı bayt konumu taşması", tw: "MFT 資料區段的位元組位移溢位", ko: "MFT 데이터 런의 바이트 오프셋이 오버플로되었습니다", uk: "зміщення фрагмента MFT виходить за межі допустимого діапазону").to_string(); // also for a table that cannot lie on this volume the way it claims
+    if !crate::mft_runs::fits_volume(&runs, vd.TotalClusters.max(0) as u64, cl, vd.MftValidDataLength as u64) { return Err(off_volume()); }
     let mut left = vd.MftValidDataLength as u64; // bytes of the table still to read
     let mut recs = HashMap::with_capacity(crate::mft_runs::reserve(left, rs));
     let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
@@ -208,7 +210,7 @@ fn scan_mft(drive: char) -> Result<HashMap<u32, Rec>, String> {
         let mut len = clusters.saturating_mul(cl).min(left);
         left -= len;
         if lcn == 0 { match crate::mft_runs::advance(idx, len / rs as u64) { Some(n) => idx = n, None => break 'runs }; continue; } // sparse hole
-        let mut pos = run_byte_offset(lcn, cl, len).ok_or_else(|| t!("смещение фрагмента MFT выходит за пределы допустимого диапазона", "MFT data run byte offset overflow", ja: "MFT データランのバイトオフセットがオーバーフローしました", pt: "estouro no deslocamento de bytes do trecho de dados da MFT", zh: "MFT 数据运行的字节偏移溢出", cs: "přetečení bajtového posunu úseku dat MFT", es: "desbordamiento del desplazamiento de bytes del tramo de datos de la MFT", de: "Byte-Offset-Überlauf im MFT-Datenlauf", fr: "dépassement du décalage d’octets d’un segment de données MFT", tr: "MFT veri akışı bayt konumu taşması", tw: "MFT 資料區段的位元組位移溢位", ko: "MFT 데이터 런의 바이트 오프셋이 오버플로되었습니다", uk: "зміщення фрагмента MFT виходить за межі допустимого діапазону").to_string())?;
+        let mut pos = run_byte_offset(lcn, cl, len).ok_or_else(off_volume)?;
         while len > 0 {
             let want = len.min(buf.len() as u64) as usize;
             let mut got = 0u32;
@@ -234,9 +236,7 @@ pub fn scan_detailed(drive: char) -> Result<ScanResult, String> {
     scan_mft(drive).map(|recs| ScanResult { recs, issues: Vec::new() })
 }
 
-pub fn scan(drive: char) -> Result<HashMap<u32, Rec>, String> {
-    scan_detailed(drive).map(|r| r.recs)
-}
+pub fn scan(drive: char) -> Result<HashMap<u32, Rec>, String> { scan_detailed(drive).map(|r| r.recs) }
 
 pub fn path_of(recs: &HashMap<u32, Rec>, mut id: u32, drive: char) -> (String, usize) {
     let mut parts = vec![];
