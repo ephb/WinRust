@@ -17,6 +17,7 @@ mod own;
 mod palette;
 mod storage;
 mod themes;
+mod win10;
 mod windows_looks;
 mod classic;
 pub use classic::finish;
@@ -45,10 +46,11 @@ pub use menus::{high_contrast, menus};
 pub use own::{OwnStyle, set_own_style};
 pub use palette::{
     BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal,
-    reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
+    pal_of, reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
 };
 pub use storage::{SHARED_FILES, data_dir, data_dir_trusted, data_file, harden_data_dir, is_writable, write_atomic_bytes};
 pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
+pub use win10::{follow_taskbar_mode, fresh_style, start_fresh};
 pub use windows_looks::{
     WindowsLooks, following_windows, refresh_windows_look, set_windows_looks, windows_looks,
 };
@@ -84,12 +86,14 @@ pub enum Style {
     Win7,     // sleek dark with a blue accent, wide labeled buttons, two-column Start menu, tools dropdown
     Win11Light,
     Win11Dark,
+    Win10Light, // flat and square, the user's accent; the bar goes with Windows' own mode for the taskbar
+    Win10Dark,
     Mac,      // Oxid: a Liquid Glass dock hugging its icons, glass menus, Inter type
     Sakura,     // blush pink, light, with soft glows
     Lagoon,     // deep turquoise, dark, with soft glows
 }
 
-pub const ALL: [Style; 13] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Mac, Style::Sakura, Style::Lagoon];
+pub const ALL: [Style; 15] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7, Style::Win11Light, Style::Win11Dark, Style::Win10Light, Style::Win10Dark, Style::Mac, Style::Sakura, Style::Lagoon];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -106,6 +110,8 @@ impl Style {
             Style::Win7 => "win7",
             Style::Win11Light => "win11-light",
             Style::Win11Dark => "win11-dark",
+            Style::Win10Light => "win10-light",
+            Style::Win10Dark => "win10-dark",
             Style::Mac => "oxid",
         }
     }
@@ -122,6 +128,8 @@ impl Style {
             Style::Win7 => "Windows 7",
             Style::Win11Light => crate::t!("Windows 11 (светлая)", "Windows 11 Light", ja: "Windows 11 ライト", pt: "Windows 11 claro", zh: "Windows 11 浅色", es: "Windows 11 claro", tw: "Windows 11 淺色", uk: "Windows 11 (світла)"),
             Style::Win11Dark => crate::t!("Windows 11 (тёмная)", "Windows 11 Dark", ja: "Windows 11 ダーク", pt: "Windows 11 escuro", zh: "Windows 11 深色", es: "Windows 11 oscuro", tw: "Windows 11 深色", uk: "Windows 11 (темна)"),
+            Style::Win10Light => crate::t!("Windows 10 (светлая)", "Windows 10 Light", ja: "Windows 10 ライト", pt: "Windows 10 claro", zh: "Windows 10 浅色", es: "Windows 10 claro", tw: "Windows 10 淺色", uk: "Windows 10 (світла)"),
+            Style::Win10Dark => crate::t!("Windows 10 (тёмная)", "Windows 10 Dark", ja: "Windows 10 ダーク", pt: "Windows 10 escuro", zh: "Windows 10 深色", es: "Windows 10 oscuro", tw: "Windows 10 深色", uk: "Windows 10 (темна)"),
             Style::Mac => "Oxid",
             Style::Sakura => crate::t!("Сакура", "Sakura", ja: "さくら", pt: "Sakura", zh: "樱花", es: "Sakura", tw: "櫻花", uk: "Сакура", fr: "Sakura", de: "Sakura", tr: "Sakura", ko: "벚꽃"),
             Style::Lagoon => crate::t!("Лагуна", "Lagoon", ja: "ラグーン", pt: "Lagoa", zh: "泻湖", es: "Laguna", tw: "潟湖", uk: "Лагуна", fr: "Lagon", de: "Lagune", tr: "Lagün", ko: "라군"),
@@ -160,7 +168,7 @@ impl Style {
     }
     /// Dark text on a light background.
     pub fn light(self) -> bool {
-        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Sakura) || (self == Style::Mac && mac_light())
+        matches!(self, Style::Road | Style::Win98 | Style::Win11Light | Style::Win10Light | Style::Sakura) || (self == Style::Mac && mac_light())
     }
 }
 
@@ -180,6 +188,7 @@ pub fn reload() {
     invalidate_fonts();
     invalidate_corners();
     reload_manual_style();
+    win10::refresh();
     if windows_looks::reload() {
         invalidate_colors();
         invalidate_opacity();
@@ -199,9 +208,10 @@ pub(crate) fn style_override() -> Option<String> {
     if crate::secure::elevated() { None } else { std::env::var("WINRUST_STYLE").ok() }
 }
 
-/// The style this program shows: the shared one, unless it has its own (`set_own_style`).
+/// The style this program shows: the shared one, unless it has its own (`set_own_style`). The bar shows light Windows 10
+/// with the taskbar's own mode (`follow_taskbar_mode`).
 pub fn style() -> Style {
-    own::active().unwrap_or_else(bar_style)
+    own::active().unwrap_or_else(|| win10::shown(bar_style()))
 }
 
 /// The shared style, which the bar shows. The file is read again within a second of a change, so a program that missed the broadcast still follows.

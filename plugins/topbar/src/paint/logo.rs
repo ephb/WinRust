@@ -17,6 +17,9 @@ pub(crate) unsafe fn start_logo(dc: HDC, r: RECT, hover: f32, press: f32) {
         win10_logo(dc, r, hover, press);
         return;
     }
+    if win10() {
+        return win10_logo(dc, r, hover, press);
+    }
     let (cx, mid) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     let g = sc(1).max(1);
     let size = navigation_px(r);

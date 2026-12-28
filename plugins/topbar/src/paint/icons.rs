@@ -225,6 +225,10 @@ pub(crate) unsafe fn app_mark(dc: HDC, mut r: RECT, along: i32, wins: &[HWND], c
         return false;
     }
     let col = mark_color(wins).map_or(col, |c| if active { c } else { mix(pal().bg, c, 0.65) });
+    if style == 0 && win10() {
+        super::win10::app_line(dc, r, along, wins.len(), mark_color(wins).unwrap_or(pal().accent), active, vertical);
+        return false;
+    }
     if style != 0 {
         let len = if style == 1 { sc(if active { 6 } else { 4 }) } else { along - sc(10) }.max(1);
         if vertical { let m = (r.top + r.bottom) / 2; (r.top, r.bottom) = (m - len / 2, m - len / 2 + len) } else { let m = (r.left + r.right) / 2; (r.left, r.right) = (m - len / 2, m - len / 2 + len) }

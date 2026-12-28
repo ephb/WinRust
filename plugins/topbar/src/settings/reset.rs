@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) unsafe fn reset_section(h: HWND, s: usize) {
-    use i18n::style::{self as st, Style};
+    use i18n::style as st;
     if bar_settings_locked() && s != 7 {
         RESET_ARMED.set(false);
         InvalidateRect(h, null(), 0);
@@ -14,7 +14,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
     }
     match s {
         0 => {
-            st::Theme { name: String::new(), style: Style::Normal, colors: [u32::MAX; 7], opacity: 100 }.apply();
+            st::Theme { name: String::new(), style: st::fresh_style(), colors: [u32::MAX; 7], opacity: 100 }.apply();
             off!(Opt::PreviewGlass, Opt::DimIdle, Opt::DimStrength, Opt::DimDelay, Opt::FlatBar);
             relook(false);
             second::invalidate();
@@ -38,7 +38,7 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         3 => {
             st::set_align_left(!i18n::win11());
-            st::set_start_left(false);
+            st::set_start_left(st::fresh_style().win10());
             st::set_tray_all(false);
             off!(Opt::StartProgram, Opt::StartFirst, Opt::NeverCombine, Opt::NoSearch, Opt::SearchPill, Opt::NoTaskView, Opt::NoStore, Opt::StartGrid, Opt::StartAll, Opt::NoDiscordCount, Opt::Keyboard, Opt::NoLang, Opt::NoNet, Opt::NoSound, Opt::NoGear, Opt::NoStartPins, Opt::RecycleBin, Opt::PowerOrder, Opt::CpuWidget, Opt::MemWidget, Opt::GpuWidget, Opt::NetWidget, Opt::CompactStats, Opt::NoStartSearch, Opt::StartRecent);
             crate::set_power_shown(true);

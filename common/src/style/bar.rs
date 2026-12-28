@@ -58,7 +58,7 @@ pub fn align_left() -> bool {
     if bar_style() == Style::Win7 {
         return true; // the Windows 7 style always runs from the left corner
     }
-    ALIGN_LEFT.get(|| !crate::win11())
+    ALIGN_LEFT.get(|| !crate::win11() || bar_style().win10())
 }
 
 pub fn try_set_align_left(on: bool) -> io::Result<()> {
@@ -88,7 +88,7 @@ pub fn start_left() -> bool {
     if bar_style() == Style::Win7 {
         return true; // in the Windows 7 style Start sits in the left corner, as on Windows 7
     }
-    START_LEFT.get(|| false)
+    START_LEFT.get(|| bar_style().win10()) // Windows 10 has Start in the corner, unless the user says otherwise
 }
 
 pub fn try_set_start_left(on: bool) -> io::Result<()> {

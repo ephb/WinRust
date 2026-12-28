@@ -265,7 +265,7 @@ pub(super) fn toast(title: &str, body: &str, open: Option<String>) {
     let h = window("wintools-toast", title, WIDTH, 100, toast_proc, WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED);
     let p = pal();
     let rounded = unsafe {
-        let (round, border) = (2u32, p.line);
+        let (round, border) = (if winrust_common::style::style().square() { 1u32 } else { 2 }, p.line); // DWMWCP_DONOTROUND / ROUND
         DwmSetWindowAttribute(h, 34, (&border as *const u32).cast(), 4);
         DwmSetWindowAttribute(h, 33, (&round as *const u32).cast(), 4) == 0
     };

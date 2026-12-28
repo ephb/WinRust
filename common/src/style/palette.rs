@@ -1,5 +1,5 @@
 //! Built-in style palettes, custom colour overrides, and colour mixing helpers.
-use super::{ALL, Cached, Style, broadcast, data_file, mac_light, own, read_file, style, try_set_bar_opacity, windows_looks, write_file};
+use super::{ALL, Cached, Style, broadcast, data_file, mac_light, own, read_file, style, try_set_bar_opacity, win10, windows_looks, write_file};
 use std::io;
 
 /// Colours of one style, as COLORREF (0x00BBGGRR) like GDI wants them.
@@ -19,7 +19,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
-pub const PALS: [Pal; 13] = [
+pub const PALS: [Pal; 15] = [
     // normal: graphite with the Apple system blue
     Pal { bg: rgb(22, 22, 24), line: rgb(46, 46, 50), hover: rgb(36, 36, 40), active: rgb(44, 44, 49), accent: rgb(10, 132, 255), text: rgb(245, 245, 247), dim: rgb(142, 142, 147) },
     // terminal: green on black
@@ -40,6 +40,10 @@ pub const PALS: [Pal; 13] = [
     Pal { bg: rgb(243, 243, 243), line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(214, 214, 214), accent: rgb(0, 103, 192), text: rgb(26, 26, 26), dim: rgb(97, 97, 97) },
     // Windows 11 dark: charcoal surfaces and the brighter dark-mode system accent
     Pal { bg: rgb(32, 32, 32), line: rgb(59, 59, 59), hover: rgb(42, 42, 42), active: rgb(51, 51, 51), accent: rgb(96, 205, 255), text: rgb(255, 255, 255), dim: rgb(157, 157, 157) },
+    // Windows 10 light: the grey of its dialogs, white content (`card`), black text. The accent is the user's (see win10.rs)
+    Pal { bg: rgb(240, 240, 240), line: rgb(204, 204, 204), hover: rgb(229, 229, 229), active: rgb(210, 210, 210), accent: rgb(0, 120, 215), text: rgb(0, 0, 0), dim: rgb(96, 96, 96) },
+    // Windows 10 dark: near-black surfaces, white text
+    Pal { bg: rgb(31, 31, 31), line: rgb(63, 63, 63), hover: rgb(51, 51, 51), active: rgb(69, 69, 69), accent: rgb(38, 140, 221), text: rgb(255, 255, 255), dim: rgb(166, 166, 166) },
     // macos: dark vibrancy. Window graphite, separator grey, the system blue, label white and secondary label grey
     Pal { bg: rgb(30, 30, 32), line: rgb(62, 62, 66), hover: rgb(50, 50, 54), active: rgb(64, 64, 68), accent: rgb(10, 132, 255), text: rgb(242, 242, 247), dim: rgb(152, 152, 158) },
     // sakura: blush paper, raspberry accent, plum-brown text
@@ -54,7 +58,7 @@ pub const WARN: u32 = rgb(255, 214, 10);
 pub const BAD: u32 = rgb(255, 69, 58);
 
 pub fn pal() -> &'static Pal {
-    let base = if style() == Style::Mac && mac_light() { &MAC_LIGHT } else { &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)] };
+    let base = pal_of(style());
     let Some(o) = custom_colors() else { return base };
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
@@ -66,6 +70,12 @@ pub fn pal() -> &'static Pal {
     let p: &'static Pal = Box::leak(Box::new(custom_pal(base, o)));
     v.push((key, o, p));
     p
+}
+
+/// The colours of style `s` itself, without the user's own: also Oxid's light glass and Windows 10's accent.
+pub fn pal_of(s: Style) -> &'static Pal {
+    if s == Style::Mac && mac_light() { return &MAC_LIGHT; }
+    win10::with_accent(s, &PALS[ALL.iter().position(|&v| v == s).unwrap_or(0)])
 }
 
 /// The style's palette with the user's colours on top. Lines, hover and pressed colours that were not set follow the
@@ -167,6 +177,7 @@ pub fn card() -> u32 {
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
+    if style().win10() { return win10::ink_on(pal().accent); }
     if style().light() || matches!(style(), Style::Ruby | Style::Mac) { rgb(255, 255, 255) } else { pal().bg }
 }
 

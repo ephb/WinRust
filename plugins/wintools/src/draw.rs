@@ -30,8 +30,11 @@ pub fn fill(dc: HDC, r: &RECT, colour: u32) {
     }
 }
 
-/// A rounded rectangle; `radius` is the corner's diameter, as RoundRect takes it.
+/// A rounded rectangle; `radius` is the corner's diameter, as RoundRect takes it. In the square styles
+/// only what is round as a whole (a switch and its knob) stays so.
 pub fn round(dc: HDC, r: &RECT, radius: i32, back: u32, border: Option<u32>) {
+    let whole = radius >= (r.right - r.left).min(r.bottom - r.top);
+    let radius = if whole || !winrust_common::style::style().square() { radius } else { 0 };
     unsafe {
         let (pen, brush) = (CreatePen(PS_SOLID, 1, border.unwrap_or(back)), CreateSolidBrush(back));
         let (op, ob) = (SelectObject(dc, pen), SelectObject(dc, brush));

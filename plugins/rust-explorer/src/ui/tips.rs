@@ -60,6 +60,9 @@ pub(crate) fn tip_pos(anchor: RECT, (tw, th): (i32, i32), area: RECT, gap: i32) 
     (x, y)
 }
 
+/// The corner diameter of the tip's window, as `fill` draws it.
+fn tip_rad() -> i32 { if winrust_common::style::style().square() { 0 } else { sc(8) } }
+
 unsafe extern "system" fn tip_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m != WM_PAINT { return DefWindowProcW(h, m, wp, lp); }
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -127,7 +130,7 @@ pub(crate) unsafe fn show_tip(hwnd: HWND, k: i32) {
     };
     let (x, y) = tip_pos(anchor, (t_w, t_h), area, sc(TIP_GAP));
     TIPTEXT.replace(text);
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, sc(8), sc(8)), 1);
+    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, tip_rad(), tip_rad()), 1);
     SetWindowPos(tw, HWND_TOPMOST, x, y, t_w, t_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(tw, ptr::null(), 1);
 }
@@ -157,7 +160,7 @@ pub(crate) unsafe fn show_drag_hint(hwnd: HWND, x: i32, y: i32, text: &str) {
         let (t_w, t_h) = (tr.right + sc(20), tr.bottom + sc(10));
         TIPSIZE.set((t_w, t_h));
         TIPTEXT.replace(text.to_owned());
-        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, sc(8), sc(8)), 1);
+        SetWindowRgn(tw, CreateRoundRectRgn(0, 0, t_w + 1, t_h + 1, tip_rad(), tip_rad()), 1);
         InvalidateRect(tw, ptr::null(), 1);
     }
     let (t_w, t_h) = TIPSIZE.get();

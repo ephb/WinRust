@@ -4,6 +4,7 @@ use winapi::um::wingdi::*;
 
 mod canvas;
 mod contrast;
+mod win10;
 pub use canvas::G;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,7 +74,7 @@ pub fn theme_fixed_note() -> &'static str {
 
 /// What the window wears.
 pub fn current_theme(dark: bool) -> Theme {
-    if theme_fixed() { win98_theme() } else { theme(dark) }
+    if theme_fixed() { win98_theme() } else if winrust_common::style::style().win10() { win10::theme(dark) } else { theme(dark) }
 }
 
 pub fn theme(dark: bool) -> Theme {
