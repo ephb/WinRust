@@ -12,6 +12,7 @@ mod cache;
 mod decode;
 mod frame;
 mod full;
+mod keys;
 mod menu;
 mod render;
 mod sent;
