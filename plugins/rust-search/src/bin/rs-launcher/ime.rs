@@ -80,6 +80,11 @@ pub(crate) unsafe fn ime_follow(h: HWND) {
 /// `WM_IME_REQUEST`: a TSF input method asks where its text and its list belong. `wParam` names the question, `lParam` the
 /// struct to fill in; a non-zero result means "answered". TSF IMEs (Microsoft Pinyin among them) prefer this to `hIMC`, and
 /// the card has no `hIMC` to give them when none is attached yet, so answering here is what keeps the list at the caret.
+///
+/// The answer is written to the address in `lParam`, and any program of the same user can send this message with an
+/// address of its choosing. An input method asks from inside this process, on the window's own thread, so a request
+/// that was sent from another thread is not answered here, and nothing is written unless the whole struct lies in
+/// memory this process may write.
 pub(crate) unsafe fn ime_request(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, IMR_CANDIDATEWINDOW, IMR_COMPOSITIONWINDOW};
     let _ = h;
@@ -162,9 +167,17 @@ pub(crate) unsafe fn ensure_icons(h: HWND) {
     let hw = h as isize;
     std::thread::spawn(move || unsafe {
         let _com = ComStaGuard::enter();
+        let menus = winrust_common::apps::own_start_menus();
         for p in need {
             let path = icon_path(&p, run);
             let mut fi: SHFILEINFOW = zeroed();
+            if let Some(ext) = plain_icon_ext(&path, &menus) {
+                // by the type alone: the file is not opened, and only a made-up name of that type is handed over
+                SHGetFileInfoW(wide(&format!("file{ext}")).as_ptr(), 0x80, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+                ICONS_DONE.lock().unwrap().push((p, fi.hIcon as isize));
+                PostMessageW(hw as HWND, WM_ICONS, 0, 0);
+                continue;
+            }
             if winrust_common::apps::id_of(&path).is_some() {
                 fi.hIcon = shell_item_icon(&path) as _;
             } else if run {
