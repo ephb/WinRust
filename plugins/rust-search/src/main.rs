@@ -234,7 +234,7 @@ fn main() {
     let q = args.join(" ");
     if let Some(query) = content::parse(&q) {
         match content::search(&query, || true, |_| ()) {
-            Some(paths) => paths.iter().for_each(|p| println!("{p}")),
+            Some(paths) => paths.iter().filter(|p| drive_path(p)).for_each(|p| println!("{p}")),
             None => {
                 eprintln!("{}", winrust_common::t!("для поиска по содержимому запустите службу rust-search и обновите её, если она устарела", "searching inside files needs the running rust-search service (update it if it is old)", zh: "搜索文件内容需要运行 rust-search 服务。若版本过旧，请先更新", ja: "ファイル内を検索するには rust-search サービスを起動し、古い場合は更新してください", pt: "A pesquisa no conteúdo requer o serviço rust-search em execução. Atualize-o se for antigo.", cs: "Hledání v obsahu souborů vyžaduje spuštěnou službu rust-search. Starou verzi aktualizujte.", de: "Für die Inhaltssuche muss der Dienst rust-search laufen. Ältere Versionen bitte aktualisieren.", fr: "La recherche dans les fichiers nécessite le service rust-search en cours d’exécution. Mettez-le à jour si nécessaire.", tr: "Dosya içi arama için rust-search hizmetini başlatın. Eskiyse güncelleyin.", ko: "파일 내용 검색에는 실행 중인 rust-search 서비스가 필요합니다. 구버전이면 업데이트하세요.", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。", uk: "для пошуку всередині файлів потрібна запущена служба rust-search (оновіть її, якщо вона застаріла)", es: "buscar dentro de archivos necesita el servicio rust-search en ejecución (actualízalo si está anticuado)"));
                 std::process::exit(1);
@@ -255,7 +255,8 @@ fn main() {
         match ask_excluding(d, &q, &rules) {
             Some(Ok(out)) => {
                 answered = true;
-                print!("{out}");
+                // paths of that drive and the "... N more" line; nothing else reaches the console
+                out.lines().filter(|l| path_on(l, d) || (l.starts_with("... ") && !l.chars().any(char::is_control))).for_each(|l| println!("{l}"));
             }
             Some(Err(e)) => {
                 eprintln!("{}", winrust_common::tf!("служба для {d}: недоступна: {e}", "cannot reach the {d}: service: {e}", zh: "无法连接到 {d}: 的搜索服务：{e}", ja: "{d}: のサービスに接続できません：{e}", pt: "Serviço de {d}: inacessível: {e}", cs: "Služba pro {d}: není dostupná: {e}", de: "Dienst für {d}: nicht erreichbar: {e}", fr: "Service de {d}: inaccessible : {e}", tr: "{d}: hizmetine ulaşılamıyor: {e}", ko: "{d}: 서비스에 연결할 수 없습니다: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}", uk: "не вдалося зв'язатися зі службою {d}: {e}", es: "no se puede conectar al servicio de {d}: {e}"));

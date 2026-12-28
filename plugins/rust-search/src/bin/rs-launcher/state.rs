@@ -137,9 +137,10 @@ pub(crate) fn argb(c: Rgb) -> u32 {
     0xff00_0000 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32
 }
 
-/// Asks every drive's service, in drive order; a drive whose service is down or busy is skipped.
+/// Asks every drive's service, in drive order; a drive whose service is down or busy is skipped. Only lines that are
+/// paths on a local drive become rows (`common::drive_path`): a row is shown, asked for its icon and opened.
 pub(crate) fn ask(q: &str) -> Vec<String> {
-    winrust_common::search::ask_all(q)
+    winrust_common::search::ask_all(q).into_iter().filter(|p| crate::common::drive_path(p)).collect()
 }
 
 pub(crate) fn is_app(path: &str) -> bool {

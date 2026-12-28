@@ -31,6 +31,28 @@ fn arena_fits(arena_len: usize, name_len: usize, limit: usize) -> bool {
     arena_len.checked_add(name_len).is_some_and(|end| end <= limit)
 }
 
+/// A character no name in the index holds. The names come from the volume as it is on disk, and a prepared disk can
+/// hold names Windows itself never writes: with a line break in it, a name would be further lines of a reply (each
+/// line is taken for a path by the client), with a `\` or `:` it would point somewhere else.
+fn unsafe_in_name(c: char) -> bool {
+    c.is_control() || matches!(c, '\\' | '/' | ':')
+}
+
+/// A name as the index may hold it: not empty, and without the characters above.
+pub(crate) fn name_ok(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(unsafe_in_name)
+}
+
+/// The name as it is kept: each such character becomes U+FFFD. The file stays listed where it is (so do the files
+/// in a folder of such a name), under a name that is one line and one path component and opens nothing.
+fn kept_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.chars().any(unsafe_in_name) {
+        name.chars().map(|c| if unsafe_in_name(c) { '\u{fffd}' } else { c }).collect::<String>().into()
+    } else {
+        name.into()
+    }
+}
+
 impl Index {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -46,7 +68,12 @@ impl Index {
 
     fn insert_with_limit(&mut self, frn: u64, parent: u64, name: &str, arena_limit: usize) {
         let rec = (frn & REC_MASK) as usize;
+        let name = &*kept_name(name);
         if rec >= MAX_REC || name.len() > u16::MAX as usize {
+            return;
+        }
+        if name.is_empty() {
+            self.remove(frn); // a length of 0 marks a free slot
             return;
         }
         let limit = arena_limit.min(MAX_ARENA);
@@ -196,7 +223,8 @@ impl Index {
             if e.len > 0 {
                 let end = (e.off as usize).checked_add(e.len as usize)?;
                 let name = arena.get(e.off as usize..end)?;
-                std::str::from_utf8(name).ok()?;
+                // a snapshot is rebuilt rather than trusted with a name the scan would not have taken
+                std::str::from_utf8(name).ok().filter(|n| name_ok(n))?;
                 seen += 1;
                 used = used.checked_add(e.len as usize)?;
             }
@@ -273,6 +301,35 @@ mod tests {
 
         let overlap = raw_snapshot(2, 10, 2, &[(0, 0, 10), (0, 0, 10)], b"0123456789");
         assert!(Index::read_from(&overlap).is_none());
+    }
+
+    #[test]
+    fn names_that_would_break_a_reply_are_not_kept_as_they_are() {
+        let mut idx = Index::new();
+        idx.insert(5, 0, "Docs");
+        idx.insert(6, 5, "report.txt");
+        let bad = ["a\nC:\\other", "a\rb", "\u{1}row", "\u{2}ok", "tab\there", "a\\b", "a/b", "C:", "x:stream", "nul\0", "\u{7f}", "\u{85}"];
+        for (i, bad) in bad.iter().enumerate() {
+            assert!(!name_ok(bad), "{bad:?}");
+            idx.insert(10 + i as u64, 5, bad);
+            let (parent, kept) = idx.get(10 + i as u32).unwrap();
+            assert!(parent == 5 && name_ok(kept) && kept.chars().count() == bad.chars().count() && kept.contains('\u{fffd}'), "{bad:?} {kept:?}");
+        }
+        assert_eq!(idx.get(10), Some((5, "a\u{fffd}C\u{fffd}\u{fffd}other")));
+        for good in ["Report Final.TXT", "公司報表.txt", "a b", "$Recycle.Bin", "it's", "a;b&c", "\u{f03a}", "\u{fffd}"] {
+            assert!(name_ok(good) && kept_name(good) == good, "{good:?}");
+        }
+        // a file in a folder of such a name stays below it, and a name of nothing frees the slot
+        idx.insert(40, 10, "inside.txt");
+        assert_eq!(full_path(&idx, 'C', 40), "C:\\Docs\\a\u{fffd}C\u{fffd}\u{fffd}other\\inside.txt");
+        idx.insert(6, 5, "");
+        assert_eq!((idx.get(6), idx.len()), (None, 2 + bad.len()));
+        // three bytes for one: a name that no longer fits is left out
+        idx.insert(41, 5, &"\n".repeat(30000));
+        assert_eq!(idx.get(41), None);
+        // and a snapshot that holds one is not loaded
+        assert!(Index::read_from(&raw_snapshot(1, 4, 1, &[(0, 0, 4)], b"good")).is_some());
+        assert!(Index::read_from(&raw_snapshot(1, 4, 1, &[(0, 0, 4)], b"a\nb\\")).is_none());
     }
 
     #[test]
