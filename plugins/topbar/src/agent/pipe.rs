@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_card_goes_when_the_terminal_answered() {
         let mut a = super::super::Agent { card: None, working: None, notice: None };
-        let e = |name: &str, cmd: &str| event::Event { name: name.into(), session: "s".into(), project: "p".into(), tool: "Bash".into(), input: serde_json::json!({ "command": cmd }) };
+        let e = |name: &str, cmd: &str| event::Event { name: name.into(), session: "s".into(), project: "p".into(), cwd: r"C:\p".into(), tool: "Bash".into(), input: serde_json::json!({ "command": cmd }) };
         let (tx, _rx) = channel();
         assert!(apply(&mut a, e("PermissionRequest", "ls"), 1, Some((1, tx.clone()))));
         assert!(!apply(&mut a, e("PermissionRequest", "rm"), 1, Some((2, tx))), "one at a time");

@@ -23,7 +23,7 @@ pub(super) fn send(c: shotcfg::Cfg, name: String, mime: &'static str, bytes: Vec
 }
 
 fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
-    use std::{io::Write, os::windows::process::CommandExt, process::{Command, Stdio}};
+    use std::{io::{Read, Write}, os::windows::process::CommandExt, process::{Command, Stdio}};
     let (args, input) = shotcfg::upload(c, name, mime, bytes).map_err(|what| format!("topbar-shot.txt: {what}"))?;
     let mut dir = [0u16; 260];
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(dir.as_mut_ptr(), 260) } as usize;
@@ -36,11 +36,33 @@ fn curl(c: &shotcfg::Cfg, name: &str, mime: &str, bytes: &[u8]) -> Result<String
     let mut child = cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().map_err(|e| e.to_string())?;
     let mut pipe = child.stdin.take();
     let writer = std::thread::spawn(move || pipe.take().map(|mut p| p.write_all(&input)));
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    // The answer is the server's to choose, and one without a declared length passes curl's own limit: no more than
+    // the limit is read, and curl is ended when there is more.
+    let (out, mut err) = (child.stdout.take(), child.stderr.take());
+    let errors = std::thread::Builder::new().spawn(move || {
+        let mut text = Vec::new();
+        if let Some(e) = err.as_mut() {
+            let _ = e.take(shotcfg::MAX_ANSWER).read_to_end(&mut text);
+        }
+        text
+    });
+    let mut answer = Vec::new();
+    if let Some(mut o) = out {
+        let _ = (&mut o).take(shotcfg::MAX_ANSWER + 1).read_to_end(&mut answer);
+    } // the pipe closes here: a curl that still writes ends
+    let too_long = answer.len() as u64 > shotcfg::MAX_ANSWER;
+    if too_long {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
     let _ = writer.join();
-    let body = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+    let err = errors.ok().and_then(|t| t.join().ok()).unwrap_or_default();
+    if too_long {
+        return Err(format!("curl: the answer is longer than {} KiB", shotcfg::MAX_ANSWER >> 10));
+    }
+    let body = String::from_utf8_lossy(&answer).trim().to_string();
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err);
         return Err(format!("{} {}", err.trim(), body).chars().take(200).collect());
     }
     let link = if c.link.is_empty() { Some(body.clone()) } else { json_at(&body, &c.link) };

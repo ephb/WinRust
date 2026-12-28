@@ -189,7 +189,7 @@ pub(super) fn run() {
         SCALE_BITS.store(s.to_bits(), Relaxed);
         thread::spawn(fly::load_apps); // overlap the shortcut scan with reading tray preferences and pins
         // our own list once the user moved an icon; before that, what Windows 11 shows on its taskbar
-        SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
+        SHOWN.set(crate::trusted::read_text(appdata_file("topbar-tray.txt"), crate::trusted::LIST).ok().map(|s| s.lines().map(str::to_string).collect()).or_else(windows_promoted));
         load_pins();
         fly::init(GetModuleHandleW(null()));
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on

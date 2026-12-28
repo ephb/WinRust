@@ -16,7 +16,7 @@ fn pin_file() -> PathBuf {
 }
 
 pub(in crate::fly) fn pinned_load() {
-    let next = match std::fs::read_to_string(pin_file()) {
+    let next = match crate::trusted::read_text(pin_file(), crate::trusted::LIST) {
         Ok(s) => crate::start_pins::PinLayout::parse_with_default(&s, default_group_name()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(_) => return, // unreadable: keep what we have rather than save an empty list over it

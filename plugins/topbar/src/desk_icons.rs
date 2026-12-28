@@ -116,6 +116,17 @@ fn list_area(work: RECT, full: RECT, top_bar: bool) -> Option<RECT> {
         .then_some(if top_bar { work } else { full })
 }
 
+/// `--restore` after a bar that was ended by force: a fixed bar on the top edge gave the list its work area, and this
+/// process has no memory of it. The list then gets the whole screen back, as a bar that closes itself gives it (call
+/// it once the work area is the monitor again).
+pub(super) unsafe fn give_back() {
+    let lv = desktop_list();
+    if !lv.is_null() && at_top() && !i18n::style::autohide() {
+        DONE.set((lv, [i32::MIN; 4])); // as if this process had changed the list: `apply` then tells it
+        apply(RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) });
+    }
+}
+
 /// Tells Explorer's desktop icon list the work area for the bar's current placement (see `list_area`). Icons that
 /// were already inside the work area keep their places; ones that were inside the strip are left in the slots the
 /// list picked inside the work area. Cached only after the list was really given the work area, so an empty list,

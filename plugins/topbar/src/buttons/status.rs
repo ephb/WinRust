@@ -4,6 +4,9 @@ pub(crate) unsafe fn win_meta(w: HWND) -> (String, HICON) {
     let mut pid = 0u32;
     GetWindowThreadProcessId(w, &mut pid);
     let now = now_ms();
+    if named_arrived() {
+        META.with_borrow_mut(|m| m.values_mut().for_each(|e| e.1 = 0)); // an icon a window named was loaded: ask again
+    }
     if let Some(v) = META.with_borrow(|m| m.get(&(w as usize)).filter(|e| e.0 == pid && now.saturating_sub(e.1) < META_TTL).map(|e| (e.2.clone(), e.3))) {
         return v;
     }

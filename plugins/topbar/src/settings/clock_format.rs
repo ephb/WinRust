@@ -22,7 +22,7 @@ fn path() -> Option<PathBuf> {
 }
 
 fn load() -> Format {
-    let raw = path().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let raw = path().and_then(|p| crate::trusted::read(p, 64).ok()).unwrap_or_default();
     match raw.as_slice() {
         [1, hour @ (0 | 12 | 24), date @ 0..=3, flags @ 0..=31] => Format {
             hour: *hour, date: *date, seconds: flags & 1 != 0, weekday: flags & 2 != 0,

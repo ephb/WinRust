@@ -800,12 +800,29 @@ fn fit_on_screen(window: &Window) {
     window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
+/// `explorer.exe` in the Windows folder, as Windows itself names that folder (not the environment). Added for WinRust.
+#[cfg(target_os = "windows")]
+fn windows_explorer() -> Option<std::path::PathBuf> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemWindowsDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+    let mut dir = [0u16; 260];
+    // SAFETY: the buffer is ours and its length is passed.
+    let n = unsafe { GetSystemWindowsDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
+    (n > 0 && n < dir.len()).then(|| std::path::PathBuf::from(String::from_utf16_lossy(&dir[..n])).join("explorer.exe"))
+}
+
 fn open_url(u: &str) {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return;
     }
+    // by its full path: a bare name is looked for in the program's own folder first
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(u).spawn();
+    let r = match windows_explorer() {
+        Some(explorer) => std::process::Command::new(explorer).arg(u).spawn(),
+        None => Err(std::io::ErrorKind::NotFound.into()),
+    };
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(u).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]

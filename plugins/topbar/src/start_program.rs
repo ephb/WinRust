@@ -27,7 +27,7 @@ fn line_for(exe: &str) -> String {
 }
 
 pub(crate) fn chosen() -> Option<(String, String)> {
-    CHOSEN.lock().unwrap().get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|s| parse(&s))).clone()
+    CHOSEN.lock().unwrap().get_or_insert_with(|| crate::trusted::read_text(file(), crate::trusted::SWITCH).ok().and_then(|s| parse(&s))).clone()
 }
 
 pub(crate) fn choose(exe: &str) {

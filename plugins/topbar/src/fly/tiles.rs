@@ -180,7 +180,7 @@ pub(super) fn order() -> [u8; TILES as usize] {
             return o;
         }
     }
-    let saved = std::fs::read_to_string(order_file()).unwrap_or_default();
+    let saved = crate::trusted::read_text(order_file(), 64 << 10).unwrap_or_default();
     let o = if oxid { order_from(&saved, Q_ORDER) } else { parse_order(&saved) };
     ORDER.set(Some(o));
     ORDER_OXID.set(Some(oxid));

@@ -18,7 +18,7 @@ pub fn refresh() {
     static BUSY: AtomicBool = AtomicBool::new(false);
     crate::shared::spawn_one(&BUSY, || {
         let file = crate::trusted::appdata().join("topbar-days.txt");
-        let days = parse(&std::fs::read_to_string(file).unwrap_or_default());
+        let days = parse(&crate::trusted::read_text(file, crate::trusted::LIST).unwrap_or_default());
         *LIST.lock().unwrap() = days;
     });
 }
