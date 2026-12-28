@@ -30,6 +30,7 @@ use windows_sys::Win32::{
 mod index;
 mod install;
 mod ntfs;
+mod profiles;
 mod search;
 mod watch;
 use index::*;
@@ -87,7 +88,8 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     });
 
     let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
-    // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
+    // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network,
+    // and to the one user the pipe is opened to without the other accounts' folders (profiles.rs)
     // All instances are made at once and never closed: with the maximum reached, nobody who may write to the pipe (which
     // includes making instances) can add one of their own. Several, so a client that connects and says nothing holds up only one.
     const INSTANCES: u32 = 8;
@@ -117,14 +119,14 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     }
     let own = pipes.pop().unwrap_or_default();
     for pipe in pipes {
-        let idx = idx.clone();
-        thread::spawn(move || answer(pipe as HANDLE, drive, &idx));
+        let (idx, allow) = (idx.clone(), allow.clone());
+        thread::spawn(move || answer(pipe as HANDLE, drive, &idx, allow.as_deref()));
     }
-    answer(own as HANDLE, drive, &idx)
+    answer(own as HANDLE, drive, &idx, allow.as_deref())
 }
 
-/// One pipe instance: a client at a time, for ever.
-fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
+/// One pipe instance: a client at a time, for ever. `allow`: the user the pipe is opened to (see `profiles.rs`).
+fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>, allow: Option<&str>) -> ! {
     let watch = watch::Watch::new();
     loop {
         let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
@@ -138,7 +140,9 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                 let (q, rest) = req.split_once('\n').unwrap_or((&req, ""));
                 let list = q.strip_prefix(LIST);
                 let terms = if list.is_some() { vec![] } else { split_terms(q) };
-                let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                let mut rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                // what the client asked to hide, and what is not this user's to see
+                rules.extend(profiles::hidden_from(allow, drive));
                 // a query that panics gets no answer, the pipe goes on to the next one
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match list {
                     Some(l) => Some(list_files(&lock(idx).idx, drive, l, &rules)),
@@ -663,8 +667,9 @@ mod tests {
         let (off, reg) = (s.find("$off = ").unwrap(), s.find("Register-ScheduledTask").unwrap());
         assert!(off < reg, "the disabled tasks are read before they are replaced");
         assert!(s[..reg].contains("Where-Object State -eq 'Disabled'"));
-        assert!(s.contains("foreach ($d in 'C','W')"));
+        assert!(s.contains("foreach ($d in ($env:WINRUST_RS_DRIVES -split ','))"));
         assert!(s[reg..].contains("if ($off -contains $n) { Disable-ScheduledTask -TaskName $n"), "{s}");
-        assert!(s.contains(r#"-Execute 'C:\Program Files\rs-search\rs.exe' -Argument "-d $d --serve --allow S-1-5-21-1-2-3-1001""#), "{s}");
+        let vars = task_vars(&['C', 'W'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001").unwrap();
+        assert!(vars.contains(&("WINRUST_RS_DRIVES", "C,W".to_string())));
     }
 }
