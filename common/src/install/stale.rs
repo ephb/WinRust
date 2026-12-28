@@ -224,7 +224,9 @@ pub fn restart_stale_component(
         let pf = PathBuf::from(crate::launch::program_files_dir());
         let rs = pf.join(r"rs-search\rs.exe");
         if rs.is_file() {
-            let _ = std::process::Command::new(rs).arg("--install").creation_flags(0x0800_0000).status();
+            // started with this (elevated) process's rights: nothing of the environment it inherited loads code there
+            let mut install = std::process::Command::new(rs);
+            let _ = crate::launch::clean_env(&mut install).arg("--install").creation_flags(0x0800_0000).status();
         }
     }
     if let Some(exe) = night_light {
