@@ -1,24 +1,11 @@
-//! `%APPDATA%\topbar-shot.txt` as the bar itself reads it (`plugins/topbar/src/shotcfg.rs`, `shot/capture.rs`): the
-//! same bytes-to-text rules, the same `url` line. What Settings shows about the upload and what it writes back must
-//! not differ from what the bar does with the file.
+//! `%APPDATA%\topbar-shot.txt` as the bar itself reads it: through the bar's own parser (`winrust_common::shotcfg`),
+//! so the bytes-to-text rules and the `url` line are the same. What Settings shows about the upload and what it writes
+//! back must not differ from what the bar does with the file.
 use std::path::Path;
+use winrust_common::shotcfg::{exact, parse};
 
 /// As much as the bar reads of the file.
 const MAX: u64 = 1 << 20;
-
-/// The file's text when its bytes say for certain what it is: UTF-16 with a byte order mark, or UTF-8.
-/// Only this may be written back: a guessed text can differ from what the user typed.
-pub(super) fn exact(bytes: &[u8]) -> Option<String> {
-    let units = |b: &[u8], unit: fn([u8; 2]) -> u16| {
-        let text = String::from_utf16(&b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect::<Vec<_>>()).ok();
-        text.filter(|_| b.chunks_exact(2).remainder().is_empty())
-    };
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => units(rest, u16::from_le_bytes),
-        [0xFE, 0xFF, rest @ ..] => units(rest, u16::from_be_bytes),
-        _ => String::from_utf8(bytes.to_vec()).ok(),
-    }
-}
 
 /// Text in the system's ANSI code page: what the bar falls back to for reading.
 fn ansi(data: &[u8]) -> String {
@@ -30,8 +17,7 @@ fn ansi(data: &[u8]) -> String {
 
 /// The value of the `url` line the bar uses: the key in lower case only, `#` lines skipped, the last one wins.
 pub(super) fn url(text: &str) -> String {
-    let lines = text.lines().map(|l| l.trim_start_matches('\u{feff}').trim()).filter(|l| !l.starts_with('#'));
-    lines.filter_map(|l| l.split_once('=')).rfind(|(k, _)| k.trim() == "url").map(|(_, v)| v.trim().to_string()).unwrap_or_default()
+    parse(text).url
 }
 
 /// The computer an upload to `url` goes to, with its port when one is named. None for an address the bar refuses

@@ -53,6 +53,7 @@ pub mod search;
 pub mod secure;
 pub mod settings;
 pub mod shortcuts;
+pub mod shotcfg;
 pub mod startup;
 pub mod store;
 pub mod style;
