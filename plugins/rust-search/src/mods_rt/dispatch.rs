@@ -20,14 +20,15 @@ pub(super) unsafe extern "system" fn win_event(_: windows_sys::Win32::UI::Access
     event(name, |sc, f| fire(sc, f, (w.clone(),)));
 }
 
-/// WM_CLIPBOARDUPDATE: the `on clipboard(text)` blocks, at most twice a second.
+/// WM_CLIPBOARDUPDATE: the `on clipboard(text)` blocks, at most twice a second. A copy its program marked as private
+/// (a password manager's) is no event for a mod.
 pub unsafe fn clipboard_changed() {
     let now = Instant::now();
     if rt(|r| r.clip_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))) {
         return;
     }
     rt(|r| r.clip_at = Some(now));
-    let text = get_clip();
+    let Some(text) = mod_clip() else { return };
     event("clipboard", |sc, f| fire(sc, f, (text.clone(),)));
 }
 
