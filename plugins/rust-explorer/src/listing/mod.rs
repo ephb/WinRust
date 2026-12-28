@@ -7,6 +7,7 @@ pub(super) use rows::rows_of;
 mod folder_path;
 mod group;
 mod icon_groups;
+mod links;
 mod load;
 mod locked;
 pub(super) mod pictures;

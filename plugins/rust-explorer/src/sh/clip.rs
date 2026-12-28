@@ -1,5 +1,5 @@
 use std::{ffi::c_void, path::PathBuf};
-use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*}, UI::Shell::{Common::ITEMIDLIST, *}}};
+use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW}, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock}, Ole::*}, UI::Shell::{Common::ITEMIDLIST, *}}};
 use super::{fileop::{wide, item}, drop_util::hdrop_paths};
 
 /// Background thumbnail loaders: GetImage for each (era, row, path) asked for, result posted to the main window.
@@ -145,13 +145,23 @@ fn has_clipboard_format(name: PCWSTR) -> bool {
     unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(name)).is_ok() }
 }
 
+/// Whether `m`, as another program returned it, is memory by handle (what `u.hGlobal` may be read as) and not a
+/// stream, a file name or nothing at all.
+pub(super) fn is_global(m: &STGMEDIUM) -> bool { m.tymed == TYMED_HGLOBAL.0 as u32 && !unsafe { m.u.hGlobal }.is_invalid() }
+
 pub(super) fn preferred_drop_effect(o: &IDataObject) -> Option<u32> {
     unsafe {
         let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
         let mut m = o.GetData(&fmt).ok()?;
-        let p = GlobalLock(m.u.hGlobal) as *const u32;
-        let v = (!p.is_null()).then(|| *p);
-        let _ = GlobalUnlock(m.u.hGlobal);
+        // the other program's memory: it may have handed over something else than was asked for, or less of it
+        let v = if is_global(&m) && GlobalSize(m.u.hGlobal) >= 4 {
+            let p = GlobalLock(m.u.hGlobal) as *const u32;
+            let v = (!p.is_null()).then(|| p.read_unaligned());
+            let _ = GlobalUnlock(m.u.hGlobal);
+            v
+        } else {
+            None
+        };
         ReleaseStgMedium(&mut m);
         v
     }
@@ -187,50 +197,6 @@ pub fn clip_get() -> Option<(Vec<PathBuf>, bool)> {
 }
 
 pub fn clip_clear() { unsafe { let _ = OleSetClipboard(None); } }
-
-/// Plain text on the clipboard ("Copy as path").
-pub fn clip_text(h: *mut c_void, text: &str) -> Result<()> {
-    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe {
-        OpenClipboard(Some(HWND(h)))?;
-        let put = (|| {
-            EmptyClipboard()?;
-            let hg = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), GlobalLock(hg) as *mut u16, wide.len());
-            let _ = GlobalUnlock(hg);
-            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(hg.0)))?; // the clipboard owns the memory from here
-            Ok(())
-        })();
-        let _ = CloseClipboard();
-        put
-    }
-}
-
-/// The text on the clipboard. Waits for a program that holds the clipboard or is slow to give the text: for worker threads.
-pub fn clip_text_get() -> Option<String> {
-    use windows::Win32::System::{DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard}, Memory::GlobalSize};
-    unsafe {
-        IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).ok()?;
-        let mut tries = 0;
-        while OpenClipboard(None).is_err() {
-            tries += 1;
-            if tries == 10 { return None; }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|data| {
-            let hg = HGLOBAL(data.0);
-            let p = GlobalLock(hg) as *const u16;
-            if p.is_null() { return None; }
-            let units = std::slice::from_raw_parts(p, GlobalSize(hg) / 2);
-            let text = units.split(|&c| c == 0).next().map(String::from_utf16_lossy);
-            let _ = GlobalUnlock(hg);
-            text
-        });
-        let _ = CloseClipboard();
-        text
-    }
-}
 
 pub(super) struct Pidls(pub(super) Vec<*mut ITEMIDLIST>);
 impl Drop for Pidls { fn drop(&mut self) { for p in &self.0 { unsafe { CoTaskMemFree(Some(*p as *const c_void)) }; } } }

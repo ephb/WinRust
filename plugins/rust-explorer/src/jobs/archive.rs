@@ -181,6 +181,30 @@ fn nt_time(ticks: u64) -> Option<std::time::SystemTime> {
     std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(since / 10_000_000, (since % 10_000_000) as u32 * 100))
 }
 
+/// The most a 7z decoder may ask for (its dictionary, a PPMd model): the archive names the size, and a few bytes can
+/// name gigabytes. A quarter of the installed memory, between 64 MB (what 7-Zip's strongest preset takes) and 1 GB.
+fn decoder_limit_kb(installed: u64) -> usize {
+    ((installed / 4).clamp(64 << 20, 1 << 30) >> 10) as usize
+}
+
+#[cfg(test)]
+#[test]
+fn a_7z_decoder_gets_a_share_of_the_memory_within_bounds() {
+    assert_eq!(decoder_limit_kb(0), 64 << 10, "memory not told: what an ordinary archive needs");
+    assert_eq!(decoder_limit_kb(2 << 30), 512 << 10);
+    assert_eq!(decoder_limit_kb(64 << 30), 1 << 20, "never more than 1 GB");
+}
+
+/// One thread: several of them unpack a whole block into memory before a byte of it is counted or can be cancelled.
+fn open_7z(archive: &Path) -> Result<sevenz_rust2::ArchiveReader<std::fs::File>, sevenz_rust2::Error> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
+    let installed = if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { m.ullTotalPhys } else { 0 };
+    let mut reader = sevenz_rust2::ArchiveReader::new_with_memory_limit(fs::File::open(archive)?, sevenz_rust2::Password::empty(), decoder_limit_kb(installed))?;
+    reader.set_thread_count(1);
+    Ok(reader)
+}
+
 /// Entry names that would land outside `out` are refused (zip-slip).
 #[cfg(test)]
 pub(super) fn extract_one(archive: &Path, out: &Path) -> Result<(), String> {
@@ -199,23 +223,27 @@ fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> 
         made.add(out);
         let zone = crate::zone::of(archive);
         let mut budget = crate::zipx::Budget::for_dir(out);
-        let r = sevenz_rust2::decompress_file_with_extract_fn(archive, out, |entry, data, _| {
-            if !p.wait() { return Ok(false); }
-            let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
-            made.add(&path);
-            if entry.is_directory() {
-                fs::create_dir_all(&path)?;
-                return Ok(true);
-            }
-            let path = crate::zipx::unused(path);
-            made.add(&path);
-            if let Some(d) = path.parent() { fs::create_dir_all(d)?; }
-            let file = fs::File::create_new(&path)?;
-            if let Err(e) = write_7z(entry, &mut Stoppable(data, p), file, &path, zone.as_ref(), &mut budget) {
-                let _ = fs::remove_file(&path); // half a file, or one without its mark, does not stay
-                return Err(e.into());
-            }
-            Ok(true)
+        let r = open_7z(archive).and_then(|mut reader| {
+            fs::create_dir_all(out)?;
+            reader.for_each_entries(|entry, data| {
+                if !p.wait() { return Ok(false); }
+                let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
+                budget.take_entry()?;
+                made.add(&path);
+                if entry.is_directory() {
+                    fs::create_dir_all(&path)?;
+                    return Ok(true);
+                }
+                let path = crate::zipx::unused(path);
+                made.add(&path);
+                if let Some(d) = path.parent() { fs::create_dir_all(d)?; }
+                let file = fs::File::create_new(&path)?;
+                if let Err(e) = write_7z(entry, &mut Stoppable(data, p), file, &path, zone.as_ref(), &mut budget) {
+                    let _ = fs::remove_file(&path); // half a file, or one without its mark, does not stay
+                    return Err(e.into());
+                }
+                Ok(true)
+            })
         });
         if p.cancelled() || (r.is_err() && budget.spent()) { made.remove(); }
         if p.cancelled() { return Err("cancelled".into()); }
