@@ -26,6 +26,9 @@ thread_local! {
 
 pub(super) static STOP: AtomicBool = AtomicBool::new(false);
 pub(super) const FOUND: u32 = WM_APP + 1;
+/// What the search thread found, waiting for FOUND. The message only says "look": one can come from any program on
+/// the desktop (also to an elevated editor from one that is as well), so nothing in it is taken for an address.
+static DONE: std::sync::Mutex<Option<(Search, Option<crate::regsearch::Hit>)>> = std::sync::Mutex::new(None);
 
 pub(super) fn tree_h() -> HWND {
     TREE.get() as HWND
@@ -126,8 +129,8 @@ pub(super) fn find(h: HWND, ask: bool) {
     std::thread::spawn(move || {
         let values = |p: &str| reg::values(&readable(p)).into_iter().map(|(n, ty, d)| (n, show(ty, &d))).collect();
         let hit = search.step(|p| reg::subkeys(&readable(p)), values, &STOP);
-        let done = Box::into_raw(Box::new((search, hit)));
-        unsafe { PostMessageW(window as HWND, FOUND, 0, done as isize) };
+        *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((search, hit));
+        unsafe { PostMessageW(window as HWND, FOUND, 0, 0) };
     });
 }
 
@@ -262,7 +265,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             _ => {}
         },
         FOUND => {
-            let (search, hit) = *unsafe { Box::from_raw(lp as *mut (Search, Option<crate::regsearch::Hit>)) };
+            let Some((search, hit)) = DONE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return 0 };
             BUSY.set(false);
             match hit {
                 Some((path, value)) => {
