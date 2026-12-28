@@ -73,7 +73,7 @@ pub fn ask(d: char, q: &str) -> Option<io::Result<String>> {
                 Err(e) => return Err(e),
             }
         }
-        Ok(paths_only(&String::from_utf8_lossy(&out)))
+        Ok(reply::paths_only(&String::from_utf8_lossy(&out), d))
     })())
 }
 
@@ -89,11 +89,6 @@ fn trusted(p: &fs::File) -> bool {
         LocalFree(sd as _);
         ok
     }
-}
-
-/// No file name holds U+0001: such a line would be taken for an instant row with an action of its own.
-fn paths_only(reply: &str) -> String {
-    reply.split_inclusive('\n').filter(|l| !l.starts_with('\u{1}')).collect()
 }
 
 fn has_word_start(haystack: &str, needle: &str) -> bool {
@@ -184,8 +179,10 @@ pub fn sort_paths(paths: &mut [String], q: &str) {
 }
 
 mod folder;
+mod reply;
 mod rules;
 pub use folder::{NAMED, NAMED_MAX, names_in};
+pub use reply::{drive_path, path_below, path_on};
 pub use rules::{
     Exclude, exclude_file, excludes, hidden, is_pinned, parse_excludes, pin_first, pins, pins_file,
     request, toggle_pin,
@@ -412,12 +409,6 @@ mod tests {
         ];
         sort_paths(&mut cn, "edge");
         assert_eq!(cn[0], r"D:\docs\文档 edge.txt");
-    }
-
-    #[test]
-    fn instant_rows_never_come_from_a_service() {
-        assert_eq!(paths_only("C:\\a\n\u{1}x\u{1}\u{1}\u{1}run:calc\nC:\\b\n"), "C:\\a\nC:\\b\n");
-        assert_eq!(paths_only("\u{2}ok\nC:\\a"), "\u{2}ok\nC:\\a");
     }
 
     fn rules(t: &str) -> Vec<Exclude> {

@@ -67,13 +67,14 @@ pub fn excludes() -> Vec<Exclude> {
     exclude_file().and_then(|f| fs::read_to_string(f).ok()).map_or_else(Vec::new, |t| parse_excludes(&t))
 }
 
-/// A result path (`D:\a\b.txt`) one of the rules hides. Other lines (`... 5 more`) are never hidden.
+/// A result path (`D:\a\b.txt`) one of the rules hides. The `... 5 more` line is never hidden. Any other line without a
+/// drive letter is: no rule can be checked against it, so it does not get past the rules either.
 pub fn hidden(rules: &[Exclude], path: &str) -> bool {
     if rules.is_empty() {
         return false;
     }
     let mut it = path.split('\\');
-    let Some(d) = it.next().and_then(|r| r.strip_suffix(':')).filter(|r| r.len() == 1).and_then(|r| r.chars().next()) else { return false };
+    let Some(d) = it.next().and_then(|r| r.strip_suffix(':')).filter(|r| r.len() == 1).and_then(|r| r.chars().next()).filter(char::is_ascii_alphabetic) else { return !path.starts_with("... ") };
     // Content search checks every candidate against names like .git and node_modules.
     // Scan once without collecting components, sharing Unicode lowercase work across rules.
     if rules.iter().all(|r| r.drive.is_none() && r.parts.len() == 1) {
@@ -182,7 +183,10 @@ mod tests {
             let comps: Vec<_> = path.split('\\').skip(1).filter(|c| !c.is_empty()).collect();
             assert_eq!(hidden(&rules, path), rules.iter().any(|r| r.hides('C', &comps)), "{path}");
         }
-        assert!(!hidden(&rules, r"relative\.git"));
+        for no_drive in [r"relative\.git", r"relative\file", r"\\server\share\file", r"\\?\C:\src\.git\config", r"\Users\file", r"1:\file", ""] {
+            assert!(hidden(&rules, no_drive), "{no_drive}");
+        }
+        assert!(!hidden(&rules, "... 12 more"));
     }
 
     #[test]

@@ -7,18 +7,10 @@ const DRIVE_FIXED: u32 = 3;
 #[allow(unused_imports)] // each binary uses its own part
 pub use winrust_common::search::{ask, drive_letters, pipe_name};
 
-/// A line of a service's reply that is a file on a drive of this PC: `X:\name...`, with no control character in it.
-/// The service is trusted, the names in its index are whatever a disk holds: a line that is no such path (a network
-/// path, a relative one, an instant row's marker) is not shown, not opened and not asked for an icon.
-pub fn drive_path(line: &str) -> bool {
-    let b = line.as_bytes();
-    b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && b[3] != b'\\' && !line.chars().any(char::is_control)
-}
-
-/// [`drive_path`] on drive `d`.
-pub fn path_on(line: &str, d: char) -> bool {
-    drive_path(line) && line.starts_with(|c: char| c.eq_ignore_ascii_case(&d))
-}
+/// Which lines of a service's reply are results (`winrust_common::search::reply`): the pipe client drops the others,
+/// and what rs and the launcher show, open or ask an icon for is checked with the same two once more.
+#[allow(unused_imports)]
+pub use winrust_common::search::{drive_path, path_on};
 
 /// Fixed (non-removable, non-network) drives formatted as NTFS: the ones the service can index.
 pub fn fixed_ntfs_drives() -> Vec<char> {

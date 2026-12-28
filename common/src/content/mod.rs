@@ -81,7 +81,8 @@ pub fn search(query: &Query, alive: impl Fn() -> bool + Sync, found: impl Fn(&[S
     if lines.next() != Some("\u{2}ok") {
         return None;
     }
-    let files: Vec<&str> = lines.filter(|p| !search::hidden(&rules, p)).collect();
+    // only what is below the folder that was asked for is opened, whatever a name in the index looks like
+    let files: Vec<&str> = lines.filter(|p| search::path_below(p, &folder) && !search::hidden(&rules, p)).collect();
     let files = newest_first(&files, &alive);
     if !alive() {
         return Some(vec![]); // typed past: do not load the cache for nothing

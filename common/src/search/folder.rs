@@ -16,13 +16,15 @@ fn named(reply: &str) -> Option<Vec<String>> {
     reply.strip_prefix(NAMED)?.strip_prefix('\n').map(|paths| paths.lines().map(String::from).collect())
 }
 
-/// Full paths of everything below `folder` (`C:\dir`, no link on its way) with `text` in its name, in no order. None = no
+/// Full paths of everything below `folder` (`C:\dir` or `C:\`, no link on its way) with `text` in its name, in no order. None = no
 /// index can tell: no service for the drive, one that is too old, or too many hits.
 pub fn names_in(folder: &str, text: &str) -> Option<Vec<String>> {
     if text.is_empty() || text.contains(['\n', LIST]) || folder.contains(['\n', LIST]) { return None; }
     let request = folder_request(folder, &text.to_lowercase());
     if request.len() > super::REQUEST_MAX { return None; }
-    named(&ask(folder.chars().next()?.to_ascii_uppercase(), &request)?.ok()?)
+    let mut paths = named(&ask(folder.chars().next()?.to_ascii_uppercase(), &request)?.ok()?)?;
+    paths.retain(|p| super::path_below(p, folder)); // nothing from elsewhere, whatever a name in the index looks like
+    Some(paths)
 }
 
 #[cfg(test)]

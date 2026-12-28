@@ -48,6 +48,9 @@ pub(super) struct Probed {
 /// Probes `path` once on an open handle (following symlinks, rejecting directories, oversized files,
 /// and cloud-only placeholders). `stamp` is `None` if a reliable identity/change stamp cannot be read.
 pub(super) fn probe(path: &str, max_size: u64, in_cloud: u32) -> Option<Probed> {
+    if !crate::search::drive_path(path) {
+        return None; // a network path, a device or a relative one is never opened
+    }
     let file = fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
