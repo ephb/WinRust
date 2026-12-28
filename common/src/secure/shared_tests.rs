@@ -179,14 +179,22 @@ fn an_entry_that_cannot_be_dealt_with_fails_the_repair_only_after_the_rest_was_d
     std::fs::write(dir.join("a-theirs.txt"), "x").unwrap();
     hide(&dir.join("a-theirs.txt")); // not an administrators' file: it has to go, and cannot while it is held
     std::fs::write(dir.join("z-ours.txt"), "kept").unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub").join("keep.txt"), "kept").unwrap();
+    std::fs::write(dir.join("sub").join("theirs.txt"), "x").unwrap();
+    hide(&dir.join("sub").join("theirs.txt"));
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("a-theirs.txt")).unwrap();
+    let held_below = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("sub").join("theirs.txt")).unwrap();
     assert!(run(&d).is_err());
+    assert_eq!(std::fs::read(dir.join("sub").join("keep.txt")).unwrap(), b"kept", "a folder is not thrown away for one entry in it");
+    assert!(protected(&dir.join("sub").join("keep.txt")));
+    drop(held_below);
     assert!(protected(&dir) && protected(&dir.join("z-ours.txt")), "the entries after it were gone through");
     assert!(dir.join("style.txt").is_file() && dir.join("lang.txt").is_file(), "and the shared files made");
     // an administrators' file that is merely held open is no reason to fail: it is as the repair leaves it already
     drop(held);
     run(&d).unwrap();
-    assert!(!dir.join("a-theirs.txt").exists());
+    assert!(!dir.join("a-theirs.txt").exists() && !dir.join("sub").join("theirs.txt").exists() && dir.join("sub").join("keep.txt").is_file());
     let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("z-ours.txt")).unwrap();
     run(&d).unwrap();
     drop(_held);

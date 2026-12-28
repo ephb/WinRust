@@ -155,8 +155,8 @@ pub(crate) fn busy(e: &io::Error) -> bool {
 
 /// [`open`] with the sharing other handles are left (`SHARE_ALL`, `SHARE_NO_DELETE`). Never waits for whoever holds an
 /// opportunistic lock on the file: any user who may open a file can hold one, and never answer. The holder is told to
-/// let go and gets a few moments (a virus scanner or the indexer does at once); after that the file counts as in use,
-/// see [`busy`].
+/// let go and gets a few milliseconds (a virus scanner or the indexer does at once; the settings are read on window
+/// threads, which must not stall); after that the file counts as in use, see [`busy`].
 pub(crate) fn open_shared(parent: Option<&Handle>, name: &[u16], access: u32, share: u32, disposition: u32, options: u32, security: *const c_void) -> io::Result<(Handle, bool)> {
     if parent.is_some() && !component_ok(name) {
         return Err(invalid("not a plain file name"));
@@ -173,7 +173,7 @@ pub(crate) fn open_shared(parent: Option<&Handle>, name: &[u16], access: u32, sh
     };
     let follow = if parent.is_some() { OPEN_REPARSE_POINT } else { 0 };
     let options = options | SYNCHRONOUS | BACKUP_INTENT | COMPLETE_IF_OPLOCKED | follow;
-    for wait_ms in [1, 4, 15, 30, 0] {
+    for wait_ms in [2, 8, 0] {
         let mut handle: HANDLE = std::ptr::null_mut();
         let mut status = IoStatusBlock { status: 0, information: 0 };
         let r = unsafe { NtCreateFile(&mut handle, access | SYNCHRONIZE | READ_ATTRIBUTES, &attributes, &mut status, null(), 0x80, share, disposition, options, null(), 0) };

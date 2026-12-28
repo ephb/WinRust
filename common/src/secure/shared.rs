@@ -175,7 +175,7 @@ impl MachineDir<'_> {
             let name = wide(&e.name);
             let shared = depth == 0 && self.shared(&name);
             let done = match self.settle(dir, &name, r, depth) {
-                Ok(()) => Ok(()),
+                Ok(below) => below,
                 // in use, and a shared file or already as the repair would leave it: nothing to do, nothing to remove
                 Err(e) if nt::busy(&e) && self.may_stay(dir, &name, r, shared, true) => Ok(()),
                 // not one to keep: it goes, unless it is a shared file that is in use (`fill` and the writers deal with it)
@@ -194,14 +194,15 @@ impl MachineDir<'_> {
         nt::info(&h).is_ok_and(|i| !i.is_link() && !i.is_dir()) && (shared || (settled && (r.trusted)(&h) && (r.closed)(&h)))
     }
 
-    /// One entry gets the folder's owner and permissions, or an error when it is not one to keep.
+    /// One entry gets the folder's owner and permissions, or an error when it is not one to keep. For a folder that
+    /// is kept, the inner result is what `clean` met below it (the folder is not removed for that).
     ///
     /// A file is opened so that the handle takes part in sharing (it reads) and does not share deletion. Windows then
     /// refuses the open while anybody holds a handle that could delete or rename one of the file's names, and lets
     /// nobody open such a handle until this one is closed: the number of names cannot drop meanwhile. Without that,
     /// a second name planted here for a file elsewhere could be taken away between the open and the count, and that
     /// other file would get these permissions.
-    fn settle(&self, dir: &Dir, name: &[u16], r: &Rules, depth: usize) -> io::Result<()> {
+    fn settle(&self, dir: &Dir, name: &[u16], r: &Rules, depth: usize) -> io::Result<io::Result<()>> {
         let info = nt::info(&nt::open(Some(&dir.h), name, 0, nt::OPEN, 0, null())?.0)?;
         let shared = depth == 0 && self.shared(name);
         if info.is_link() {
@@ -216,7 +217,7 @@ impl MachineDir<'_> {
                 return Err(refused("not an administrators' folder"));
             }
             acl::apply(&h, &self.sd(Kind::Dir, r)?, r.set_owner)?;
-            return self.clean(&Dir { h }, r, depth + 1);
+            return Ok(self.clean(&Dir { h }, r, depth + 1));
         }
         // the handle that is worked on is the one that is checked: the entry may have been swapped since the look above
         let (h, _) = nt::open_shared(Some(&dir.h), name, OWN, nt::SHARE_NO_DELETE, nt::OPEN, nt::NOT_DIRECTORY, null())?;
@@ -228,7 +229,7 @@ impl MachineDir<'_> {
         if !shared && !(r.trusted)(&h) {
             return Err(refused("not an administrators' file"));
         }
-        acl::apply(&h, &self.sd(if shared { Kind::SharedFile } else { Kind::File }, r)?, r.set_owner)
+        acl::apply(&h, &self.sd(if shared { Kind::SharedFile } else { Kind::File }, r)?, r.set_owner).map(Ok)
     }
 
     /// Every shared file exists: a user cannot create one in this folder, only write to it. One that has a second
