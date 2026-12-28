@@ -71,15 +71,16 @@ impl Data {
             let exe = p.exe().map(|e| e.display().to_string()).filter(|e| !e.is_empty());
             let parent = p.parent().and_then(|pp| src.sys.process(pp)).map(|x| x.name().to_string_lossy());
             let exists = !slow.gone.contains(&pid);
+            let start_time = p.start_time();
+            // the same test `suspect::assess` uses: what is not Windows' own gets its signature checked
             let sig = match exe.as_deref() {
-                Some(e) if !(e.len() >= windir.len() && e.as_bytes()[..windir.len()].eq_ignore_ascii_case(windir.as_bytes())) => self.sig.get(e),
+                Some(e) if !suspect::windows_own(e, windir) => self.sig.get((pid, start_time), e),
                 _ => suspect::Sig::Unknown,
             };
             let name = p.name().to_string_lossy().into_owned();
             let facts = suspect::Facts { name: &name, exe: exe.as_deref(), parent: parent.as_deref(), exists, sig, windir };
             let reasons = self.assessed.reasons(pid, &facts, lang, suspect::assess);
             let d = p.disk_usage();
-            let start_time = p.start_time();
             let cmd = reuse_cmd(&mut prev_cmds, pid, start_time, p.cmd());
             self.procs.push(Proc {
                 pid,
@@ -101,6 +102,7 @@ impl Data {
             });
         }
         self.assessed.retain(|pid| cur.contains_key(&pid));
+        self.sig.retain(|(pid, _)| cur.contains_key(pid));
         self.user_cache.retain(|k, _| cur.contains_key(k));
         self.efficiency.retain(|p| cur.contains_key(p));
         self.suspended.retain(|p| cur.contains_key(p));
