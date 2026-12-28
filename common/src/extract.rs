@@ -2,13 +2,12 @@
 //! Open XML (.docx/.xlsx/.pptx are zip files; Windows has no filter for them without Office), and PDF and old Office
 //! through the filters Windows ships for its own indexer (IFilter).
 use std::{
-    ffi::c_void,
-    fs,
+    ffi::{OsStr, c_void},
     io::{Read, Write},
-    os::windows::{ffi::OsStrExt, process::CommandExt},
+    os::windows::ffi::OsStrExt,
     path::Path,
-    process::{Command, Stdio},
     ptr::null_mut,
+    sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}},
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -21,72 +20,117 @@ use windows_sys::{
     core::GUID,
 };
 
+mod budget;
+mod ooxml;
+mod sandbox;
 mod worksheet;
 
 const MAX_TEXT: usize = 32 << 20;
+/// No file longer than this is read, whatever its kind (the content search asks for less).
+const MAX_FILE: u64 = 64 << 20;
+/// What a filter process may send back: its own limit of `MAX_TEXT / 2` UTF-16 units, as UTF-8.
+const MAX_FILTERED: usize = MAX_TEXT / 2 * 3;
+/// An Office document that takes longer is given up (and tried again by the next search).
+const OFFICE_TIME: Duration = Duration::from_secs(10);
 
 /// Lowercased text of the file. Some("") = a binary with no text; None = it could not be read this time.
 pub fn text(path: &str) -> Option<String> {
+    text_while(path, &|| true)
+}
+
+/// [`text`] for a search that may be over before the file is read: once `alive` says false, the work on this file
+/// stops (also in the middle of a large document) and the answer is None.
+pub fn text_while(path: &str, alive: &dyn Fn() -> bool) -> Option<String> {
     let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let size = std::fs::metadata(path).ok()?.len();
+    if size > MAX_FILE {
+        return None;
+    }
     let t = match ext.as_str() {
-        "docx" | "xlsx" | "pptx" => ooxml(&fs::read(path).ok()?)?,
-        "pdf" | "doc" | "xls" | "ppt" => apart(path)?,
-        _ => plain(&fs::read(path).ok()?),
+        "docx" | "xlsx" | "pptx" => {
+            let _file = budget::FILES.take(size, alive)?;
+            let zip = read(path)?;
+            let plan = ooxml::plan(&zip)?;
+            // the unpacked XML, the text taken from it and the lowercased text
+            let _text = budget::TEXTS.take(3 * plan.declared().min(MAX_TEXT) as u64, alive)?;
+            ooxml::text(&zip, &plan, &ooxml::Limits { text: MAX_TEXT, alive, deadline: Instant::now() + OFFICE_TIME })?.to_lowercase()
+        }
+        "pdf" | "doc" | "xls" | "ppt" => {
+            // the filter process holds the document several times over, this one its text; small ones run side by side
+            let _text = budget::TEXTS.take(size.saturating_mul(4).clamp(16 << 20, 128 << 20), alive)?;
+            apart(path, alive)?.to_lowercase()
+        }
+        _ => {
+            // the bytes, their decoded text (twice for a file that is not UTF-8) and the lowercased text
+            let _file = budget::FILES.take(size.saturating_mul(5), alive)?;
+            plain(&read(path)?).to_lowercase()
+        }
     };
-    Some(t.to_lowercase())
+    Some(t)
+}
+
+/// The whole file, None when it has grown past `MAX_FILE` since it was measured.
+fn read(path: &str) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_FILE + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= MAX_FILE).then_some(data)
 }
 
 /// The argument that turns a WinRust program into the filter process, see `serve_filter`.
 const FILTER_ARG: &str = "--filter-text";
 const FILTER_TIME: Duration = Duration::from_secs(20);
 
-/// Windows' filters parse whatever file they are given: in a process of their own, so one that crashes or hangs on a
-/// broken document takes nothing with it. One that crashes it counts as without text until it changes; one that ran out of
-/// time is tried again by the next search.
-fn apart(path: &str) -> Option<String> {
-    let mut c = Command::new(std::env::current_exe().ok().filter(|_| !crate::secure::elevated())?); // other people's parsers, with this process's token: never as administrator
-    c.args([FILTER_ARG, path]).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    run(c, FILTER_TIME)
+/// Windows' filters parse whatever file they are given: in a process of their own with next to no rights (see
+/// `sandbox`), so one that crashes, hangs or is taken over by a broken document takes nothing with it. One that
+/// crashes counts as without text until it changes; one that ran out of time is tried again by the next search.
+fn apart(path: &str, alive: &dyn Fn() -> bool) -> Option<String> {
+    let exe = std::env::current_exe().ok().filter(|_| !crate::secure::elevated())?; // other people's parsers: never started from an administrator's process
+    run(sandbox::spawn(&exe, &[OsStr::new(FILTER_ARG), OsStr::new(path)])?, FILTER_TIME, alive)
 }
 
-/// The child's output; None when it says it could not read the file (exit 1), ran out of time or did not start.
-fn run(mut command: Command, limit: Duration) -> Option<String> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut pipe = child.stdout.take()?;
+/// The child's output; None when it says it could not read the file (exit 1), ran out of time, or nobody waits for it
+/// any more. Output past `MAX_FILTERED` is not taken: such a child is ended and counts as crashed.
+fn run(mut child: sandbox::Child, limit: Duration, alive: &dyn Fn() -> bool) -> Option<String> {
+    let mut pipe = child.out.take()?;
+    let over = Arc::new(AtomicBool::new(false));
+    let too_much = over.clone();
     // read while it runs: a long text would fill the pipe and stall the child
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
-        let _ = pipe.read_to_end(&mut out);
+        let _ = (&mut pipe).take(MAX_FILTERED as u64 + 1).read_to_end(&mut out);
+        too_much.store(out.len() > MAX_FILTERED, Relaxed);
         out
     });
     let end = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
+    let code = loop {
+        if let Some(code) = child.wait(Duration::from_millis(10)) {
+            break code;
+        }
+        if over.load(Relaxed) || Instant::now() >= end || !alive() {
+            child.kill();
+            break if over.load(Relaxed) { u32::MAX } else { 1 };
         }
     };
     let out = reader.join().ok()?;
-    match status?.code() {
-        Some(0) => Some(String::from_utf8_lossy(&out).into_owned()),
-        Some(1) => None,
+    match code {
+        _ if out.len() > MAX_FILTERED => Some(String::new()),
+        0 => Some(String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())),
+        1 => None,
         _ => Some(String::new()), // crashed
     }
 }
 
 /// Call first in `main` of a program that searches file contents: true = this process was the filter and is done.
+/// It reads the document only as the limited process `sandbox` starts: with an ordinary user's rights or more it
+/// refuses, so that no other way of starting it has a filter parse a file with those.
 pub fn serve_filter() -> bool {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_none_or(|a| a != FILTER_ARG) {
         return false;
     }
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) }; // no crash dialog for a broken file
-    match args.next().filter(|_| !crate::secure::elevated()).and_then(|p| filtered(&p.to_string_lossy())) {
+    let limited = crate::secure::integrity_level().is_some_and(|level| level < crate::secure::INTEGRITY_MEDIUM);
+    match args.next().filter(|_| limited).and_then(|p| filtered(&p.to_string_lossy())) {
         Some(text) => {
             let _ = std::io::stdout().write_all(text.as_bytes());
         }
@@ -121,87 +165,6 @@ fn ansi(data: &[u8], page: u32) -> String {
     let mut wide = vec![0u16; data.len()]; // one unit per byte at most
     let n = unsafe { MultiByteToWideChar(page, 0, data.as_ptr(), data.len() as i32, wide.as_mut_ptr(), wide.len() as i32) };
     String::from_utf16_lossy(&wide[..n.max(0) as usize])
-}
-
-fn le(d: &[u8], at: usize, n: usize) -> Option<usize> {
-    Some(d.get(at..at.checked_add(n)?)?.iter().rev().fold(0, |v, &b| v << 8 | b as usize))
-}
-
-/// The parts of a document that hold its text, out of the zip's central directory.
-fn ooxml(zip: &[u8]) -> Option<String> {
-    ooxml_with_budget(zip, MAX_TEXT)
-}
-
-fn ooxml_with_budget(zip: &[u8], mut budget: usize) -> Option<String> {
-    let end = zip.windows(4).rposition(|w| w == b"PK\x05\x06")?;
-    let (count, mut at) = (le(zip, end.checked_add(10)?, 2)?, le(zip, end.checked_add(16)?, 4)?);
-    let mut out = String::new();
-    let mut parts = Vec::new();
-    for _ in 0..count {
-        if zip.get(at..at.checked_add(4)?)? != b"PK\x01\x02" {
-            return None;
-        }
-        let method = le(zip, at.checked_add(10)?, 2)?;
-        let size = le(zip, at.checked_add(20)?, 4)?;
-        let unpacked = le(zip, at.checked_add(24)?, 4)?;
-        let name_len = le(zip, at.checked_add(28)?, 2)?;
-        let skip = le(zip, at.checked_add(30)?, 2)?.checked_add(le(zip, at.checked_add(32)?, 2)?)?;
-        let local = le(zip, at.checked_add(42)?, 4)?;
-        let name_start = at.checked_add(46)?;
-        let name_end = name_start.checked_add(name_len)?;
-        let name = std::str::from_utf8(zip.get(name_start..name_end)?).unwrap_or("");
-        at = name_end.checked_add(skip)?;
-        let sheet = name.strip_prefix("xl/worksheets/").is_some_and(|n| n.ends_with(".xml") && !n.contains('/'));
-        let wanted = sheet || name == "word/document.xml" || name == "xl/sharedStrings.xml" || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"));
-        if wanted {
-            parts.push((sheet, method, size, unpacked, local));
-        }
-    }
-    // Preserve shared strings even when large worksheets cannot fit in the extraction budget.
-    // Each part still shares the same bounded budget, including duplicate streams.
-    parts.sort_by_key(|part| part.0);
-    for (sheet, method, size, unpacked, local) in parts {
-        if sheet && unpacked > budget {
-            continue;
-        }
-        if zip.get(local..local.checked_add(4)?)? != b"PK\x03\x04" {
-            return None;
-        }
-        let local_name = le(zip, local.checked_add(26)?, 2)?;
-        let local_extra = le(zip, local.checked_add(28)?, 2)?;
-        let start = local.checked_add(30)?.checked_add(local_name)?.checked_add(local_extra)?;
-        let raw = zip.get(start..start.checked_add(size)?)?;
-        let xml = match method {
-            0 if raw.len() <= budget => raw.to_vec(),
-            0 => return None,
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, budget).ok()?,
-            _ => continue,
-        };
-        let Some(left) = budget.checked_sub(xml.len()) else { break };
-        budget = left;
-        let xml = String::from_utf8_lossy(&xml);
-        if sheet {
-            worksheet::inline_text(&xml, &mut out)?;
-        } else {
-            strip_tags(&xml, &mut out);
-        }
-    }
-    Some(out)
-}
-
-/// Tags go (Word splits one word across several of them); the end of a paragraph or cell becomes a line break.
-fn strip_tags(xml: &str, out: &mut String) {
-    for (i, piece) in xml.split('<').enumerate() {
-        let (tag, text) = if i == 0 { ("", piece) } else { piece.split_once('>').unwrap_or((piece, "")) };
-        if matches!(tag, "/w:p" | "/a:p" | "/si" | "w:tab/" | "w:br/") {
-            out.push('\n');
-        }
-        if text.contains('&') {
-            out.push_str(&text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"));
-        } else {
-            out.push_str(text);
-        }
-    }
 }
 
 #[link(name = "query")]
@@ -302,89 +265,103 @@ fn filtered(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A zip with one deflated part, as Office writes it.
-    fn zip(name: &str, body: &[u8]) -> Vec<u8> {
-        let z = miniz_oxide::deflate::compress_to_vec(body, 6);
-        let le2 = |v: usize| (v as u16).to_le_bytes();
-        let le4 = |v: usize| (v as u32).to_le_bytes();
-        let mut out = [&b"PK\x03\x04"[..], &[0; 22], &le2(name.len()), &le2(0), name.as_bytes(), &z].concat();
-        let dir = out.len();
-        out.extend([&b"PK\x01\x02"[..], &[0; 6], &le2(8), &[0; 8], &le4(z.len()), &le4(body.len()), &le2(name.len()), &[0; 12], &le4(0), name.as_bytes()].concat());
-        out.extend([&b"PK\x05\x06"[..], &[0; 4], &le2(1), &le2(1), &le4(out.len() - dir), &le4(dir), &le2(0)].concat());
-        out
+    fn cmd(line: &str) -> sandbox::Child {
+        sandbox::spawn(Path::new(&crate::launch::system_program("cmd")), &[OsStr::new("/c"), OsStr::new(line)]).expect("a limited process")
     }
 
     #[test]
     fn a_filter_that_fails_or_hangs_is_cut_off() {
-        let cmd = |line: &str| {
-            let mut c = Command::new("cmd");
-            c.args(["/c", line]);
-            c
-        };
         let long = Duration::from_secs(20);
-        assert_eq!(run(cmd("echo hi"), long).unwrap().trim(), "hi");
-        assert_eq!(run(cmd("exit 1"), long), None);
-        assert_eq!(run(cmd("exit 9"), long), Some(String::new()), "a crash");
+        assert_eq!(run(cmd("echo hi"), long, &|| true).unwrap().trim(), "hi");
+        assert_eq!(run(cmd("exit 1"), long, &|| true), None);
+        assert_eq!(run(cmd("exit 9"), long, &|| true), Some(String::new()), "a crash");
         let t = Instant::now();
-        let mut ping = Command::new("ping"); // not through cmd: a grandchild would keep the pipe open
-        ping.args(["-n", "30", "127.0.0.1"]);
-        assert_eq!(run(ping, Duration::from_millis(200)), None, "not cached as empty");
+        let ping = || sandbox::spawn(Path::new(&crate::launch::system_program("ping")), &[OsStr::new("-n"), OsStr::new("30"), OsStr::new("127.0.0.1")]).unwrap();
+        assert_eq!(run(ping(), Duration::from_millis(300), &|| true), None, "not cached as empty");
+        assert_eq!(run(ping(), long, &|| t.elapsed() < Duration::from_millis(600)), None, "nobody waits any more");
         assert!(t.elapsed() < long);
     }
 
     #[test]
-    fn office_documents_give_their_words() {
-        let doc = zip("word/document.xml", "<w:p><w:r><w:t>Го</w:t></w:r><w:r><w:t>довой &amp; отчёт</w:t></w:r></w:p>".as_bytes());
-        assert_eq!(ooxml(&doc).unwrap(), "Годовой & отчёт\n");
-        assert_eq!(ooxml(b"not a zip"), None);
-        assert_eq!(ooxml(&doc[..doc.len() - 30]), None);
+    fn a_filter_process_has_next_to_no_rights() {
+        // whoami lists the groups of its token with their SIDs: the label is Low (S-1-16-4096), not Medium (S-1-16-8192)
+        let who = sandbox::spawn(Path::new(&crate::launch::system_program("whoami")), &[OsStr::new("/groups"), OsStr::new("/fo"), OsStr::new("csv")]).unwrap();
+        let groups = run(who, Duration::from_secs(20), &|| true).unwrap();
+        assert!(groups.contains("S-1-16-4096") && !groups.contains("S-1-16-8192"), "{groups}");
+        let privileges = sandbox::spawn(Path::new(&crate::launch::system_program("whoami")), &[OsStr::new("/priv"), OsStr::new("/fo"), OsStr::new("csv")]).unwrap();
+        let privileges = run(privileges, Duration::from_secs(20), &|| true).unwrap();
+        assert!(privileges.contains("SeChangeNotifyPrivilege") && !privileges.contains("SeShutdownPrivilege") && !privileges.contains("SeDebugPrivilege"), "{privileges}");
+        // one process and no more: the shell cannot start another program
+        let child = run(cmd("whoami"), Duration::from_secs(20), &|| true);
+        assert!(child.as_ref().is_none_or(|out| !out.contains('\\')), "{child:?}");
+        // and what it writes into the user's files is refused: a Low process writes only where Low is let in
+        let dir = std::env::temp_dir().join(format!("winrust-filter-low-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("written.txt");
+        let _ = run(cmd(&format!("echo x> \"{}\"", target.display())), Duration::from_secs(20), &|| true);
+        let written = target.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!written);
     }
 
-    #[test]
-    fn oversized_worksheet_does_not_hide_shared_strings_or_expand_budget() {
-        use std::io::Cursor;
-        use zip::{ZipWriter, write::SimpleFileOptions};
-        let shared = b"<sst><si><t>known</t></si></sst>";
-        let sheet = b"<worksheet><sheetData><row><c t='inlineStr'><is><t>later</t></is></c></row></sheetData></worksheet>";
-        let mut book = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, part) in [("xl/worksheets/sheet1.xml", &sheet[..]), ("xl/sharedStrings.xml", &shared[..])] {
-            book.start_file(name, SimpleFileOptions::default()).unwrap();
-            book.write_all(part).unwrap();
+    /// A one-page PDF with one line of text.
+    fn pdf(words: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 24 Tf 40 100 Td ({words}) Tj ET");
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>".to_string(),
+            format!("<</Length {}>>\nstream\n{stream}\nendstream", stream.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_string(),
+        ];
+        let (mut out, mut at) = ("%PDF-1.4\n".to_string(), Vec::new());
+        for (i, o) in objects.iter().enumerate() {
+            at.push(out.len());
+            out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
         }
-        let zip = book.finish().unwrap().into_inner();
-        assert_eq!(ooxml_with_budget(&zip, shared.len() + sheet.len() - 1).as_deref(), Some("known\n"));
-        assert_eq!(ooxml_with_budget(&zip, shared.len() + sheet.len()).as_deref(), Some("known\nlater\n"));
-        assert_eq!(ooxml_with_budget(&zip, shared.len() - 1), None);
+        let xref = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        at.iter().for_each(|a| out += &format!("{a:010} 00000 n \n"));
+        out += &format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+        out.into_bytes()
     }
+
+    /// What `filters_read_a_document_in_the_limited_process` starts this test program again for, as the limited
+    /// process: the document's text goes to the output. Run as a test, without a document to read, it does nothing.
     #[test]
-    fn ooxml_validates_headers_and_compression_methods() {
-        let zip_method = |name: &str, body: &[u8], method: u16| {
-            let le2 = |v: usize| (v as u16).to_le_bytes();
-            let le4 = |v: usize| (v as u32).to_le_bytes();
-            let mut out = [&b"PK\x03\x04"[..], &[0; 22], &le2(name.len()), &le2(0), name.as_bytes(), body].concat();
-            let dir = out.len();
-            out.extend([&b"PK\x01\x02"[..], &[0; 6], &le2(method as usize), &[0; 8], &le4(body.len()), &le4(body.len()), &le2(name.len()), &[0; 12], &le4(0), name.as_bytes()].concat());
-            out.extend([&b"PK\x05\x06"[..], &[0; 4], &le2(1), &le2(1), &le4(out.len() - dir), &le4(dir), &le2(0)].concat());
-            out
-        };
-        let body = b"<w:p><w:t>stored</w:t></w:p>";
-        let stored = zip_method("word/document.xml", body, 0);
-        assert_eq!(ooxml(&stored), Some("stored\n".to_string()));
-
-        // Unknown compression method (e.g. Deflate64 = 9) must be skipped instead of parsed as XML.
-        let unknown = zip_method("word/document.xml", body, 9);
-        assert_eq!(ooxml(&unknown), Some(String::new()));
-
-        // Corrupt local and central directory signatures must be rejected.
-        let mut bad_local = stored.clone();
-        bad_local[0] = b'X';
-        assert_eq!(ooxml(&bad_local), None);
-
-        let mut bad_cd = stored;
-        let cd_pos = bad_cd.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
-        bad_cd[cd_pos] = b'X';
-        assert_eq!(ooxml(&bad_cd), None);
+    fn filter_child() {
+        let Some(doc) = std::env::args().find(|a| a.ends_with("winrust-filter-test.pdf")) else { return };
+        println!("LEVEL<{:?}> TEXT<{:?}>", crate::secure::integrity_level(), filtered(&doc));
     }
+
+    #[test]
+    fn filters_read_a_document_in_the_limited_process() {
+        let dir = std::env::temp_dir().join(format!("winrust-filter-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("winrust-filter-test.pdf");
+        std::fs::write(&doc, pdf("WinRustNeedle in a document")).unwrap();
+        let here = filtered(&doc.to_string_lossy());
+        let out = here.as_ref().filter(|t| t.contains("WinRustNeedle")).map(|_| {
+            let me = std::env::current_exe().unwrap();
+            let child = sandbox::spawn(&me, &[OsStr::new("extract::tests::filter_child"), doc.as_os_str(), OsStr::new("--exact"), OsStr::new("--nocapture")]).unwrap();
+            run(child, Duration::from_secs(60), &|| true)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let Some(out) = out else { return eprintln!("no PDF filter on this system ({here:?}): nothing compared") };
+        let out = out.expect("the limited process answered");
+        assert!(out.contains(&format!("LEVEL<Some({})>", 0x1000)), "{out}");
+        assert!(out.contains("WinRustNeedle"), "the filter gave the text there too: {out}");
+    }
+
+    #[test]
+    fn more_output_than_a_filter_may_send_ends_it() {
+        // cmd repeats a line for as long as it is let: far past the limit
+        let t = Instant::now();
+        let flood = cmd("for /l %i in (1,1,2000000) do @echo 0123456789012345678901234567890123456789012345678901234567890123456789");
+        assert_eq!(run(flood, Duration::from_secs(120), &|| true), Some(String::new()));
+        assert!(t.elapsed() < Duration::from_secs(120));
+    }
+
 
     #[test]
     fn stat_chunk_buffer_meets_com_alignment_and_layout() {
