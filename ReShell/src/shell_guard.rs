@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     Security::{EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
     System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
-    UI::WindowsAndMessaging::GetShellWindow,
+    UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
 };
 
 /// Looks (one every 5 s) without a shell before each try: 10 s, then a minute, then five.
@@ -19,6 +19,11 @@ const WAITS: [u32; 3] = [2, 12, 60];
 /// Looks with a shell (~1 min) after which the tries start over.
 const STABLE: u32 = 12;
 const SHELLS: [&str; 3] = ["rs-shell.exe", "rust-explorer.exe", "explorer.exe"];
+
+/// A program that is a shell for this purpose, by its file name.
+fn is_shell(name: &str) -> bool {
+    SHELLS.iter().any(|shell| name.eq_ignore_ascii_case(shell))
+}
 
 #[derive(Default)]
 pub(crate) struct ShellGuard {
@@ -107,14 +112,17 @@ pub(crate) fn shell_running() -> bool {
         fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
     }
     unsafe {
-        if !GetShellWindow().is_null() {
+        // Windows 10 keeps a shell window of its own (ShellAppRuntime) when every real shell is gone: only a shell
+        // program's window answers the question without a look at the processes
+        let (window, mut owner) = (GetShellWindow(), 0u32);
+        if !window.is_null() && GetWindowThreadProcessId(window, &mut owner) != 0 && winrust_common::proc::exe_name(owner).is_some_and(|name| is_shell(&name)) {
             return true;
         }
         let (mut here, me) = (0u32, user_of(GetCurrentProcess()));
         if ProcessIdToSessionId(GetCurrentProcessId(), &mut here) == 0 {
             return true; // this session is not known: nothing can be said, nothing is started
         }
-        winrust_common::proc::list().into_iter().filter(|(_, name)| SHELLS.iter().any(|s| name.eq_ignore_ascii_case(s))).any(|(pid, _)| {
+        winrust_common::proc::list().into_iter().filter(|(_, name)| is_shell(name)).any(|(pid, _)| {
             let mut session = 0u32;
             if ProcessIdToSessionId(pid, &mut session) == 0 || session != here {
                 return false;
