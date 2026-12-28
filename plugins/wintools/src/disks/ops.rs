@@ -63,6 +63,9 @@ pub(super) fn letter(h: HWND) {
             _ => return info(h, t!("Эта буква занята или не подходит", "That letter is taken or not valid", tw: "此磁碟機代號已被使用或無效", uk: "Ця літера зайнята або не підходить", es: "Esa letra está ocupada o no es válida", fr: "Cette lettre est déjà prise ou n’est pas valide", de: "Dieser Buchstabe ist vergeben oder ungültig", tr: "Bu harf kullanılıyor veya geçerli değil")),
         }
     };
+    if new.is_some() && !v.role.changeable() {
+        return info(h, guard::refusal()); // said before the question below, and asked from the disk again after it
+    }
     if !v.mount.is_empty() && !confirm(h, &tf!("Программы, которые обращаются к {}, перестанут находить файлы. Продолжить?", "Programs that use {} will no longer find their files. Continue?", tw: "使用 {} 的程式將無法再找到檔案。確定要繼續嗎？", uk: "Програми, які звертаються до {}, перестануть знаходити файли. Продовжити?", es: "Los programas que usan {} dejarán de encontrar sus archivos. ¿Continuar?", fr: "Les programmes qui utilisent {} ne trouveront plus leurs fichiers. Continuer ?", de: "Programme, die {} verwenden, finden ihre Dateien nicht mehr. Fortfahren?", tr: "{} kullanan programlar dosyalarını artık bulamayacak. Devam edilsin mi?", v.mount)) {
         return;
     }

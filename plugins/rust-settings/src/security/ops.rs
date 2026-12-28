@@ -59,6 +59,8 @@ pub(super) fn valid_new_exclusion(p: &str) -> bool {
     valid_exclusion(t)
         && on_drive
         && !t.contains(['*', '?', '%', '"', '<', '>', '|', '/'])
+        // marks that are not seen and can turn the text around: the path must read on screen as it is
+        && !t.chars().any(|c| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'))
         && !t[2..].contains(':')
         && t[3..].split('\\').any(|part| !part.trim_matches(['.', ' ']).is_empty())
         && !t.split('\\').any(|part| part == ".." || part == ".")
