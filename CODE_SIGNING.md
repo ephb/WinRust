@@ -6,6 +6,7 @@ This is the policy of the fork [ephb/WinRust](https://github.com/ephb/WinRust). 
 
 - **No binaries are published.** The fork is built from source by the person who runs it (see [README](README.md#build)). There is no release to download and nothing to verify a download against.
 - **Not code-signed.** A self-built `WinRust.exe` carries no Authenticode signature, so Windows SmartScreen may warn about it. Signing in CI with the fork owner's own identity is planned; until then no signed build exists, and a file that claims to be a signed build of this fork is not from here.
+- **No CI at present.** GitHub Actions is switched off for this repository, so no build, test or artifact comes from it. The workflow files under `.github/` are kept for when the owner turns it on.
 - **Self-update is switched off** (`UPDATES_ENABLED = false` in `common/src/install/updates.rs`). The installer registers no update task and removes the `WinRust-update` task of an older install; no program asks any server for a newer version.
 
 ## Who can change the code
@@ -13,7 +14,8 @@ This is the policy of the fork [ephb/WinRust](https://github.com/ephb/WinRust). 
 | Role | Who |
 |---|---|
 | Owner, the only account with write access | [ephb](https://github.com/ephb) |
-| How changes land | pull requests against the `hardened` branch, which started at the audited upstream commit `b9cbbdd7` |
+| How changes land | pull requests that the owner reviews and merges. `hardened` is the reviewed branch; it started at the audited upstream commit `b9cbbdd7` |
+| Where the fixes are now | on the `integration` branch and in open pull requests. Until they are merged, `hardened` is still `b9cbbdd7` without any fix (see the [README](README.md#about-this-fork) for how to check) |
 
 Upstream changes are not merged automatically. Moving the fork forward means reviewing the difference between two pinned upstream commits.
 

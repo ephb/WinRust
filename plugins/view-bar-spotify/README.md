@@ -1,11 +1,13 @@
 <h1 align="center">View Bar Spotify</h1>
 
-<p align="center">A now-playing widget that lives inside the <a href="https://github.com/HuhDept/WinRust">WinRust</a> taskbar.</p>
+<p align="center">A now-playing widget that lives inside the WinRust taskbar.</p>
 
 <p align="center"><img src="docs/demo.gif" alt="The widget opening in the taskbar, showing the preview card, changing track, seeking, changing volume and switching styles"></p>
 
 > [!IMPORTANT]
-> This is a mod for WinRust, not a standalone app. **[WinRust](https://github.com/HuhDept/WinRust) must be installed.**
+> This is a mod for WinRust, not a standalone app. **WinRust must be installed**: here that means the build of this repository ([README](../../README.md#build)), not a download from the upstream project.
+>
+> This copy is part of the fork [ephb/WinRust](https://github.com/ephb/WinRust); the text below is the widget author's, corrected where it describes installing.
 
 ## Features
 
@@ -26,7 +28,7 @@
 
 ## Requirements
 
-- [WinRust](https://github.com/HuhDept/WinRust) with **topbar** and **rust-search**. The 3D backdrop also needs **rust-explorer**, which provides the WinRust desktop.
+- WinRust, built from this repository, with **topbar** and **rust-search**. The 3D backdrop also needs **rust-explorer**, which provides the WinRust desktop.
 - Windows 11 x64. Windows 10 (version 2004 or later) should work but is untested.
 
 ## Install

@@ -1,4 +1,4 @@
-> **Fork notice (English):** this is the hardened fork ephb/WinRust, not affiliated with upstream. It is self-built from audited commit `b9cbbdd7`; auto-update, standing elevation and the store are disabled, and no binaries are published. This translation is upstream's and still describes upstream behaviour: see [About this fork](README.md#about-this-fork).
+> **關於此分支。** 這是一個經過安全強化的分支（[ephb/WinRust](https://github.com/ephb/WinRust)），與上游 WinRust 專案無關。本分支不提供任何下載，需要從原始碼自行建置。自動更新已關閉。請以[英文 README](README.md#about-this-fork) 為準；本頁其餘內容是上游專案的譯文，描述的可能是上游的行為。
 
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
@@ -7,10 +7,7 @@
 <p align="center"><b>讓 Windows 更精簡，告別臃腫。</b><br>以 Rust 重寫工作列、檔案總管、檔案搜尋與工作管理員：原生、輕巧又快速。</p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
-  <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
@@ -22,7 +19,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><b>下載 WinRust.exe</b></a> ·
   <a href="#安裝">安裝</a> ·
   <a href="#裝了些什麼">包含內容</a> ·
   <a href="#基準測試">基準測試</a> ·
@@ -37,8 +33,6 @@
 
 > [!WARNING]
 > **請先讀這裡。** WinRust 會關閉 Windows 搜尋、隱藏工作列，也可以停用檔案總管外殼。exe 沒有程式碼簽名，SmartScreen 會顯示警告。安裝程式會先嘗試建立還原點（僅在開啟「系統保護」時有效，且 24 小時內最多一個），建議先在備用電腦或虛擬機器中測試。
->
-> 請只從 [GitHub Releases](https://github.com/HuhDept/WinRust/releases) 下載；`winrust.com` 與本專案無關。
 
 <details>
 <summary><b>目錄</b></summary>
@@ -92,7 +86,7 @@
 
 ## 安裝
 
-1. 從[最新版本](https://github.com/HuhDept/WinRust/releases/latest)下載 `WinRust.exe`（Windows 10/11，x64）。
+1. 從本倉庫的原始碼建置 `WinRust.exe`（見英文 README 的 [Build](README.md#build) 一節；Windows 10/11，x64）。本分支不提供任何下載。
 2. 以系統管理員身分執行它。
 3. 選擇 **推薦**，再按一下 **安裝**：磁碟分析、相片檢視器和設定；不替換也不刪除 Windows 的任何東西。其他元件在 **自己選擇** 裡挑。分為四個區段：**外殼**（工作列和替換檔案總管）、**替換 Windows 程式**（搜尋、工作管理員、記事本、計算機等）、**不更改 Windows 的程式** 和 **Windows 清理**。勾選一開始與系統目前狀態一致：勾上想要的，取消勾選已安裝的元件即可移除。元件會按正確順序安裝；某個失敗或被跳過不會中斷其他元件，最後一頁列出每個元件的結果。
 
@@ -105,11 +99,7 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 
 如果 UAC 要求的是**另一個管理員**的密碼，那麼依使用者儲存的設定（啟動項、排程工作、PowerShell 設定檔、搜尋權限）仍然寫到目前登入的使用者名稱下，而不是你輸入密碼的管理員帳戶。安裝程式判斷不出目前使用者時，會在改動任何東西之前停下。
 
-**自動更新：** 首次安裝後，排程工作 `WinRust-update`（以 SYSTEM 執行，不彈 UAC）會在開機時及連線後每小時檢查最新版本（並在背景觸發 `rs-du` 的 30 天隔離區清理）。它下載新的 `WinRust.exe`（以及版本單獨附帶的程式），以專案金鑰簽署的清單逐一驗證檔案（遭竄改或未簽署的版本會被拒絕）；然後新的 `WinRust.exe` 會替換與其內建版本不同的已安裝程式。只替換已經安裝過的檔案。正在執行的程式會在下次啟動（重新登入或重新開機）時更新至新版本。日誌：`%ProgramData%\plugin-launcher\install.log`（`autoupdate:` 開頭的行）。若要停用，請在「工作排程器」裡停用 `WinRust-update` 任務；**全部移除**會刪除這個任務。
-
-**最新合併組建：** 每次推送至 `main` 都會在 **Actions → `build`** 上傳 **`WinRust`**（x64）與 **`WinRust-arm64`** 產物，方便在正式版前測試已合併的修正。
-
-**手動更新：** 從 releases 頁面下載新的 `WinRust.exe`，以系統管理員身分執行，選要更新或安裝的元件。更新時已安裝的 `rust-explorer` 預設保持勾選。你的設定和儲存下來的 Windows 原始設定值都會保留。
+**更新：** 本分支已關閉自動更新，不會註冊更新工作。要更新，請建置較新的提交，並以系統管理員身分執行新的 `WinRust.exe`。
 
 安裝程式開啟時是英文。右上角是語言下拉式選單（English、Русский、日本語、Português (Brasil)、簡體中文、Čeština、Español、Deutsch、Français、Türkçe、繁體中文（台灣）、한국어、Українська（沒有譯文的文字顯示英文）），工作列的齒輪裡也有相同的清單（**工作列設定 → 語言**），rust-settings 的「個人化」頁裡同樣可以切換（**介面語言**）。目前選取的語言會儲存在 `%ProgramData%\WinRust\lang.txt`（`en`、`ru`、`ja`、`pt`、`zh`、`cs`、`es`、`de`、`fr`、`tr`、`zh-TW`、`ko`、`uk`）：所有正在執行的 WinRust 程式都會在一秒內切換，無需重啟（視窗開啟時才產生的部分文字（例如功能表或欄標題），會在下次開啟時換成新語言）。
 
@@ -122,11 +112,6 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 - exe 還沒有程式碼簽名；
 - 它把各個程式打包在一個檔案裡，安裝時再解壓；
 - 它做了替換外殼必須做的事：透過排程工作在登入時啟動程式、監聽 Win 鍵快速鍵、停止檔案總管和 Windows 搜尋。
-
-如何核對下載的檔案：
-
-- `Get-FileHash WinRust.exe` 的結果應與同一版本 `manifest.txt` 中的雜湊一致（該檔案由專案金鑰簽名，自動更新也校驗它）；
-- 全部原始碼都在本倉庫中，CI 會對每次推送進行建置和測試。
 
 如果安裝程式提示某個檔案被刪除，那是防毒軟體所為：請從隔離區還原，並向廠商報告誤報（大多數廠商都有網頁表單）。
 
@@ -147,7 +132,7 @@ Windows 搜尋是可選項：在精簡過的 Windows 上（例如已移除 Windo
 | 外掛 | 提供功能 | 它改動了 Windows 的什麼 |
 |---|---|---|
 | **rust-search** | 覆蓋全部 NTFS 磁碟機的檔案搜尋，Alt+Space。配合 topbar 時 Win+R 開啟它的「執行」模式：歷史記錄、資料夾補全（Tab）、Ctrl+Shift+Enter 以系統管理員身分執行。Win+S 和 Win+Q 也能開啟搜尋。檔案結果上方有即時結果：計算機（`2+2*2`，Enter 複製）、按名稱開啟 Windows 工具和設定、`kill <名稱>` 結束程式、你的模組裡的命令。**模組商店**固定在開始功能表頂部（或輸入 `mods`）：用 WinRust 模組語言寫的社群模組（快速鍵、搜尋命令、計時器、對視窗／電池／剪貼簿事件的回應、工作列小工具、文字擴充功能；在沙盒中執行，安裝前顯示所需權限），經審核並簽署的標有 **✓ 已稽核**（[製作自己的模組](mods/README.md)）。要把資料夾排除在結果之外，請在 `%APPDATA%\WinRust\search-exclude.txt` 中每行填寫一項：`D:\Builds`（該資料夾及其內容）、`W:`（整個磁碟機）或 `node_modules`（任意位置的同名檔案或資料夾）；下次搜尋即生效。要停止索引某個磁碟機，請在工作排程器（管理員）中停用對應的 `rs-search-<磁碟機代號>` 任務：重新安裝和更新會保持其停用狀態。搜尋檔案內容：`text:phrase *.rs C:\folder`（可省略副檔名和資料夾；預設會搜尋使用者設定資料夾）。讀取純文字、PDF 和 Office 文件，優先處理最近修改的檔案。沒有背景索引：首次搜尋需要讀取檔案，可能耗時幾分鐘（防毒軟體會在開啟時逐個掃描），之後只需幾秒鐘。記錄的內容儲存在 `%LOCALAPPDATA%\rs-search\content.bin`（幾十萬個檔案約佔幾百 MB）。 | 關閉 Windows 搜尋服務、攔截 SearchHost.exe、隱藏工作列搜尋框 |
-| **rtaskmgr-win32** | 工作管理員（按 Ctrl+Shift+Esc 開啟） | `taskmgr.exe` 被重定向到它（系統檔案本身不動）。同時安裝 **rs-du** 磁碟清理（30 天隔離區會由每小時更新工作在背景清理，未指定磁碟機代號的 `--restore` / `--purge` 會處理所有磁碟機）。設定中也可關閉結束多個處理程序或處理程序樹時的確認提示。**加速**頁裡有一批自願開啟、可逆的開關：遊戲／工作設定檔（停止背景服務、關閉啟動器或同步類應用程式，之後再把它們啟動回來；遊戲設定檔啟用期間，佔滿一個核心的背景程式會切換至效率模式）、清理記憶體備用快取（立即，或 topbar 執行時自動）、攔截 Windows 開始功能表、小工具和「手機連線」的處理程序、用每週一次的 `winget upgrade` 代替第三方更新器、給建置快取和遊戲庫加 Defender 排除項、更快的 NTFS（不記錄最後存取時間、不用 8.3 短名）、封鎖廣告的 hosts 檔案、減少背景活動（商店應用程式不在背景執行、不在電腦間分享更新、啟動項不再延遲），以及關閉基於虛擬化的安全性和記憶體完整性（遊戲更快，核心防護變弱；會先詢問）。**啟動項**頁還會列出登入／啟動工作和第三方自啟動服務，並給出它們各自拖慢了最近幾次啟動多少（用 Windows 自己的啟動日誌）。**什麼在變慢**頁顯示驅動耗時（DPC/中斷）、沒有回應的視窗、慢磁碟和啟動耗時。解除安裝時會還原所有變更 |
+| **rtaskmgr-win32** | 工作管理員（按 Ctrl+Shift+Esc 開啟） | `taskmgr.exe` 被重定向到它（系統檔案本身不動）。同時安裝 **rs-du** 磁碟清理（未指定磁碟機代號的 `--restore` / `--purge` 會處理所有磁碟機）。設定中也可關閉結束多個處理程序或處理程序樹時的確認提示。**加速**頁裡有一批自願開啟、可逆的開關：遊戲／工作設定檔（停止背景服務、關閉啟動器或同步類應用程式，之後再把它們啟動回來；遊戲設定檔啟用期間，佔滿一個核心的背景程式會切換至效率模式）、清理記憶體備用快取（立即，或 topbar 執行時自動）、攔截 Windows 開始功能表、小工具和「手機連線」的處理程序、用每週一次的 `winget upgrade` 代替第三方更新器、給建置快取和遊戲庫加 Defender 排除項、更快的 NTFS（不記錄最後存取時間、不用 8.3 短名）、封鎖廣告的 hosts 檔案、減少背景活動（商店應用程式不在背景執行、不在電腦間分享更新、啟動項不再延遲），以及關閉基於虛擬化的安全性和記憶體完整性（遊戲更快，核心防護變弱；會先詢問）。**啟動項**頁還會列出登入／啟動工作和第三方自啟動服務，並給出它們各自拖慢了最近幾次啟動多少（用 Windows 自己的啟動日誌）。**什麼在變慢**頁顯示驅動耗時（DPC/中斷）、沒有回應的視窗、慢磁碟和啟動耗時。解除安裝時會還原所有變更 |
 | **topbar** | Windows 11 風格的工作列：視窗、時鐘、音量及各種選單。沒有檔案總管時也會顯示通知；可隱藏搜尋、任務檢視和齒輪按鈕，另有寬搜尋框、文字大小設定和觸控鍵盤按鈕。新選項：圖示置中；每個顯示器的工作列只顯示該螢幕上的視窗；多個視窗按一下即可顯示預覽；PrtSc 擷取畫面區域；可停用 Alt+Tab 的滑鼠停留選取功能及商店橫幅。按一下通知可檢視全文，網路清單中有 VPN 按鈕。v0.8.7 起：拖曳視窗時預覽貼齊位置；沒有 Explorer 時也能用 Win+方向鍵；從任務檢視按鈕切換虛擬桌面；應用程式的跳躍清單；將檔案拖到應用程式按鈕上即可用該應用程式開啟；快速設定中的 VPN 磁貼和音量混音程式；按一下靈動島日期開啟日曆；鎖定、睡眠或關機前先確認；可選的資源回收筒按鈕和 GPU 小工具；通知區域圖示大小和間距。Win+Shift+S 開啟工具列：以截圖或影片方式擷取區域、視窗或全螢幕；Win+Shift+R 開始和結束錄製（含電腦音訊的 MP4，可另外加入麥克風，儲存在 `Videos\Screen Recordings`）。 | 隱藏 Windows 系統工作列。同時安裝 **reshell**（快速鍵：Win+Ctrl+1/2/3 和 Win+` 切換桌面（Win+1..9 開啟工作列上的應用程式按鈕）、Win+D 顯示桌面、Win+I 開啟設定、Win+E 開啟檔案管理員；工作列停止回應時，它會協助重新顯示 Windows 工作列）、**rs-du**，以及 PowerShell 設定檔中的一段設定（`zoxide`、`grep`=rg、`ll`=eza、`cat`=bat；未安裝時不執行任何動作）。同時安裝 **rust-settings** 時，**工作列設定** 會開啟 WinRust 設定中的 **Topbar** 頁面（8 卡片配置、即時預覽、原生工作列選單編輯器，以及時鐘與音量圖示顯示開關）。未安裝 **rust-settings** 時，齒輪（或工作列右鍵選單中的**工作列設定**）會開啟獨立設定視窗，左側為分類：主題與色彩（樣式、工作列與 WinRust 視窗的自訂色彩、工作列不透明度）、已儲存的外觀（儲存並切換自訂外觀）、位置與大小（底部／頂部／左側／右側、自動隱藏，以及工作列、圖示和文字的大小）、工作列按鈕（置中或如 Windows 10 般靠左、將開始按鈕放在最左側、選擇要顯示的按鈕）、視窗與通知（貼齊、平鋪、多螢幕工作列、Alt+Tab）、語言和重設；變更會立即生效，也可以用鍵盤操作（方向鍵、Enter、Tab、Esc）。應用程式按鈕可拖曳調整順序。另外：開始功能表會依其中的資料夾將應用程式分組（已釘選的應用程式在上方，其餘仍會列出）；啟用寬搜尋框後可直接輸入，結果會在其上方開啟；內建 CPU 和記憶體小工具；每個外接顯示器的工作列可以顯示各自選定的通知區域圖示；拖曳視窗時按一下滑鼠中鍵可將視窗移到下一個顯示器。 |
 | **rust-explorer** | 帶標籤頁的檔案管理員和桌面。左側窗格包含資源回收筒、WSL 和 OneDrive；可在終端機或 VS Code 中開啟；可選所有資料夾使用同一視窗；支援與手機互傳檔案。 F11 全螢幕、Ctrl+Y 重做、背景刪除到資源回收筒、`\\server` 共享清單、釘選網路資料夾、儲存與還原桌面圖示版面配置、滑鼠右鍵拖曳選單（拖至資源回收筒或可執行檔時會顯示確認），以及鎖定磁碟機的 BitLocker 解鎖提示。 | 資料夾和磁碟機在它裡面開啟；**檔案總管不再是外殼**（topbar 出問題時它會自己回來）。全新安裝時，會在能備份原值的前提下調整 InventorySvc 和 DoSvc 的啟動設定，以及 svchost 分組閾值。它內建的複製引擎（SSD 上同時複製多個檔案、大檔案用無緩衝方式、進度顯示在狀態行）和右鍵選單的**壓縮為 ZIP**（用滿所有核心）/ **解壓到這裡**（ZIP 和 7z），都是我們自己的 ZIP 引擎；`.zip` 像資料夾一樣開啟（瀏覽、往外複製、直接開啟裡面的檔案）。其他程式裡的「在資料夾中顯示」會選中該檔案（對於常見資料夾：下載、文件、桌面、圖片、音樂、影片以及已釘選的資料夾，即使沒有開啟視窗也可以）；滑鼠上的「上一頁／下一頁」按鈕也可使用；在桌面空白處按一下滑鼠右鍵可以隱藏桌面圖示、調整圖示和文字的大小，或開啟顯示設定和個人化；桌面和資料夾的選單還能在該資料夾以系統管理員身分開啟命令提示字元或 PowerShell；手機和相機會顯示在「可攜式裝置」下（可瀏覽並開啟檔案）。需要 topbar |
 | **rust-explorer-app** | 僅 rust-explorer 檔案管理員，與常規 Windows 工作列一起使用（開始功能表中的「WinRust Explorer」）；不需要 topbar。位於「自己選擇」的「不更改 Windows 的程式」部分 | 除檔案和捷徑外不做任何更改 |
@@ -343,7 +328,7 @@ scripts/        建置、更新、釋出
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
-產物：`target\release\plugin-launcher.exe`，所有外掛都在裡面。先關掉正在執行的安裝程式。測試：`cargo test --workspace`（以及在 `plugins\rust-search` 裡跑 `cargo test`）。CI 在每次推送時會為 x64 與 ARM64 執行同樣的步驟（`.github/workflows/build.yml`）。
+產物：`target\release\plugin-launcher.exe`，所有外掛都在裡面。先關掉正在執行的安裝程式。測試：`cargo test --workspace`（以及在 `plugins\rust-search` 裡跑 `cargo test`）。
 
 | 指令碼 | 做什麼 |
 |---|---|
@@ -353,7 +338,6 @@ powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 | `user-mode.ps1`、`dev-update.ps1` | 開發者模式：從 `%LOCALAPPDATA%` 在檔案總管之上執行 topbar、rust-explorer、rs-shell 和 reshell，不用管理員就能替換它們 |
 | `check.ps1` | 三個專案的 clippy 和測試；給程式設計代理的說明見 [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | 搜尋和工作管理員的基準測試 |
-| `publish.ps1`、`release.ps1` | 提交併推送；帶 `WinRust.exe` 的 GitHub 釋出 |
 
 ### 命令列
 
@@ -365,7 +349,6 @@ plugin-launcher update <plugin>|all        (在 cargo target\release 建置中�
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (全部移除)
 plugin-launcher try [分鐘]               (從臨時資料夾試用工作列 15 分鐘，之後一切還原原樣)
-plugin-launcher autoupdate               (立刻檢查一次更新：WinRust-update 任務跑的就是它)
 ```
 
 只預覽安裝內容而不做任何更改：`plugin-launcher install <plugin>...|all --dry-run --json`。

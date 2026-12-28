@@ -2,7 +2,8 @@
 
 This repository ([ephb/WinRust](https://github.com/ephb/WinRust)) is a hardened fork for self-built use. It is **not affiliated with the upstream WinRust project**, and it publishes no binaries.
 
-- **Self-built from an audited commit.** The code is upstream commit `b9cbbdd7` plus the security fixes on the `hardened` branch. Build it yourself ([Build](#build)); the download links and release badges further down this page are upstream's and are not built from this source.
+- **Self-built from source.** The code is upstream commit `b9cbbdd7` plus this fork's security fixes. Build it yourself ([Build](#build)); there is nothing to download.
+- **Which branch has the fixes.** `hardened` is the default branch and the one meant to hold the reviewed code. The fixes reach it through pull requests that the owner reviews and merges, and that has not happened yet: at the time of writing `hardened` is still the unpatched upstream commit `b9cbbdd7`, and the fixes are on the `integration` branch (commit `2f1684fdf35e1719165a9159ae0b976629d9a32a` or a later one) and in open pull requests. Check before you build: if `git rev-parse origin/hardened` prints `b9cbbdd7ec39b2c726a6c318e0633c7142caa902`, build `integration` (`git clone --branch integration https://github.com/ephb/WinRust`), otherwise build `hardened`. Note the commit you built (`git rev-parse HEAD`).
 - **Auto-update is disabled.** No `WinRust-update` scheduled task is registered (one left by an older install is removed), nothing checks for or downloads releases, and the `autoupdate` commands answer "Updates are disabled in this build." To update, build a newer commit and run it.
 - **Standing elevation is removed.** The taskbar starts with normal rights at sign-in, and there is no prompt-free elevated task for the task manager: it asks through a normal UAC prompt when you want it elevated. A few features that relied on an always-elevated taskbar are reduced.
 - **The mod store and app store are disabled** until their catalogs are signed. Mods that are already installed locally keep working.
@@ -18,10 +19,7 @@ This repository ([ephb/WinRust](https://github.com/ephb/WinRust)) is a hardened 
 <p align="center"><b>Your Windows, minus the bloat.</b><br>The taskbar, File Explorer, file search and Task Manager rebuilt in Rust: native, tiny and fast.</p>
 
 <p align="center">
-  <a href="https://github.com/HuhDept/WinRust/releases/latest"><img src="https://img.shields.io/github/v/release/HuhDept/WinRust?style=for-the-badge&logo=github&label=release&color=B7410E" alt="Latest release"></a>
-  <a href="https://github.com/HuhDept/WinRust/releases"><img src="https://img.shields.io/github/downloads/HuhDept/WinRust/total?style=for-the-badge&label=downloads&color=0078D4" alt="Downloads"></a>
   <a href="https://trendshift.io/repositories/364300?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-364300"><picture><source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust&amp;theme=dark"><img src="https://trendshift.io/api/badge/trendshift/repositories/364300/daily?language=Rust" alt="WinRust | Trendshift" width="127" height="28"></picture></a>
-  <a href="https://github.com/HuhDept/WinRust/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HuhDept/WinRust/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=build" alt="Build"></a>
   <a href="https://discord.gg/5H4r7kBsxP"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 <p align="center">
@@ -355,7 +353,11 @@ Needs Windows x64, Rust stable (1.95+) with the MSVC toolchain.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
 ```
-Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a running installer first. Tests: `cargo test --workspace` (and `cargo test` in `plugins\rust-search`). CI runs the same on every push for both x64 and ARM64 (`.github/workflows/build.yml`).
+Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a running installer first. Tests: `cargo test --workspace` (and `cargo test` in `plugins\rust-search`).
+
+There is no CI at present: GitHub Actions is switched off in this fork, so nothing builds or tests a push or a pull request for you. Run `scripts\check.ps1` yourself. The workflow that is kept for later (`.github/workflows/build.yml`) builds and tests pull requests into `hardened` and `integration` and pushes to `hardened` (x64; ARM64 too on pushes and manual runs) and keeps no installer artifact.
+
+**What the administrator prompt cannot tell you.** The installer you build is not signed and asks for administrator rights, so Windows shows a prompt with an unknown publisher: it cannot tell the file you built from one that was changed afterwards. The checkout, `payload\` and `target\` can be written by every program that runs under your account, and the build embeds whatever is in `payload\` and reuses whatever is in `target\`. A program already running as you could therefore change the sources, a built plugin or the finished exe before you approve the prompt, and so obtain administrator rights. The scripts cannot close this; it comes with elevating a self-built program from a folder your account can write to (`scripts\update-plugin.ps1` does the same for one plugin). Build from a fresh clone with no leftover `payload\` or `target\`, on a machine where you trust what runs under your account, and run the exe straight after the build.
 
 | Script | What it does |
 |---|---|
@@ -365,7 +367,8 @@ Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a 
 | `user-mode.ps1`, `dev-update.ps1` | developer mode: run topbar, rust-explorer, rs-shell and reshell from `%LOCALAPPDATA%` on top of Explorer, swap them without admin |
 | `check.ps1` | clippy and tests of all three projects; notes for coding agents are in [AGENTS.md](AGENTS.md) |
 | `bench.ps1` | the search and Task Manager benchmark |
-| `publish.ps1`, `release.ps1` | commit and push; GitHub release with `WinRust.exe` |
+| `publish.ps1` | commit and push a work branch (never `main` or `hardened`) |
+| `release.ps1` | not in use: the by-hand release steps, kept for when this fork signs releases. It publishes nothing without a signing key |
 
 ### Command line
 
