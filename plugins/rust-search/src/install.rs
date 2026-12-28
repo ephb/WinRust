@@ -2,33 +2,22 @@ use crate::*;
 
 pub(crate) const TASK: &str = "rs-search";
 
-pub(crate) fn ps(script: &str) -> Result<String, String> {
-    let o = std::process::Command::new(winrust_common::launch::system_program("powershell"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .map_err(|e| winrust_common::tf!("не удалось запустить PowerShell: {e}", "cannot run powershell: {e}", zh: "无法启动 PowerShell：{e}", ja: "PowerShell を起動できません：{e}", pt: "Falha ao iniciar o PowerShell: {e}", cs: "Nelze spustit PowerShell: {e}", de: "PowerShell konnte nicht gestartet werden: {e}", fr: "Impossible de lancer PowerShell : {e}", tr: "PowerShell başlatılamadı: {e}", ko: "PowerShell을 실행할 수 없습니다: {e}", tw: "無法執行 PowerShell：{e}", uk: "не вдалося запустити powershell: {e}", es: "no se puede ejecutar powershell: {e}"))?;
+/// Runs a constant script in Windows PowerShell and returns what it printed. `rs --install` / `--uninstall` run
+/// elevated, so PowerShell is started through `launch::powershell_command`: by its full path, with the system
+/// variables from Windows, without the variables that make a .NET program load code, and with modules from
+/// PowerShell's own folder only (the default module path starts in the user's Documents).
+///
+/// What the script works on is given in `vars` and read there as `$env:NAME`: it is never made part of the script
+/// text, so no value can end a string or a statement of it.
+pub(crate) fn ps(script: &'static str, vars: &[(&str, &str)]) -> Result<String, String> {
+    let failed = |e: io::Error| winrust_common::tf!("не удалось запустить PowerShell: {e}", "cannot run powershell: {e}", zh: "无法启动 PowerShell：{e}", ja: "PowerShell を起動できません：{e}", pt: "Falha ao iniciar o PowerShell: {e}", cs: "Nelze spustit PowerShell: {e}", de: "PowerShell konnte nicht gestartet werden: {e}", fr: "Impossible de lancer PowerShell : {e}", tr: "PowerShell başlatılamadı: {e}", ko: "PowerShell을 실행할 수 없습니다: {e}", tw: "無法執行 PowerShell：{e}", uk: "не вдалося запустити powershell: {e}", es: "no se puede ejecutar powershell: {e}");
+    let mut cmd = winrust_common::launch::powershell_command(script).ok_or_else(|| failed(io::ErrorKind::NotFound.into()))?;
+    let o = cmd.envs(vars.iter().copied()).output().map_err(failed)?;
     if o.status.success() {
         Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&o.stderr).into_owned())
     }
-}
-
-/// Escapes a value for a PowerShell single-quoted literal (`'...'`), including Unicode single-quote
-/// characters that PowerShell also parses as string delimiters.
-fn ps_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        out.push(c);
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub(crate) fn whoami_script(whoami: &str) -> String {
-    format!("& '{}' /user /fo csv /nh", ps_escape(whoami))
 }
 
 pub(crate) fn install_dir() -> std::path::PathBuf {
@@ -39,47 +28,57 @@ pub(crate) fn system_cache_dir() -> std::path::PathBuf {
     PathBuf::from(winrust_common::launch::windows_dir()).join(r"System32\config\systemprofile\AppData\Local\rs-search")
 }
 
+/// Stops the tasks of an earlier install before `rs.exe` is replaced.
+const STOP_SCRIPT: &str = "Get-ScheduledTask -TaskName ($env:WINRUST_RS_TASK + '*') -ErrorAction SilentlyContinue | Stop-ScheduledTask; Start-Sleep 1";
+
+/// Stops and removes every task of ours.
+const REMOVE_SCRIPT: &str = "Get-ScheduledTask -TaskName ($env:WINRUST_RS_TASK + '*') -ErrorAction SilentlyContinue | ForEach-Object { Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }; Start-Sleep 1";
+
 /// Registers and starts one boot task per drive. A drive whose task was disabled (Task Scheduler, `Disable-ScheduledTask`)
 /// stays disabled and is not started: reinstalling or updating must not bring back a drive the user turned off.
-pub(crate) fn task_script(drives: &[char], exe: &str, sid: &str) -> String {
-    assert!(drives.iter().all(char::is_ascii_alphabetic), "invalid drive letters: {drives:?}");
-    assert!(winrust_common::reg::valid_sid(sid), "invalid SID: {sid}");
-    let list = drives.iter().map(|d| format!("'{d}'")).collect::<Vec<_>>().join(",");
-    let exe = ps_escape(exe);
-    format!(
-        "$off = @(Get-ScheduledTask -TaskName '{TASK}-*' -ErrorAction SilentlyContinue | Where-Object State -eq 'Disabled' | ForEach-Object TaskName); \
-         Unregister-ScheduledTask -TaskName {TASK} -Confirm:$false -ErrorAction SilentlyContinue; \
-         $t = New-ScheduledTaskTrigger -AtStartup; \
-         $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
-         foreach ($d in {list}) {{ \
-           $n = \"{TASK}-$d\"; \
-           $a = New-ScheduledTaskAction -Execute '{exe}' -Argument \"-d $d --serve --allow {sid}\"; \
-           Register-ScheduledTask -TaskName $n -Action $a -Trigger $t -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null; \
-           if ($off -contains $n) {{ Disable-ScheduledTask -TaskName $n | Out-Null; \"off $d\" }} else {{ Start-ScheduledTask -TaskName $n }} \
-         }}"
-    )
+/// Reads `WINRUST_RS_TASK` (the task name), `WINRUST_RS_DRIVES` (letters, comma separated), `WINRUST_RS_EXE` and
+/// `WINRUST_RS_SID` ([`task_vars`]); prints `off X` for a drive left disabled.
+pub(crate) const TASK_SCRIPT: &str = "$task = $env:WINRUST_RS_TASK; \
+     $off = @(Get-ScheduledTask -TaskName ($task + '-*') -ErrorAction SilentlyContinue | Where-Object State -eq 'Disabled' | ForEach-Object TaskName); \
+     Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue; \
+     $t = New-ScheduledTaskTrigger -AtStartup; \
+     $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 4 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
+     foreach ($d in ($env:WINRUST_RS_DRIVES -split ',')) { \
+       $n = $task + '-' + $d; \
+       $a = New-ScheduledTaskAction -Execute $env:WINRUST_RS_EXE -Argument ('-d ' + $d + ' --serve --allow ' + $env:WINRUST_RS_SID); \
+       Register-ScheduledTask -TaskName $n -Action $a -Trigger $t -Settings $s -User SYSTEM -RunLevel Highest -Force | Out-Null; \
+       if ($off -contains $n) { Disable-ScheduledTask -TaskName $n | Out-Null; 'off ' + $d } else { Start-ScheduledTask -TaskName $n } \
+     }";
+
+/// The variables [`TASK_SCRIPT`] reads. The drive letters and the SID also become the task's command line, where
+/// nothing quotes them: anything but letters and a real user SID is refused here.
+pub(crate) fn task_vars(drives: &[char], exe: &str, sid: &str) -> Result<Vec<(&'static str, String)>, String> {
+    if drives.is_empty() || !drives.iter().all(char::is_ascii_alphabetic) {
+        return Err(format!("invalid drive letters: {drives:?}"));
+    }
+    if !winrust_common::reg::valid_sid(sid) {
+        return Err(format!("invalid SID: {sid}"));
+    }
+    let list = drives.iter().map(|d| d.to_ascii_uppercase().to_string()).collect::<Vec<_>>().join(",");
+    Ok(vec![("WINRUST_RS_TASK", TASK.to_string()), ("WINRUST_RS_DRIVES", list), ("WINRUST_RS_EXE", exe.to_string()), ("WINRUST_RS_SID", sid.to_string())])
 }
 
 /// Runs `rs --serve` for every fixed NTFS drive at boot, as SYSTEM, from Program Files (admin-only writable:
 /// a SYSTEM task must never run a binary from a user-writable folder). The installing user gets the pipes.
 pub(crate) fn install() -> Result<(), String> {
     // the installer passes the signed-in user's SID when UAC was answered with another administrator; the value counts
-    // only when it names the user signed in to this session (`reg::target_user_sid`): the pipes are opened to that SID
-    let (sid, who) = match winrust_common::reg::target_user_sid() {
-        Some(sid) => (sid, String::new()),
-        None => {
-            let who = ps(&whoami_script(&winrust_common::launch::system_program("whoami")))?;
-            (who.trim().rsplit('"').nth(1).unwrap_or("").to_string(), who) // "DOM\user","S-1-5-..."
-        }
-    };
+    // only when it names the user signed in to this session (`reg::target_user_sid`): the pipes are opened to that SID.
+    // Without it, the account this (elevated) process runs as, read from its own token: no program is started to ask.
+    let sid = winrust_common::reg::target_user_sid().or_else(winrust_common::secure::user_sid).unwrap_or_default();
     if !winrust_common::reg::valid_sid(&sid) {
+        let who = &sid;
         return Err(winrust_common::tf!("не удалось определить ваш SID по данным: {who}", "cannot determine your SID from: {who}", zh: "无法从以下信息确定用户 SID：{who}", ja: "SID を特定できません：{who}", pt: "Não foi possível identificar seu SID em: {who}", cs: "Nelze určit SID uživatele z: {who}", de: "Benutzer-SID konnte nicht ermittelt werden: {who}", fr: "Impossible de déterminer votre SID à partir de : {who}", tr: "SID belirlenemedi: {who}", ko: "사용자 SID를 확인할 수 없습니다: {who}", tw: "無法從以下內容判斷你的 SID：{who}", uk: "не вдалося визначити ваш SID із: {who}", es: "no se puede determinar tu SID a partir de: {who}"));
     }
     let drives = fixed_ntfs_drives();
     if drives.is_empty() {
         return Err(winrust_common::t!("не найдены локальные диски NTFS", "no fixed NTFS drives found", zh: "未找到使用 NTFS 的固定磁盘", ja: "NTFS の固定ドライブが見つかりません", pt: "Nenhuma unidade fixa NTFS encontrada", cs: "Nenalezen žádný pevný disk NTFS", de: "Keine lokalen NTFS-Laufwerke gefunden", fr: "Aucun lecteur fixe NTFS trouvé", tr: "Sabit NTFS sürücüsü bulunamadı", ko: "NTFS 고정 드라이브를 찾을 수 없습니다", tw: "找不到使用 NTFS 的固定式磁碟機", uk: "не знайдено фіксованих дисків NTFS", es: "no se encontraron unidades NTFS fijas").into());
     }
-    let _ = ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | Stop-ScheduledTask; Start-Sleep 1"));
+    let _ = ps(STOP_SCRIPT, &[("WINRUST_RS_TASK", TASK)]);
     let dir = install_dir();
     let dst = dir.join("rs.exe");
     let me = env::current_exe().map_err(|e| e.to_string())?;
@@ -87,7 +86,9 @@ pub(crate) fn install() -> Result<(), String> {
     if me.canonicalize().ok() != dst.canonicalize().ok() {
         std::fs::copy(&me, &dst).map_err(|e| winrust_common::tf!("ошибка копирования в {}: {e}", "copy to {}: {e}", zh: "复制到 {} 失败：{e}", ja: "{} へコピーできません：{e}", pt: "Erro ao copiar para {}: {e}", cs: "Chyba při kopírování do {}: {e}", de: "Fehler beim Kopieren nach {}: {e}", fr: "Échec de la copie vers {} : {e}", tr: "{} konumuna kopyalanamadı: {e}", ko: "{}에 복사하지 못했습니다: {e}", tw: "無法複製到 {}：{e}", uk: "копіювання до {}: {e}", es: "copiar a {}: {e}", dst.display()))?;
     }
-    let off: Vec<String> = ps(&task_script(&drives, &dst.display().to_string(), &sid))?.lines().filter_map(|l| l.trim().strip_prefix("off ")).map(|d| format!("{d}:")).collect();
+    let vars = task_vars(&drives, &dst.display().to_string(), &sid)?;
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let off: Vec<String> = ps(TASK_SCRIPT, &vars)?.lines().filter_map(|l| l.trim().strip_prefix("off ")).map(|d| format!("{d}:")).collect();
     let names: Vec<String> = drives.iter().map(|d| format!("{d}:")).filter(|d| !off.contains(d)).collect();
     println!("{}", winrust_common::tf!("установлено в {} для {} и запущено. Автозапуск при загрузке. Поиск: rs <запрос>", "installed to {} for {} and started; runs at every boot. Query with: rs <term>", zh: "已安装到 {}，为 {} 启动服务并设为开机启动。查询命令：rs <关键词>", ja: "{} にインストールし、{} 用に開始しました。起動時に自動実行します。検索: rs <検索語>", pt: "Instalado em {} para {} e iniciado. Inicia com o sistema. Pesquisa: rs <termo>", cs: "Nainstalováno do {} pro {} a spuštěno. Spouští se se systémem. Hledání: rs <výraz>", de: "Unter {} für {} installiert und gestartet. Startet bei jedem Systemstart. Suche: rs <Suchbegriff>", fr: "Installation dans {} pour {} effectuée. Démarrage automatique activé. Recherche : rs <terme>", tr: "{} konumuna {} için kuruldu ve başlatıldı. Her açılışta çalışır. Arama: rs <terim>", ko: "{}에 설치하고 {}용 서비스를 시작했습니다. 부팅 시 자동 실행됩니다. 검색: rs <검색어>", tw: "已安裝至 {}，並啟動 {} 的搜尋服務。服務會在每次開機時啟動。查詢方式：rs <關鍵字>", uk: "встановлено до {} для {} і запущено; запускається під час кожного завантаження. Запит: rs <term>", es: "instalado en {} para {} e iniciado; se ejecuta en cada arranque. Consulta con: rs <term>", dst.display(), names.join(" ")));
     if !off.is_empty() {
@@ -97,7 +98,7 @@ pub(crate) fn install() -> Result<(), String> {
 }
 
 pub(crate) fn uninstall() -> Result<(), String> {
-    ps(&format!("Get-ScheduledTask -TaskName '{TASK}*' -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-ScheduledTask -InputObject $_; Unregister-ScheduledTask -InputObject $_ -Confirm:$false }}; Start-Sleep 1"))?;
+    ps(REMOVE_SCRIPT, &[("WINRUST_RS_TASK", TASK)])?;
     let _ = std::fs::remove_dir_all(install_dir());
     // the service's saved indexes live in SYSTEM's profile
     let _ = std::fs::remove_dir_all(system_cache_dir());
@@ -110,27 +111,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn task_script_escapes_single_quotes_in_exe() {
-        let s = task_script(&['C'], r"C:\Program Files\O'Brien’s\rs.exe", "S-1-5-21-1-2-3-1001");
-        assert!(s.contains(r"-Execute 'C:\Program Files\O''Brien’’s\rs.exe'"), "{s}");
+    fn scripts_are_constant_and_take_their_data_from_variables() {
+        let exe = r"C:\Program Files\O'Brien’s\rs.exe";
+        let vars = task_vars(&['C', 'w'], exe, "S-1-5-21-1-2-3-1001").unwrap();
+        assert_eq!(vars, [("WINRUST_RS_TASK", TASK.to_string()), ("WINRUST_RS_DRIVES", "C,W".to_string()), ("WINRUST_RS_EXE", exe.to_string()), ("WINRUST_RS_SID", "S-1-5-21-1-2-3-1001".to_string())]);
+        // every variable that is passed is read, and nothing else is read from the environment
+        for script in [TASK_SCRIPT, STOP_SCRIPT, REMOVE_SCRIPT] {
+            for (i, _) in script.match_indices("$env:") {
+                let name: String = script[i + 5..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                assert!(vars.iter().any(|v| v.0 == name), "{name} is not passed");
+            }
+        }
+        for (name, _) in &vars {
+            assert!(TASK_SCRIPT.contains(&format!("$env:{name}")), "{name} is not read");
+        }
+        assert!(TASK_SCRIPT.contains("-Execute $env:WINRUST_RS_EXE -Argument ('-d ' + $d + ' --serve --allow ' + $env:WINRUST_RS_SID)"));
     }
 
     #[test]
-    fn whoami_script_quotes_full_path_and_escapes_quotes() {
-        assert_eq!(whoami_script(r"C:\Windows\System32\whoami.exe"), r"& 'C:\Windows\System32\whoami.exe' /user /fo csv /nh");
-        assert_eq!(whoami_script(r"C:\Win's\System32\whoami.exe"), r"& 'C:\Win''s\System32\whoami.exe' /user /fo csv /nh");
+    fn drive_letters_and_sid_are_checked_before_they_reach_a_command_line() {
+        let exe = r"C:\Program Files\rs-search\rs.exe";
+        assert!(task_vars(&['C', '\''], exe, "S-1-5-21-1-2-3-1001").unwrap_err().contains("invalid drive letters"));
+        assert!(task_vars(&['C', ','], exe, "S-1-5-21-1-2-3-1001").is_err());
+        assert!(task_vars(&[], exe, "S-1-5-21-1-2-3-1001").is_err());
+        assert!(task_vars(&['C'], exe, "S-1-5-21-1\"; calc").unwrap_err().contains("invalid SID"));
+        assert!(task_vars(&['C'], exe, "S-1-5-18").is_err(), "the pipes are opened to a user, not to SYSTEM");
     }
 
     #[test]
-    #[should_panic(expected = "invalid drive letters")]
-    fn task_script_rejects_non_letter_drive() {
-        let _ = task_script(&['C', '\''], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001");
-    }
-
-    #[test]
-    #[should_panic(expected = "invalid SID")]
-    fn task_script_rejects_invalid_sid() {
-        let _ = task_script(&['C'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1\"; calc");
+    fn powershell_gets_values_as_data() {
+        // every character PowerShell reads as a quote, and what would end a statement
+        let nasty = "a'b\u{2018}c\u{2019}d\"; exit 7; $(exit 7) #";
+        let out = ps("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $env:WINRUST_RS_EXE; $env:PSModulePath", &[("WINRUST_RS_EXE", nasty)]).unwrap();
+        let mut lines = out.lines();
+        assert_eq!(lines.next(), Some(nasty));
+        assert!(lines.next().unwrap().eq_ignore_ascii_case(&winrust_common::launch::powershell_modules()), "modules only from PowerShell's own folder");
     }
 
     #[test]

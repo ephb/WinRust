@@ -196,6 +196,9 @@ fn serve_log(drive: char) {
 }
 
 fn main() {
+    // --install / --uninstall run elevated (the installer starts them): nothing a user's program left in the
+    // environment may steer this process or what it starts. First thing, while this is the only thread.
+    winrust_common::launch::clean_own_env();
     if winrust_common::extract::serve_filter() {
         return;
     }
@@ -656,7 +659,7 @@ mod tests {
 
     #[test]
     fn reinstall_keeps_disabled_drive_tasks_off() {
-        let s = task_script(&['C', 'W'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001");
+        let s = TASK_SCRIPT;
         let (off, reg) = (s.find("$off = ").unwrap(), s.find("Register-ScheduledTask").unwrap());
         assert!(off < reg, "the disabled tasks are read before they are replaced");
         assert!(s[..reg].contains("Where-Object State -eq 'Disabled'"));
