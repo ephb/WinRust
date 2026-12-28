@@ -135,9 +135,24 @@ mod tests {
         assert_eq!(m3u("\\\\evil\\s\\a.mp3\n//evil/s/b.mp3\n\\\\?\\UNC\\evil\\s\\c.mp3\nd.mp3\nD:\\e.mp3\n", &local), [local.join("d.mp3"), f(r"D:\e.mp3")]);
         let share = f(r"\\nas\media\lists");
         assert_eq!(m3u("\\\\NAS\\Media\\a.mp3\n\\\\nas\\other\\b.mp3\n\\\\evil\\media\\c.mp3\n", &share), [f(r"\\NAS\Media\a.mp3")]);
-        assert_eq!(super::playlist::remote(r"\\?\C:\x"), None);
-        assert_eq!(super::playlist::remote(r"C:\x"), None);
-        assert_eq!(super::playlist::remote(r"\\Srv\Share\x").as_deref(), Some(r"srv\share"));
+        // not a drive letter and not a share: device and object names, some of which lead to a server too
+        let spelled = [r"\\?\GLOBALROOT\Device\Mup\evil\s\a.mp3", r"\\.\GLOBALROOT\Device\Mup\evil\s\b.mp3", r"\\.\Global\UNC\evil\s\c.mp3", r"\\.\\UNC\evil\s\d.mp3", r"\\.\.\UNC\evil\s\e.mp3", r"\\.\x\..\UNC\evil\s\f.mp3", r"\\.\UNC\evil\s\g.mp3", "//?/UNC/evil/s/h.mp3", r"\\?\UNC\evil\s\i.mp3", r"\\?\Volume{00000000-0000-0000-0000-000000000000}\j.mp3", r"\\?\D:\k.mp3"].join("\n");
+        assert_eq!(m3u(&spelled, &local), [f(r"\\?\D:\k.mp3")]);
+        assert_eq!(m3u(&spelled, &share), [f(r"\\?\D:\k.mp3")]);
+        assert_eq!(m3u("a.mp3\n..\\..\\..\\other\\b.mp3\n\\\\?\\UNC\\nas\\media\\c.mp3\n", &share), [f(r"\\nas\media\lists\a.mp3"), f(r"\\nas\media\other\b.mp3"), f(r"\\?\UNC\nas\media\c.mp3")] /* `..` never leaves a share */);
+        // a list that itself lies behind a device name brings nothing along
+        assert_eq!(m3u("a.mp3\n", &f(r"\\.\GLOBALROOT\Device\Mup\evil\s")), [] as [PathBuf; 0]);
+        use super::playlist::{Place, place};
+        assert_eq!(place(&f(r"\\?\C:\x")), Place::Drive);
+        assert_eq!(place(&f(r"C:\x")), Place::Drive);
+        assert_eq!(place(&f(r"\\Srv\Share\x")), Place::Share(r"srv\share".into()));
+        assert_eq!(place(&f(r"\\.\C:\x")), Place::Other);
+        assert_eq!(place(&f(r"\\.\pipe\x")), Place::Other);
+        // a line of opening brackets is text, and is read in the time its length takes
+        let long = "<{".repeat(200_000);
+        let started = std::time::Instant::now();
+        assert_eq!(srt(&format!("1\n00:00:01,000 --> 00:00:02,000\n{long}\n<i>a</i> {{\\an8}}b < c\n")), [(TICKS, 2 * TICKS, format!("{long}\r\na b < c"))]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert_eq!(clock(3723 * TICKS), "1:02:03");
     }
 

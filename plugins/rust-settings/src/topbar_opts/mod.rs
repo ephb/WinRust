@@ -11,6 +11,7 @@ mod preview_buttons;
 pub(crate) mod enhancements;
 pub(crate) mod sections;
 mod sections_more;
+mod shotfile;
 
 pub(crate) use cards::{card_at, card_count, card_rect, click_card, close_view, go_cards, home_max_scroll, is_home, open_view, page_title, paint_home, subtitle, view_titles};
 

@@ -98,6 +98,9 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
 }
 
 fn main() {
+    // first, while this is the only thread: an elevated helper (`--sec`, `--restart-component`) takes nothing about
+    // where code or the system folders are from the environment of whatever started it
+    winrust_common::launch::clean_own_env();
     winrust_common::crash::log_panics("rust-settings");
     if winrust_common::secure::elevated() {
         winrust_common::secure::system_dlls_only(); // as administrator no library comes from a folder a user can write to

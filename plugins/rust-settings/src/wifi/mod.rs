@@ -264,17 +264,26 @@ unsafe extern "system" fn on_event(d: *mut L2_NOTIFICATION_DATA, ctx: *mut core:
         return;
     }
     let code = d.NotificationCode as i32;
-    let lp = if code == wlan_notification_acm_connection_complete && !d.pData.is_null() && d.dwDataSize as usize >= size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>() {
+    if code == wlan_notification_acm_connection_complete && !d.pData.is_null() && d.dwDataSize as usize >= size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>() {
         let c = unsafe { &*(d.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA) };
-        Box::into_raw(Box::new((c.wlanReasonCode, utf16(&c.strProfileName)))) as isize
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        done.push((c.wlanReasonCode, utf16(&c.strProfileName)));
+        let over = done.len().saturating_sub(16); // nobody took them: the window is gone
+        done.drain(..over);
     } else if [wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail, wlan_notification_acm_disconnected, wlan_notification_acm_interface_arrival, wlan_notification_acm_interface_removal].contains(&code) {
-        0
     } else {
         return;
-    };
-    if unsafe { PostMessageW(ctx as HWND, WM_WIFI, code as usize, lp) } == 0 && lp != 0 {
-        drop(unsafe { Box::from_raw(lp as *mut (u32, String)) }); // the window is gone
     }
+    unsafe { PostMessageW(ctx as HWND, WM_WIFI, code as usize, 0) };
+}
+
+/// (reason code, profile) of the connection attempts that ended, oldest first. They wait here and WM_WIFI only says
+/// "look": a message can come from any program on the desktop, so nothing in it is taken for an address.
+static DONE: std::sync::Mutex<Vec<(u32, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// What `on_event` noted since the last call, for the window's WM_WIFI.
+pub fn take_done() -> Vec<(u32, String)> {
+    std::mem::take(&mut *DONE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Sends the window WLAN events for as long as the process lives (the handle is kept open on purpose).

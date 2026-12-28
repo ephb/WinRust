@@ -10,22 +10,8 @@ pub(super) fn has_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut sps) != 0 && sps.BatteryFlag != 128 && sps.BatteryFlag != 255 }
 }
 
-pub(super) fn parse_upload_host(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let s = line.trim();
-        if s.starts_with('#') { continue; }
-        let Some((k, v)) = s.split_once('=') else { continue };
-        if k.trim().eq_ignore_ascii_case("url") {
-            let url = v.trim();
-            if url.is_empty() { return None; }
-            return url.split("://").nth(1).and_then(|r| r.split('/').next()).filter(|h| !h.is_empty()).map(Into::into);
-        }
-    }
-    None
-}
-
 pub(super) fn upload_hint() -> String {
-    let host = appdata_dir().and_then(|d| std::fs::read_to_string(d.join("topbar-shot.txt")).ok()).and_then(|s| parse_upload_host(&s));
+    let host = appdata_dir().and_then(|d| super::shotfile::upload_host(&d.join("topbar-shot.txt")));
     match host {
         Some(h) => tf!("Загружать на: {}", "Uploads to: {}", zh: "上传至：{}", tw: "上傳至：{}", es: "Subir a: {}", ja: "アップロード先: {}", pt: "Enviar para: {}", uk: "Завантажувати на: {}", fr: "Envoi vers : {}", de: "Hochladen nach: {}", tr: "Yükleme adresi: {}", h),
         None => t!("URL загрузки ещё не задан (topbar-shot.txt)", "No upload URL set yet (topbar-shot.txt)", zh: "尚未设置上传 URL（topbar-shot.txt）", tw: "尚未設定上傳網址（topbar-shot.txt）", es: "Sin URL de subida aún (topbar-shot.txt)", ja: "アップロード URL 未設定 (topbar-shot.txt)", pt: "Sem URL de envio ainda (topbar-shot.txt)", uk: "URL завантаження ще не задано (topbar-shot.txt)", fr: "Aucune adresse d’envoi définie (topbar-shot.txt)", de: "Noch keine Upload-URL festgelegt (topbar-shot.txt)", tr: "Henüz yükleme adresi yok (topbar-shot.txt)").into(),
@@ -289,12 +275,5 @@ mod tests {
         let roc = ClockFormat { hour: 12, date: 3, seconds: false, weekday: false, inline: true, date_first: true, week: false };
         let (one, two) = format_clock(roc, 2026, 12, 25, 13, 5, 0, ("1:05 PM", "12/25/2026"));
         assert!(one.contains("115/12/25") && one.contains("01:05 PM") && two.is_empty());
-    }
-
-    #[test]
-    fn upload_host_ignores_comments_and_empty_url() {
-        assert_eq!(parse_upload_host("# url = https://ignored.test/\nurl = https://catbox.moe/user/api.php\n"), Some("catbox.moe".into()));
-        assert_eq!(parse_upload_host("url = \n"), None);
-        assert_eq!(parse_upload_host("# nothing configured\n"), None);
     }
 }

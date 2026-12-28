@@ -9,18 +9,15 @@ const DIM_DELAYS: [u32; 5] = [1, 300, 0, 1500, 3000];
 const SHOT_TEMPLATE: &str = "# WinRust screenshots.\r\n# folder = D:\\Screenshots\r\nname = Screenshot %Y-%m-%d %H-%M-%S\r\n# Upload:\r\n# url = https://catbox.moe/user/api.php\r\n# file_field = fileToUpload\r\n# field.reqtype = fileupload\r\n";
 const HIDE_TRAY_TEMPLATE: &str = "# Tray icons to hide, one per line: exe name (steam.exe) or 32-hex-digit GUID.\r\n# Restart topbar to apply.\r\n";
 
+/// `text` with `key = val` in place of the line the bar takes the key from: the last one with exactly that key
+/// (the bar knows lower-case keys only, and a later line wins there). Added at the end when there is none.
 pub(super) fn with_kv_line(text: &str, key: &str, val: &str) -> String {
-    let mut found = false;
-    let mut out: Vec<String> = text.lines().map(|l| {
-        if let Some((k, _)) = l.trim_start().split_once('=') {
-            if k.trim().eq_ignore_ascii_case(key) {
-                found = true;
-                return format!("{key} = {val}");
-            }
-        }
-        l.to_string()
-    }).collect();
-    if !found { out.push(format!("{key} = {val}")); }
+    let mut out: Vec<String> = text.lines().map(str::to_string).collect();
+    let is_key = |l: &String| l.trim_start_matches('\u{feff}').trim().split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    match out.iter().rposition(is_key) {
+        Some(i) => out[i] = format!("{key} = {val}"),
+        None => out.push(format!("{key} = {val}")),
+    }
     let mut res = out.join("\r\n");
     if !res.ends_with("\r\n") { res.push_str("\r\n"); }
     res
@@ -107,14 +104,12 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
             if let Some(folder) = sys::pick_folder(hwnd) {
                 if let Some(d) = appdata_dir() {
                     let f = d.join("topbar-shot.txt");
-                    // what is read here is written back into the user's folder: as administrator never through a link
-                    // to a file only administrators can read
-                    let cur = if winrust_common::secure::elevated() {
-                        winrust_common::secure::read(&f, 64 * 1024).ok().and_then(|b| String::from_utf8(b).ok())
-                    } else {
-                        std::fs::read_to_string(&f).ok()
-                    }
-                    .unwrap_or_else(|| SHOT_TEMPLATE.into());
+                    // what is read here is written back into the user's folder. A file that is there but not read
+                    // for certain (another encoding, too long) stays as it is: the template in its place would
+                    // throw away the upload address and headers the user wrote
+                    let Some(cur) = super::shotfile::to_rewrite(&f, SHOT_TEMPLATE) else {
+                        return Some(t!("topbar-shot.txt не в UTF-8 или UTF-16: папка не изменена. Сохраните файл в UTF-8.", "topbar-shot.txt is not UTF-8 or UTF-16: the folder was not changed. Save the file as UTF-8 first.", zh: "topbar-shot.txt 不是 UTF-8 或 UTF-16：未更改文件夹。请先将文件另存为 UTF-8。", tw: "topbar-shot.txt 不是 UTF-8 或 UTF-16：未變更資料夾。請先將檔案另存為 UTF-8。", es: "topbar-shot.txt no está en UTF-8 ni UTF-16: la carpeta no se cambió. Guarde antes el archivo como UTF-8.", ja: "topbar-shot.txt が UTF-8 または UTF-16 ではないため、フォルダーは変更されませんでした。先に UTF-8 で保存してください。", pt: "topbar-shot.txt não está em UTF-8 nem UTF-16: a pasta não foi alterada. Salve antes o arquivo como UTF-8.", uk: "topbar-shot.txt не в UTF-8 або UTF-16: теку не змінено. Спершу збережіть файл у UTF-8.", fr: "topbar-shot.txt n’est ni en UTF-8 ni en UTF-16 : le dossier n’a pas été modifié. Enregistrez d’abord le fichier en UTF-8.", de: "topbar-shot.txt ist weder UTF-8 noch UTF-16: Der Ordner wurde nicht geändert. Speichern Sie die Datei zuerst als UTF-8.", tr: "topbar-shot.txt UTF-8 veya UTF-16 değil: klasör değiştirilmedi. Önce dosyayı UTF-8 olarak kaydedin.").into());
+                    };
                     let _ = winrust_common::secure::user_write(&f, with_kv_line(&cur, "folder", &folder).as_bytes());
                 }
                 return Some(tf!("Папка снимков: {}", "Screenshot folder: {}", zh: "截图文件夹：{}", tw: "截圖資料夾：{}", es: "Carpeta de capturas: {}", ja: "保存先: {}", pt: "Pasta de capturas: {}", uk: "Тека знімків: {}", fr: "Dossier des captures d’écran : {}", de: "Ordner für Bildschirmfotos: {}", tr: "Ekran görüntüsü klasörü: {}", folder));
@@ -177,5 +172,8 @@ mod tests {
         let s = "# comment\r\nfolder = C:\\Old\r\nname = Shot\r\n";
         assert_eq!(with_kv_line(s, "folder", "D:\\New"), "# comment\r\nfolder = D:\\New\r\nname = Shot\r\n");
         assert!(with_kv_line("name = Shot\r\n", "folder", "D:\\New").contains("folder = D:\\New"));
+        // the line the bar reads: the last one, lower case; a comment and another spelling are not it
+        assert_eq!(with_kv_line("folder = A\n# folder = B\nFolder = C\nfolder = D\nname = n\n", "folder", "E"), "folder = A\r\n# folder = B\r\nFolder = C\r\nfolder = E\r\nname = n\r\n");
+        assert_eq!(with_kv_line("Folder = C\n", "folder", "E"), "Folder = C\r\nfolder = E\r\n");
     }
 }

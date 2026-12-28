@@ -342,13 +342,13 @@ impl Win {
                 return Some(LRESULT(0));
             },
             WM_ERASEBKGND => return Some(LRESULT(1)),
-            WM_GETMINMAXINFO => { let m = unsafe { &mut *(lp.0 as *mut MINMAXINFO) }; m.ptMinTrackSize = POINT { x: (400.0 * self.scale) as i32, y: (420.0 * self.scale) as i32 }; return Some(LRESULT(0)) }
+            WM_GETMINMAXINFO => { let Some(m) = (unsafe { (lp.0 as *mut MINMAXINFO).as_mut() }) else { return Some(LRESULT(0)) }; m.ptMinTrackSize = POINT { x: (400.0 * self.scale) as i32, y: (420.0 * self.scale) as i32 }; return Some(LRESULT(0)) }
             WM_SIZE => { (self.w, self.h) = ((lp.0 & 0xFFFF) as f64 / self.scale, ((lp.0 >> 16) & 0xFFFF) as f64 / self.scale); if self.w > 0.0 { self.layout() } }
-            WM_DPICHANGED => {
-                self.scale = (wp.0 & 0xFFFF) as f64 / 96.0;
-                // o novo tamanho chega por WM_SIZE, depois desta mensagem
-                let r = unsafe { *(lp.0 as *const RECT) };
-                unsafe { let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); let _ = GetClientRect(self.hwnd, &mut RECT::default()); }
+            WM_DPICHANGED => { // DPI e tamanho vem da propria janela: wParam e o ponteiro em lParam sao de quem mandou a mensagem, que pode ser qualquer programa
+                let (dpi, mut r) = (unsafe { GetDpiForWindow(self.hwnd) }, RECT::default());
+                if dpi == 0 || unsafe { GetWindowRect(self.hwnd, &mut r) }.is_err() { return Some(LRESULT(0)) }
+                let grow = |v: i32| (v as f64 * (dpi as f64 / 96.0 / self.scale)).round() as i32; // o novo tamanho chega por WM_SIZE, depois desta mensagem
+                unsafe { let _ = SetWindowPos(self.hwnd, None, r.left, r.top, grow(r.right - r.left), grow(r.bottom - r.top), SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); self.scale = dpi as f64 / 96.0; }
             }
             WM_TIMER => self.flush(),
             WM_ACTIVATE => {} // o arrasto do painel e o menu tambem mudam as opcoes

@@ -1,7 +1,7 @@
 //! Elevated WinRust update apply, restart, and runner helpers.
 
 use super::*;
-use super::winrust_updates::{WR_CHECK, WrCheck, current_wr_state};
+use super::winrust_updates::{WR_CHECK, WrCheck, current_wr_state, still_stale, updates_off};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ElevatedErr {
@@ -227,18 +227,16 @@ pub(crate) fn run_winrust_restart(id: Option<&'static str>) {
         let primary = if self_exe.is_file() { self_exe.clone() } else { upd_exe.clone() };
         let mut code = run_elevated_hidden(&primary, &arg);
         // Legacy v0.8.6/v0.8.7/v0.8.8 WinRust.exe does not have `autoupdate restart` (or may be missing): use our own elevated helper.
-        if matches!(code, Ok(2) | Err(ElevatedErr::Missing)) {
+        // The same when updates are switched off in this build and the installed WinRust.exe is one that then refuses
+        // every `autoupdate` command, `restart` included (exit code 1): restarting downloads and replaces nothing.
+        let refused = matches!(code, Ok(1)) && updates_off() && still_stale(id);
+        if refused || matches!(code, Ok(2) | Err(ElevatedErr::Missing)) {
             if let Ok(me) = std::env::current_exe() {
                 code = run_elevated_hidden(&me, &format!("--restart-component {target}"));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let comps = winrust_common::install::installed_components();
-        let still_stale = winrust_common::install::stale_components(&comps);
-        let target_still_stale = match id {
-            Some(cid) => still_stale.contains(cid),
-            None => !still_stale.is_empty(),
-        };
+        let target_still_stale = still_stale(id);
         let next = match code {
             Err(ElevatedErr::Canceled) => WrCheck {
                 busy: false,

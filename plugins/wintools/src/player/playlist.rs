@@ -13,11 +13,16 @@ pub fn srt(text: &str) -> Vec<Cue> {
     };
     let plain = |l: &str| {
         let (mut out, mut rest) = (String::new(), l);
+        // a closing '>' / '}' may still follow: once one kind is not found, the rest of the line is not searched
+        // for it again, so a line of opening brackets costs its length and not its length squared
+        let mut closes = [true, true];
         while let Some(at) = rest.find(['<', '{']) {
             out.push_str(&rest[..at]);
             rest = &rest[at..];
             // "I <3 you" is text: a tag has its closing bracket, and no space after the opening one
-            let end = rest.find(if rest.starts_with('<') { '>' } else { '}' });
+            let curly = rest.starts_with('{') as usize;
+            let end = if closes[curly] { rest.find(['>', '}'][curly]) } else { None };
+            closes[curly] = end.is_some();
             let keep = if end.is_some() { 0 } else { 1 };
             out.push_str(&rest[..keep]);
             rest = &rest[end.map_or(1, |e| e + 1)..];
@@ -32,24 +37,44 @@ pub fn srt(text: &str) -> Vec<Cue> {
     }).collect()
 }
 
-/// A path on another computer (`\\server\share`, also spelled with `/` or as `\\?\UNC\`). Opening one signs the user
-/// in to that server, so a list may only name such files on the share it lies on itself.
-pub fn remote(p: &str) -> Option<String> {
-    let s = p.replace('/', "\\").to_lowercase();
-    let rest = match s.strip_prefix("\\\\?\\unc\\").or_else(|| s.strip_prefix("\\\\.\\unc\\")) {
-        Some(r) => r,
-        None if s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\") => return None, // a local device path
-        None => s.strip_prefix("\\\\")?,
-    };
-    let mut parts = rest.split('\\').filter(|x| !x.is_empty());
-    Some(format!("{}\\{}", parts.next().unwrap_or(""), parts.next().unwrap_or("")))
+/// Where a full path leads, by its first part only.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A plain drive letter (`C:\x`, `\\?\C:\x`).
+    Drive,
+    /// `server\share` in lower case (`\\server\share\x`, `\\?\UNC\server\share\x`).
+    Share(String),
+    /// Every other spelling: a device or object name. Some of those lead to another computer as well.
+    Other,
 }
 
-/// The entries of an .m3u list; relative ones start at the list's folder. Links and files on other computers are left out.
+/// Classifies `p` after Windows has made it a full path (separators, `.` and `..` resolved), so that what is
+/// checked is what will be opened.
+pub fn place(p: &Path) -> Place {
+    use std::path::{Component, Prefix};
+    let Ok(full) = std::path::absolute(p) else { return Place::Other };
+    let share = |server: &std::ffi::OsStr, share: &std::ffi::OsStr| Place::Share(format!("{}\\{}", server.to_string_lossy(), share.to_string_lossy()).to_lowercase());
+    match full.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(d) | Prefix::VerbatimDisk(d) if d.is_ascii_alphabetic() => Place::Drive,
+            Prefix::UNC(a, b) | Prefix::VerbatimUNC(a, b) => share(a, b),
+            _ => Place::Other,
+        },
+        _ => Place::Other,
+    }
+}
+
+/// The entries of an .m3u list; relative ones start at the list's folder. Links are left out, and so is every entry
+/// that is neither on a drive letter nor on the share the list itself lies on: opening a file on another computer
+/// signs the user in there, and a list is a file from anywhere.
 pub fn m3u(text: &str, dir: &Path) -> Vec<PathBuf> {
-    let home = remote(&dir.to_string_lossy());
-    let here = |l: &str| remote(l).is_none_or(|share| home.as_deref() == Some(share.as_str()));
-    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("://") && here(l)).map(|l| { let p = dir.join(l); if p.is_absolute() { std::path::absolute(&p).unwrap_or(p) } else { p } }).collect() // `..` resolved, as `open` does
+    let home = place(dir);
+    let here = |p: &PathBuf| match place(p) {
+        Place::Drive => true,
+        Place::Share(s) => home == Place::Share(s),
+        Place::Other => false,
+    };
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("://")).map(|l| dir.join(l)).filter(here).map(|p| if p.is_absolute() { std::path::absolute(&p).unwrap_or(p) } else { p }).collect() // `..` resolved, as `open` does
 }
 
 

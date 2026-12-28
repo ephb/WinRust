@@ -5,7 +5,6 @@ use std::ptr::null;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    NetworkManagement::WiFi::wlan_notification_acm_connection_complete,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
@@ -114,8 +113,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             wifi::WM_WIFI => {
-                if wp as i32 == wlan_notification_acm_connection_complete && lp != 0 {
-                    let (reason, profile) = *Box::from_raw(lp as *mut (u32, String));
+                for (reason, profile) in wifi::take_done() {
                     // only the connection this window started: Windows also reports its own automatic ones
                     if let Some((ssid, prof, new)) = APP.with_borrow_mut(|a| a.connecting.take_if(|c| c.1 == profile)) {
                         KillTimer(hwnd, 3);
@@ -134,10 +132,11 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             WM_NOTE => {
-                let m = *Box::from_raw(lp as *mut String);
-                APP.with_borrow_mut(|a| a.msg = Some(m));
-                SetTimer(hwnd, MSG_TIMER, MSG_MS, None);
-                refresh_page(hwnd);
+                if let Some(m) = input::take_note() {
+                    APP.with_borrow_mut(|a| a.msg = Some(m));
+                    SetTimer(hwnd, MSG_TIMER, MSG_MS, None);
+                    refresh_page(hwnd);
+                }
                 0
             }
             netdata::WM_NET => {

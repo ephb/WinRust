@@ -40,9 +40,18 @@ fn program_data() -> String {
     }
 }
 
+/// O maior arquivo de configuracao que se le. Sao poucas linhas; qualquer programa do usuario pode trocar o arquivo por um enorme.
+const LIMIT: u64 = 64 * 1024;
+
+/// O texto de um arquivo de `%ProgramData%\WinRust`; vazio quando falta, nao abre ou passa de `LIMIT`.
 fn read(file: &str) -> String {
-    std::fs::read(format!("{}\\WinRust\\{file}", program_data())).map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').trim().to_string()).unwrap_or_default()
+    use std::io::Read;
+    let mut b = Vec::new();
+    let whole = std::fs::File::open(format!("{}\\WinRust\\{file}", program_data())).and_then(|f| f.take(LIMIT + 1).read_to_end(&mut b)).is_ok_and(|n| n as u64 <= LIMIT);
+    if whole { text(&b) } else { String::new() }
 }
+
+fn text(b: &[u8]) -> String { String::from_utf8_lossy(b).trim_start_matches('\u{feff}').trim().to_string() }
 
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     let m = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t) as u8;
