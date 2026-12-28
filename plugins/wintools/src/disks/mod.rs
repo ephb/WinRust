@@ -1,7 +1,8 @@
 //! Disks, partitions and volumes; open, rename, re-letter, format, delete, resize and create (all but open need
 //! administrator). Format is Windows' own dialog, the rest its Storage cmdlets, so their refusals apply too.
-//! On top of that: only lettered volumes can be destroyed (never EFI, recovery or the like), never the system
-//! drive or the one this program runs from, and only after the letter is typed.
+//! On top of that: only lettered volumes can be destroyed, never the system drive or the one this program runs
+//! from, and only after the letter is typed. A partition Windows starts or recovers from (EFI, reserved, recovery,
+//! active: `guard.rs`) is never given a letter, formatted, deleted or resized, whatever letter it has.
 //! `map.rs` draws the same disks as a picture below the list.
 use crate::gui::*;
 use std::cell::{Cell, RefCell};
@@ -13,6 +14,7 @@ use windows_sys::Win32::{
 };
 use winrust_common::{t, tf};
 
+mod guard;
 mod map;
 mod ops;
 
@@ -26,12 +28,13 @@ pub(super) struct Volume {
     pub(super) fs: String,
     pub(super) free: u64,
     pub(super) disk: Option<(u32, i64)>, // disk number, starting offset
+    pub(super) role: guard::Role, // what its partition is for, as the disk said when the list was read
 }
 
 thread_local! {
     pub(super) static ROWS: RefCell<Vec<Option<Volume>>> = const { RefCell::new(Vec::new()) }; // one per list row
     pub(super) static LIST: Cell<isize> = const { Cell::new(0) };
-    pub(super) static HEADS: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) }; // (list row, disk number) of disk lines
+    pub(super) static HEADS: RefCell<Vec<(usize, u32, Option<guard::DiskId>)>> = const { RefCell::new(Vec::new()) }; // (list row, disk number, which disk that was) of disk lines
 }
 
 pub(super) fn list_h() -> HWND {
@@ -82,15 +85,7 @@ pub(super) fn volumes() -> Vec<Volume> {
             (v.label, v.fs) = (from_w(&label), from_w(&fs));
         }
         unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut v.free, null_mut(), null_mut()) };
-        if let Some(h) = device(v.guid.trim_end_matches('\\')) {
-            if let Some(b) = ioctl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &[]) {
-                let e = unsafe { &*(b.as_ptr() as *const VOLUME_DISK_EXTENTS) };
-                if e.NumberOfDiskExtents > 0 {
-                    v.disk = Some((e.Extents[0].DiskNumber, e.Extents[0].StartingOffset));
-                }
-            }
-            unsafe { CloseHandle(h) };
-        }
+        v.disk = guard::extents(v.guid.trim_end_matches('\\')).and_then(|e| e.first().copied());
         all.push(v);
         if unsafe { FindNextVolumeW(find, name.as_mut_ptr(), 64) } == 0 {
             break;
@@ -134,21 +129,18 @@ pub(super) fn load() {
         let Some(h) = device(&format!(r"\\.\PhysicalDrive{n}")) else { continue };
         let size = ioctl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[]).map_or(0, |b| unsafe { (*(b.as_ptr() as *const DISK_GEOMETRY_EX)).DiskSize } as u64);
         let head = at;
-        heads.push((at, n));
+        heads.push((at, n, guard::disk_id(h)));
         add([&tf!("Диск {n}: {}", "Disk {n}: {}", tw: "磁碟 {n}: {}", uk: "Диск {n}: {}", es: "Disco {n}: {}", fr: "Disque {n} : {}", de: "Datenträger {n}: {}", tr: "Disk {n}: {}", model(h)), "", "", "", &size_text(size), ""], None);
         at += 1;
         let (mut parts, mut style) = (vec![], None);
         if let Some(b) = ioctl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, &[]) {
-            let layout = b.as_ptr() as *const DRIVE_LAYOUT_INFORMATION_EX;
-            style = Some(unsafe { (*layout).PartitionStyle } as i32);
-            let count = unsafe { (*layout).PartitionCount as usize }.min(128);
-            let first = unsafe { std::ptr::addr_of!((*layout).PartitionEntry) as *const PARTITION_INFORMATION_EX };
-            for i in 0..count {
-                let p = unsafe { &*first.add(i) };
-                if p.PartitionLength == 0 || p.PartitionNumber == 0 {
-                    continue;
+            style = Some(unsafe { (*(b.as_ptr() as *const DRIVE_LAYOUT_INFORMATION_EX)).PartitionStyle } as i32);
+            let spare = guard::spare(h, n);
+            for p in &guard::entries(&b) {
+                let mut v = volumes.iter().position(|v| v.disk == Some((n, p.StartingOffset))).map(|i| volumes.remove(i));
+                if let Some(v) = &mut v {
+                    v.role = guard::role(p, spare);
                 }
-                let v = volumes.iter().position(|v| v.disk == Some((n, p.StartingOffset))).map(|i| volumes.remove(i));
                 parts.push(map::part(p, v.as_ref(), at));
                 let (mount, label, fs, free) = v.as_ref().map(volume_cells).unwrap_or_default();
                 add([&format!("    {} {}", t!("Раздел", "Partition", tw: "磁碟分割", uk: "Розділ", es: "Partición", fr: "Partition", de: "Partition", tr: "Bölüm"), p.PartitionNumber), &mount, &label, &fs, &size_text(p.PartitionLength as u64), &free], v);
@@ -163,7 +155,8 @@ pub(super) fn load() {
         unsafe { CloseHandle(h) };
     }
     // optical drives, RAM disks: volumes on no listed disk
-    for v in volumes {
+    for mut v in volumes {
+        v.role = guard::now(&v.guid); // in no partition that was listed: asked on its own
         let (mount, label, fs, free) = volume_cells(&v);
         add([t!("Другой том", "Other volume", tw: "其他磁碟區", uk: "Інший том", es: "Otro volumen", fr: "Autre volume", de: "Anderes Volume", tr: "Diğer birim"), &mount, &label, &fs, "", &free], Some(v));
     }
