@@ -35,8 +35,9 @@ pub(crate) fn store_catalog() -> Option<Vec<(winrust_common::mods::Entry, bool)>
     Some(list.into_iter().map(|e| { let ok = checked.contains_key(&e.file); (e, ok) }).chain(local.into_iter().map(|e| (e, false))).collect())
 }
 
-// A mod file downloaded (and, for .rhai scripts, verified) by a worker thread: lParam = Box<ModGot>.
+// A mod file downloaded (and, for .rhai scripts, verified) by a worker thread waits in MOD_GOT.
 pub(crate) const WM_MODGOT: u32 = WM_APP + 10;
+pub(crate) static MOD_GOT: inbox::Inbox<ModGot> = inbox::Inbox::new();
 
 pub(crate) enum ModResult {
     DownloadFailed,
@@ -180,10 +181,7 @@ pub(crate) unsafe fn quick_act(h: HWND, act: &str) {
             std::thread::spawn(move || {
                 let text = winrust_common::mods::fetch(&format!("{}{file}", winrust_common::mods::STORE));
                 let result = prepare_mod(&file, checked, text);
-                let ptr = Box::into_raw(Box::new(ModGot { file, checked, result }));
-                if unsafe { PostMessageW(hw as HWND, WM_MODGOT, 0, ptr as isize) } == 0 {
-                    unsafe { drop(Box::from_raw(ptr)) };
-                }
+                MOD_GOT.post(hw, WM_MODGOT, ModGot { file, checked, result });
             });
         } else {
             let ask = winrust_common::tf!("Удалить мод {file}?", "Remove the mod {file}?", ja: "MOD {file} を削除しますか?", pt: "Remover o mod {file}?", zh: "移除模组 {file}？", es: "¿Quitar el mod {file}?", de: "Mod {file} entfernen?", fr: "Supprimer le mod {file} ?", tr: "{file} modu kaldırılsın mı?", tw: "移除模組 {file}？", uk: "Видалити мод {file}?");

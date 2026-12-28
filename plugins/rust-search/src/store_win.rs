@@ -26,7 +26,8 @@ const F_ICON: usize = 4;
 const F_GLYPH: usize = 5;
 const F_BUTTON: usize = 6;
 
-const WM_STORE_DATA: u32 = WM_APP + 20; // lParam = Box<Option<Vec<(Entry, bool)>>> from the catalog thread
+const WM_STORE_DATA: u32 = WM_APP + 20; // the catalog thread put its list into STORE_DATA
+static STORE_DATA: inbox::Inbox<Option<Vec<(Entry, bool)>>> = inbox::Inbox::new();
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {

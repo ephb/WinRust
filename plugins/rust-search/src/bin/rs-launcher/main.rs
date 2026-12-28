@@ -72,6 +72,7 @@ use winrust_common::style::{pal, style, ui_face};
 mod format;
 mod hotkeys;
 mod ime;
+mod inbox;
 mod input;
 mod launch;
 mod lifecycle;

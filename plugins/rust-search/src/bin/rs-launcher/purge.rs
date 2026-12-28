@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 //   Working   delete the files; only if every one is gone: back up the registry entries to a .reg, then remove them
 //   Done      what happened, with the backup file one click away
 
-pub(crate) const WM_PURGE: u32 = WM_APP + 7; // lParam = Box<PurgeMsg> from a worker thread
+pub(crate) const WM_PURGE: u32 = WM_APP + 7; // a worker thread put a PurgeMsg into PURGE_IN
+pub(crate) static PURGE_IN: inbox::Inbox<PurgeMsg> = inbox::Inbox::new();
 pub(crate) const PANEL_H: i32 = 300;
 pub(crate) const LIST_MAX: usize = 4;
 
@@ -43,10 +44,7 @@ pub(crate) fn post(h: isize, seq: u64, p: Purge) {
     if !is_current_purge_seq(seq) {
         return;
     }
-    let raw = Box::into_raw(Box::new(PurgeMsg { seq, purge: p }));
-    if unsafe { PostMessageW(h as HWND, WM_PURGE, 0, raw as isize) } == 0 {
-        unsafe { drop(Box::from_raw(raw)); }
-    }
+    PURGE_IN.post(h, WM_PURGE, PurgeMsg { seq, purge: p });
 }
 
 /// (files, bytes) under `p`; links are counted, never followed.
