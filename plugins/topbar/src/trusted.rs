@@ -171,9 +171,10 @@ pub(crate) fn clean_own_env() {
         // SAFETY: called first thing in `main`, while this is the only thread.
         unsafe { std::env::remove_var(name) };
     }
-    let keep = ["Path", "PATHEXT", "TEMP", "TMP", "PROCESSOR_ARCHITECTURE"];
-    for (name, value) in clean_vars(&launch::windows_dir(), &launch::system32_dir(), &launch::program_files_dir(), &launch::program_data_dir(), &appdata(), &local_appdata(), launch::profile_dir().as_deref()) {
-        if !keep.contains(&name) && !value.contains('\0') {
+    // PSModulePath was taken out above and stays out: a child that runs with the bar's rights gets it through `clean_env`
+    let keep = ["PATH", "PATHEXT", "TEMP", "TMP", "PROCESSOR_ARCHITECTURE", "PSModulePath"];
+    for (name, value) in clean_vars(launch::system_vars(), &appdata(), &local_appdata(), launch::profile_dir().as_deref()) {
+        if !keep.iter().any(|k| k.eq_ignore_ascii_case(name)) && !value.contains('\0') {
             // SAFETY: as above.
             unsafe { std::env::set_var(name, value) };
         }
@@ -181,10 +182,12 @@ pub(crate) fn clean_own_env() {
 }
 
 /// A variable an elevated bar must not obey: a switch of the bar, of its graphics stack (the Vulkan loader's `VK_*`
-/// name driver and layer files, `ENABLE_VK_*` / `DISABLE_VK_*` switch layers), or of the .NET runtime.
+/// name driver and layer files, `ENABLE_VK_*` / `DISABLE_VK_*` switch layers), or one that makes a runtime load code
+/// (`launch::loads_code`: the .NET runtimes, the compatibility layer).
 pub(crate) fn is_switch(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
-    ["WGPU_", "RUST_GLASS_", "OXID_PREVIEW_", "VK_", "ENABLE_VK_", "DISABLE_VK_", "COR_", "CORECLR_", "COMPLUS_", "DOTNET_"].iter().any(|p| n.starts_with(p))
+    launch::loads_code(name)
+        || ["WGPU_", "RUST_GLASS_", "OXID_PREVIEW_", "VK_", "ENABLE_VK_", "DISABLE_VK_"].iter().any(|p| n.starts_with(p))
         || matches!(n.as_str(), "WINRUST_STYLE" | "WINRUST_GLASS_TRACE" | "PSMODULEPATH" | "__PSLOCKDOWNPOLICY")
 }
 
@@ -193,34 +196,25 @@ pub(crate) fn is_switch(name: &str) -> bool {
 /// in, and for a .NET program such as PowerShell the profiler DLL the `COR_*` variables name).
 pub(crate) fn clean_env(cmd: &mut Command) {
     cmd.env_clear();
-    for (name, value) in clean_vars(&launch::windows_dir(), &launch::system32_dir(), &launch::program_files_dir(), &launch::program_data_dir(), &appdata(), &local_appdata(), launch::profile_dir().as_deref()) {
+    for (name, value) in clean_vars(launch::system_vars(), &appdata(), &local_appdata(), launch::profile_dir().as_deref()) {
         if !value.contains('\0') { // a folder that is not known is not named
             cmd.env(name, value);
         }
     }
 }
 
-/// The variables of `clean_env`: system folders, the user's folders, a search path of System32 only.
-pub(crate) fn clean_vars(windows: &str, system32: &str, program_files: &str, program_data: &str, appdata: &Path, local: &Path, profile: Option<&Path>) -> Vec<(&'static str, String)> {
-    let drive: String = windows.chars().take(2).collect();
+/// The variables of `clean_env`: `system` (`launch::system_vars`: the system folders, a search path of Windows' own
+/// folders only, PowerShell's own module folder) and the user's folders.
+pub(crate) fn clean_vars(system: Vec<(&'static str, String)>, appdata: &Path, local: &Path, profile: Option<&Path>) -> Vec<(&'static str, String)> {
     let text = |p: &Path| p.to_string_lossy().into_owned();
-    let mut v = vec![
-        ("SystemRoot", windows.to_string()),
-        ("windir", windows.to_string()),
-        ("SystemDrive", drive),
-        ("ComSpec", format!(r"{system32}\cmd.exe")),
-        ("Path", format!(r"{system32};{windows};{system32}\Wbem;{system32}\WindowsPowerShell\v1.0")),
-        ("PATHEXT", ".COM;.EXE;.BAT;.CMD".to_string()),
-        ("ProgramFiles", program_files.to_string()),
-        ("CommonProgramFiles", format!(r"{program_files}\Common Files")),
-        ("ProgramData", program_data.to_string()),
-        ("ALLUSERSPROFILE", program_data.to_string()),
+    let mut v = system;
+    v.extend([
         ("APPDATA", text(appdata)),
         ("LOCALAPPDATA", text(local)),
         ("TEMP", text(&local.join("Temp"))),
         ("TMP", text(&local.join("Temp"))),
         ("PROCESSOR_ARCHITECTURE", if cfg!(target_arch = "aarch64") { "ARM64" } else { "AMD64" }.to_string()),
-    ];
+    ]);
     if let Some(p) = profile {
         v.push(("USERPROFILE", text(p)));
     }
@@ -272,19 +266,28 @@ mod tests {
 
     #[test]
     fn a_clean_environment_names_only_what_windows_said() {
-        let v = clean_vars(r"C:\Windows", r"C:\Windows\System32", r"C:\Program Files", r"C:\ProgramData", Path::new(r"C:\Users\u\AppData\Roaming"), Path::new(r"C:\Users\u\AppData\Local"), Some(Path::new(r"C:\Users\u")));
+        let v = clean_vars(launch::system_vars(), Path::new(r"C:\Users\u\AppData\Roaming"), Path::new(r"C:\Users\u\AppData\Local"), Some(Path::new(r"C:\Users\u")));
         let get = |k: &str| v.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, s)| s.as_str());
-        assert_eq!(get("Path"), Some(r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"));
-        assert_eq!(get("SystemDrive"), Some("C:"));
+        let (win, sys) = (launch::windows_dir(), launch::system32_dir());
+        assert_eq!(get("Path").map(str::to_string), Some(format!(r"{sys};{win};{sys}\Wbem;{sys}\WindowsPowerShell\v1.0")));
+        assert_eq!(get("SystemRoot"), Some(win.as_str()));
+        assert_eq!(get("SystemDrive"), Some(&win[..2]));
+        assert_eq!(get("ProgramData").map(str::to_string), Some(launch::program_data_dir()));
+        assert_eq!(get("PSModulePath").map(str::to_string), Some(launch::powershell_modules()), "PowerShell's own modules, no folder of a user");
         assert_eq!(get("TEMP"), Some(r"C:\Users\u\AppData\Local\Temp"));
         assert_eq!(get("USERPROFILE"), Some(r"C:\Users\u"));
-        // nothing a .NET program or PowerShell would load code by
-        assert!(v.iter().all(|(n, _)| !n.to_ascii_uppercase().starts_with("COR") && !n.eq_ignore_ascii_case("PSModulePath") && !n.to_ascii_uppercase().starts_with("COMPLUS")));
+        // nothing a .NET program would load code by, and every variable once
+        assert!(v.iter().all(|(n, _)| !launch::loads_code(n)));
+        let mut names: Vec<String> = v.iter().map(|(n, _)| n.to_ascii_uppercase()).collect();
+        names.sort();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n);
     }
 
     #[test]
     fn switches_of_the_bar_and_its_libraries_are_not_obeyed_elevated() {
-        for s in ["WINRUST_STYLE", "winrust_glass_trace", "WGPU_BACKEND", "WGPU_DX12_COMPILER", "WGPU_DX12_AGILITY_SDK_PATH", "RUST_GLASS_TRACE", "OXID_PREVIEW_SHOT", "COR_PROFILER_PATH", "COR_ENABLE_PROFILING", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS", "PSModulePath", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "vk_layer_path", "VK_ADD_LAYER_PATH", "VK_INSTANCE_LAYERS", "VK_LOADER_DEBUG", "ENABLE_VK_LAYER_x", "DISABLE_VK_LAYER_x"] {
+        for s in ["WINRUST_STYLE", "winrust_glass_trace", "WGPU_BACKEND", "WGPU_DX12_COMPILER", "WGPU_DX12_AGILITY_SDK_PATH", "RUST_GLASS_TRACE", "OXID_PREVIEW_SHOT", "COR_PROFILER_PATH", "COR_ENABLE_PROFILING", "CORECLR_PROFILER", "COMPlus_Version", "DOTNET_STARTUP_HOOKS", "__COMPAT_LAYER", "PSModulePath", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "vk_layer_path", "VK_ADD_LAYER_PATH", "VK_INSTANCE_LAYERS", "VK_LOADER_DEBUG", "ENABLE_VK_LAYER_x", "DISABLE_VK_LAYER_x"] {
             assert!(is_switch(s), "{s}");
         }
         for s in ["Path", "TEMP", "SystemRoot", "APPDATA", "USERNAME", "CORE_COUNT", "WINRUST_SID", "LANG", "VKEY", "ENABLED"] {
