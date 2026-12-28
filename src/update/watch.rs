@@ -116,7 +116,7 @@ pub(crate) fn notify_user_update(version: &str) -> bool {
         ProcessIdToSessionId(std::process::id(), &mut my_session) != 0
     };
     if ok && my_session != 0 {
-        return !i18n::install::is_fullscreen_or_busy() && Command::new(exe).args(["--notify", version]).creation_flags(0x0800_0000).spawn().is_ok();
+        return !i18n::install::is_fullscreen_or_busy() && elevated_command(&exe).args(["--notify", version]).spawn().is_ok();
     }
     // Session 0 (SYSTEM watcher): launch inside the active console user's session.
     spawn_notify_in_console_session(&exe, version)

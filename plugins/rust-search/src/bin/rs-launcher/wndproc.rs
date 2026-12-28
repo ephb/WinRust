@@ -79,13 +79,14 @@ pub(crate) unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LP
             0
         }
         WM_MODGOT => {
-            let got = *Box::from_raw(lp as *mut ModGot);
-            mod_got(h, got);
+            // the queue is emptied first: mod_got asks in a dialog, and messages go on arriving meanwhile
+            for got in MOD_GOT.take(h as isize) {
+                mod_got(h, got);
+            }
             0
         }
         WM_PURGE => {
-            let msg = *Box::from_raw(lp as *mut PurgeMsg);
-            if let Some(p) = take_if_current(msg) {
+            for p in PURGE_IN.take(h as isize).into_iter().filter_map(take_if_current) {
                 set_purge(h, Some(p));
             }
             0

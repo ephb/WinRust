@@ -69,9 +69,11 @@ use windows_sys::Win32::{
 
 use winrust_common::content;
 use winrust_common::style::{pal, style, ui_face};
+mod clip;
 mod format;
 mod hotkeys;
 mod ime;
+mod inbox;
 mod input;
 mod launch;
 mod lifecycle;
@@ -82,6 +84,7 @@ mod render;
 mod render_purge;
 mod state;
 mod wndproc;
+use clip::*;
 use format::*;
 use hotkeys::*;
 use ime::*;

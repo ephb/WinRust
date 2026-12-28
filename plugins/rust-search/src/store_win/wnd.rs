@@ -59,8 +59,7 @@ unsafe fn load(h: HWND) {
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
     std::thread::spawn(move || {
-        let l = store_catalog();
-        unsafe { PostMessageW(hw as HWND, WM_STORE_DATA, 0, Box::into_raw(Box::new(l)) as isize) };
+        STORE_DATA.post(hw, WM_STORE_DATA, store_catalog());
     });
 }
 
@@ -155,10 +154,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             0
         }
         WM_STORE_DATA => {
-            let l = *Box::from_raw(lp as *mut Option<Vec<(Entry, bool)>>);
-            ss(|s| s.list = Some(l));
-            rescan();
-            InvalidateRect(h, null(), 0);
+            if let Some(l) = STORE_DATA.take(h as isize).pop() {
+                ss(|s| s.list = Some(l));
+                rescan();
+                InvalidateRect(h, null(), 0);
+            }
             0
         }
         WM_ERASEBKGND => 1,

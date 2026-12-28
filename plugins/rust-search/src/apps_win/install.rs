@@ -31,16 +31,7 @@ pub(super) unsafe fn confirm(h: HWND, entry: store::IndexEntry, prepared: Result
     let hw = h as isize;
     std::thread::spawn(move || {
         let res = store::install_prepared(&entry, &prepared);
-        unsafe {
-            let msg = match res {
-                Ok(_) => String::new(),
-                Err(err) => failed(&err),
-            };
-            let ptr = Box::into_raw(Box::new(msg));
-            if PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, ptr as isize) == 0 {
-                drop(Box::from_raw(ptr));
-            }
-        }
+        APPS_DONE.post(hw, WM_APPS_INSTALL_DONE, res.map_or_else(|err| failed(&err), |_| String::new()));
     });
 }
 

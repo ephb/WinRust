@@ -80,11 +80,21 @@ pub(crate) unsafe fn ime_follow(h: HWND) {
 /// `WM_IME_REQUEST`: a TSF input method asks where its text and its list belong. `wParam` names the question, `lParam` the
 /// struct to fill in; a non-zero result means "answered". TSF IMEs (Microsoft Pinyin among them) prefer this to `hIMC`, and
 /// the card has no `hIMC` to give them when none is attached yet, so answering here is what keeps the list at the caret.
+///
+/// The answer is written to the address in `lParam`, and any program of the same user can send this message with an
+/// address of its choosing. An input method asks from inside this process, on the window's own thread, so a request
+/// that was sent from another thread is not answered here, and nothing is written unless the whole struct lies in
+/// memory this process may write.
 pub(crate) unsafe fn ime_request(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows_sys::Win32::UI::Input::Ime::{CANDIDATEFORM, CFS_CANDIDATEPOS, CFS_POINT, COMPOSITIONFORM, IMR_CANDIDATEWINDOW, IMR_COMPOSITIONWINDOW};
     let _ = h;
     let Some((x, top, bottom)) = st(|s| s.ime) else { return 0 };
-    if lp == 0 {
+    let size = match wp as u32 {
+        IMR_COMPOSITIONWINDOW => size_of::<COMPOSITIONFORM>(),
+        IMR_CANDIDATEWINDOW => size_of::<CANDIDATEFORM>(),
+        _ => return 0,
+    };
+    if InSendMessageEx(null_mut()) & ISMEX_SEND != 0 || !writable(lp as usize, size) {
         return 0;
     }
     match wp as u32 {
@@ -103,6 +113,35 @@ pub(crate) unsafe fn ime_request(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         _ => 0,
     }
+}
+
+/// Whether `size` bytes at `addr` lie in one committed region of this process that may be written (and is no guard page).
+pub(crate) fn writable(addr: usize, size: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READWRITE, PAGE_WRITECOPY, VirtualQuery};
+    let mut mi: MEMORY_BASIC_INFORMATION = unsafe { zeroed() };
+    if addr == 0 || unsafe { VirtualQuery(addr as *const _, &mut mi, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        return false;
+    }
+    let end = (mi.BaseAddress as usize).saturating_add(mi.RegionSize);
+    mi.State == MEM_COMMIT
+        && mi.Protect & PAGE_GUARD == 0
+        && mi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY) != 0
+        && addr.checked_add(size).is_some_and(|last| last <= end)
+}
+
+/// File types whose icon the shell takes from a place named inside the file: for a shortcut that can be a file on
+/// another computer, and asking for the icon would contact it.
+const LINK_TYPES: [&str; 8] = [".lnk", ".url", ".pif", ".scf", ".website", ".appref-ms", ".library-ms", ".searchconnector-ms"];
+
+/// The extension (with its dot) of a result that gets the plain icon of its file type instead of its own. Rows get
+/// their icons as soon as they are listed, and the index covers every drive: a shortcut somebody put into Downloads
+/// or an unpacked archive would be read by the shell without the user ever going there. The shortcuts of the user's
+/// own Start Menu folders (`menus`, lower case: `apps::own_start_menus`) are the apps and keep their icons.
+pub(crate) fn plain_icon_ext<'a>(path: &'a str, menus: &[String]) -> Option<&'a str> {
+    // compared as bytes: the end that matches is ASCII, so it can be cut off wherever the name's other letters are from
+    let link = LINK_TYPES.iter().find(|ext| path.len() >= ext.len() && path.as_bytes()[path.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes()))?;
+    let lower = path.to_lowercase();
+    (!menus.iter().any(|m| lower.starts_with(m.as_str()))).then(|| &path[path.len() - link.len()..])
 }
 
 pub(crate) unsafe fn ensure_icons(h: HWND) {
@@ -128,9 +167,17 @@ pub(crate) unsafe fn ensure_icons(h: HWND) {
     let hw = h as isize;
     std::thread::spawn(move || unsafe {
         let _com = ComStaGuard::enter();
+        let menus = winrust_common::apps::own_start_menus();
         for p in need {
             let path = icon_path(&p, run);
             let mut fi: SHFILEINFOW = zeroed();
+            if let Some(ext) = plain_icon_ext(&path, &menus) {
+                // by the type alone: the file is not opened, and only a made-up name of that type is handed over
+                SHGetFileInfoW(wide(&format!("file{ext}")).as_ptr(), 0x80, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES);
+                ICONS_DONE.lock().unwrap().push((p, fi.hIcon as isize));
+                PostMessageW(hw as HWND, WM_ICONS, 0, 0);
+                continue;
+            }
             if winrust_common::apps::id_of(&path).is_some() {
                 fi.hIcon = shell_item_icon(&path) as _;
             } else if run {
@@ -164,3 +211,30 @@ pub(crate) unsafe fn shell_item_icon(name: &str) -> isize {
     fi.hIcon as isize
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_outside_the_start_menu_get_the_icon_of_their_type() {
+        let menus = [r"c:\programdata\microsoft\windows\start menu\programs\".to_string(), r"c:\users\me\appdata\roaming\microsoft\windows\start menu\programs\".to_string()];
+        for (path, ext) in [(r"C:\Users\me\Downloads\Invoice.LNK", ".LNK"), (r"D:\unpacked\site.url", ".url"), (r"C:\Users\me\Desktop\x.library-ms", ".library-ms"), (r"C:\Users\other\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\App.lnk", ".lnk"), (r"D:\Start Menu\Programs\App.lnk", ".lnk"), (r"C:\İ\a.scf", ".scf")] {
+            assert_eq!(plain_icon_ext(path, &menus), Some(ext), "{path}");
+        }
+        for path in [r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Editor.lnk", r"C:\Users\Me\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Tools\T.lnk", r"C:\Windows\notepad.exe", r"C:\Users\me\a.txt", r"C:\Users\me\lnk", "calc", "C:\\a.ln\u{212a}", ".url\u{e9}"] {
+            assert_eq!(plain_icon_ext(path, &menus), None, "{path}");
+        }
+        // with no Start Menu known, no shortcut is read
+        assert_eq!(plain_icon_ext(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Editor.lnk", &[]), Some(".lnk"));
+    }
+
+    #[test]
+    fn an_answer_is_written_only_into_memory_of_this_process() {
+        let mut here = [0u8; 64];
+        assert!(writable(here.as_mut_ptr() as usize, here.len()));
+        assert!(!writable(0, 16) && !writable(1, 16) && !writable(usize::MAX - 8, 16));
+        static FIXED: [u8; 64] = [7; 64];
+        assert!(!writable(FIXED.as_ptr() as usize, 16), "read-only data");
+        assert!(!writable(here.as_mut_ptr() as usize, usize::MAX));
+    }
+}

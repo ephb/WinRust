@@ -38,7 +38,7 @@ fn open_update(ver: &str, start: bool) {
             if u.is_file() { u } else { i18n::install::self_exe() }
         };
         let args: &[&str] = if start { &["--updater", "--apply", ver] } else { &["--updater"] };
-        let _ = Command::new(exe).args(args).creation_flags(0x0800_0000).spawn();
+        let _ = elevated_command(&exe).args(args).spawn();
     }
 }
 

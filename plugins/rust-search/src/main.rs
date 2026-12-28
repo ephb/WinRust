@@ -30,6 +30,7 @@ use windows_sys::Win32::{
 mod index;
 mod install;
 mod ntfs;
+mod profiles;
 mod search;
 mod watch;
 use index::*;
@@ -87,7 +88,8 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     });
 
     let name: Vec<u16> = pipe_name(drive).encode_utf16().chain([0]).collect();
-    // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network
+    // the index names every file on the drive, other users' too: it is answered on this PC only, never over the network,
+    // and to the one user the pipe is opened to without the other accounts' folders (profiles.rs)
     // All instances are made at once and never closed: with the maximum reached, nobody who may write to the pipe (which
     // includes making instances) can add one of their own. Several, so a client that connects and says nothing holds up only one.
     const INSTANCES: u32 = 8;
@@ -117,14 +119,14 @@ fn serve(drive: char, allow: Option<String>) -> Result<(), String> {
     }
     let own = pipes.pop().unwrap_or_default();
     for pipe in pipes {
-        let idx = idx.clone();
-        thread::spawn(move || answer(pipe as HANDLE, drive, &idx));
+        let (idx, allow) = (idx.clone(), allow.clone());
+        thread::spawn(move || answer(pipe as HANDLE, drive, &idx, allow.as_deref()));
     }
-    answer(own as HANDLE, drive, &idx)
+    answer(own as HANDLE, drive, &idx, allow.as_deref())
 }
 
-/// One pipe instance: a client at a time, for ever.
-fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
+/// One pipe instance: a client at a time, for ever. `allow`: the user the pipe is opened to (see `profiles.rs`).
+fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>, allow: Option<&str>) -> ! {
     let watch = watch::Watch::new();
     loop {
         let ok = unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) };
@@ -138,7 +140,9 @@ fn answer(pipe: HANDLE, drive: char, idx: &Mutex<Shared>) -> ! {
                 let (q, rest) = req.split_once('\n').unwrap_or((&req, ""));
                 let list = q.strip_prefix(LIST);
                 let terms = if list.is_some() { vec![] } else { split_terms(q) };
-                let rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                let mut rules: Vec<Exclude> = parse_excludes(rest).into_iter().filter(|r| r.drive.is_none_or(|d| d == drive)).collect();
+                // what the client asked to hide, and what is not this user's to see
+                rules.extend(profiles::hidden_from(allow, drive));
                 // a query that panics gets no answer, the pipe goes on to the next one
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match list {
                     Some(l) => Some(list_files(&lock(idx).idx, drive, l, &rules)),
@@ -196,6 +200,9 @@ fn serve_log(drive: char) {
 }
 
 fn main() {
+    // --install / --uninstall run elevated (the installer starts them): nothing a user's program left in the
+    // environment may steer this process or what it starts. First thing, while this is the only thread.
+    winrust_common::launch::clean_own_env();
     if winrust_common::extract::serve_filter() {
         return;
     }
@@ -227,7 +234,7 @@ fn main() {
     let q = args.join(" ");
     if let Some(query) = content::parse(&q) {
         match content::search(&query, || true, |_| ()) {
-            Some(paths) => paths.iter().for_each(|p| println!("{p}")),
+            Some(paths) => paths.iter().filter(|p| drive_path(p)).for_each(|p| println!("{p}")),
             None => {
                 eprintln!("{}", winrust_common::t!("для поиска по содержимому запустите службу rust-search и обновите её, если она устарела", "searching inside files needs the running rust-search service (update it if it is old)", zh: "搜索文件内容需要运行 rust-search 服务。若版本过旧，请先更新", ja: "ファイル内を検索するには rust-search サービスを起動し、古い場合は更新してください", pt: "A pesquisa no conteúdo requer o serviço rust-search em execução. Atualize-o se for antigo.", cs: "Hledání v obsahu souborů vyžaduje spuštěnou službu rust-search. Starou verzi aktualizujte.", de: "Für die Inhaltssuche muss der Dienst rust-search laufen. Ältere Versionen bitte aktualisieren.", fr: "La recherche dans les fichiers nécessite le service rust-search en cours d’exécution. Mettez-le à jour si nécessaire.", tr: "Dosya içi arama için rust-search hizmetini başlatın. Eskiyse güncelleyin.", ko: "파일 내용 검색에는 실행 중인 rust-search 서비스가 필요합니다. 구버전이면 업데이트하세요.", tw: "搜尋檔案內容需要執行 rust-search 服務。如果版本過舊，請先更新。", uk: "для пошуку всередині файлів потрібна запущена служба rust-search (оновіть її, якщо вона застаріла)", es: "buscar dentro de archivos necesita el servicio rust-search en ejecución (actualízalo si está anticuado)"));
                 std::process::exit(1);
@@ -248,7 +255,8 @@ fn main() {
         match ask_excluding(d, &q, &rules) {
             Some(Ok(out)) => {
                 answered = true;
-                print!("{out}");
+                // paths of that drive and the "... N more" line; nothing else reaches the console
+                out.lines().filter(|l| path_on(l, d) || (l.starts_with("... ") && !l.chars().any(char::is_control))).for_each(|l| println!("{l}"));
             }
             Some(Err(e)) => {
                 eprintln!("{}", winrust_common::tf!("служба для {d}: недоступна: {e}", "cannot reach the {d}: service: {e}", zh: "无法连接到 {d}: 的搜索服务：{e}", ja: "{d}: のサービスに接続できません：{e}", pt: "Serviço de {d}: inacessível: {e}", cs: "Služba pro {d}: není dostupná: {e}", de: "Dienst für {d}: nicht erreichbar: {e}", fr: "Service de {d}: inaccessible : {e}", tr: "{d}: hizmetine ulaşılamıyor: {e}", ko: "{d}: 서비스에 연결할 수 없습니다: {e}", tw: "無法連線至 {d}: 的搜尋服務：{e}", uk: "не вдалося зв'язатися зі службою {d}: {e}", es: "no se puede conectar al servicio de {d}: {e}"));
@@ -656,12 +664,13 @@ mod tests {
 
     #[test]
     fn reinstall_keeps_disabled_drive_tasks_off() {
-        let s = task_script(&['C', 'W'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001");
+        let s = TASK_SCRIPT;
         let (off, reg) = (s.find("$off = ").unwrap(), s.find("Register-ScheduledTask").unwrap());
         assert!(off < reg, "the disabled tasks are read before they are replaced");
         assert!(s[..reg].contains("Where-Object State -eq 'Disabled'"));
-        assert!(s.contains("foreach ($d in 'C','W')"));
+        assert!(s.contains("foreach ($d in ($env:WINRUST_RS_DRIVES -split ','))"));
         assert!(s[reg..].contains("if ($off -contains $n) { Disable-ScheduledTask -TaskName $n"), "{s}");
-        assert!(s.contains(r#"-Execute 'C:\Program Files\rs-search\rs.exe' -Argument "-d $d --serve --allow S-1-5-21-1-2-3-1001""#), "{s}");
+        let vars = task_vars(&['C', 'W'], r"C:\Program Files\rs-search\rs.exe", "S-1-5-21-1-2-3-1001").unwrap();
+        assert!(vars.contains(&("WINRUST_RS_DRIVES", "C,W".to_string())));
     }
 }

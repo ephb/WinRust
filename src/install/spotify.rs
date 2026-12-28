@@ -84,8 +84,11 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     r.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn cmd_text(exe: &Path) -> String {
-    format!("{CMD_HEAD}set \"how=\"\r\nif /i \"%~1\"==\"off\" set \"how=--close\"\r\nstart \"\" \"{}\" %how%\r\n", exe.display())
+/// The command file: plain ASCII with `%LOCALAPPDATA%` in it, like the `viewbar.cmd` the widget ships. cmd.exe reads
+/// a batch file in the console's code page, where a profile path with other letters written out would name another
+/// folder; and the variable is right for whichever user runs the file.
+fn cmd_text() -> String {
+    format!("{CMD_HEAD}set \"how=\"\r\nif /i \"%~1\"==\"off\" set \"how=--close\"\r\nstart \"\" \"%LOCALAPPDATA%\\WinRust\\spotify-widget\\{EXE}\" %how%\r\n")
 }
 
 pub(crate) fn vbs_install() -> Result<(), String> {
@@ -101,7 +104,7 @@ pub(crate) fn vbs_install() -> Result<(), String> {
             soft(MOD, write(&f, include_bytes!("../../mods/view-bar-spotify.txt")));
         }
         if let Some(f) = cmd_file() {
-            soft(CMD, write(&f, cmd_text(&exe).as_bytes()));
+            soft(CMD, write(&f, cmd_text().as_bytes()));
         }
         // with the desktop user's token, or not at all: it then starts at the next sign-in
         start_now(&exe);
