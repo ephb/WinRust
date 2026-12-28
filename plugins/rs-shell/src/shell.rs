@@ -117,7 +117,8 @@ pub(crate) fn log(msg: &str) {
     let _ = winrust_common::secure::user_append(&base.join("rs-shell").join("log.txt"), format!("[{t}] {msg}\r\n").as_bytes(), LOG_MAX);
 }
 
-pub(crate) fn run_shell() {
+/// `first`: the start of the session. A shell started again later in it (`--again`) starts no autostart program twice.
+pub(crate) fn run_shell(first: bool) {
     unsafe { windows_sys::Win32::System::Console::FreeConsole() };
     log("start");
     crate::guard::start(crate::guard::SHELL); // should this process end without a say, Explorer comes back
@@ -135,7 +136,7 @@ pub(crate) fn run_shell() {
     let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
     if desktop.exists() && !desktop_up() { let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]); log(&format!("desktop spawn (user token) -> {ok}")); }
-    let list = autostart();
+    let list = if first { autostart() } else { vec![] };
     log(&format!("autostart: {} entries", list.len()));
     list.iter().for_each(|c| launch(c));
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry

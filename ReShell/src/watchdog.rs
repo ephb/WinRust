@@ -158,9 +158,16 @@ pub fn run() {
                 log(&format!("topbar crashed, no taskbar to bring back: {}", start_bar(&exe.with_file_name("topbar.exe"))));
             }
         }
-        // no shell at all (see shell_guard.rs): Explorer as the way out, and a bar when there is none
+        // no shell at all (see shell_guard.rs): Explorer as the way out, and a bar when there is none. Where rs-shell
+        // is the user's registered shell it is tried first, once, with the user's own rights like Explorer
         if shell.step(crate::shell_guard::shell_running()) {
-            let explorer = winrust_common::proc::start_shell_explorer().map_or_else(|e| e.to_string(), |()| "started".into());
+            let ours = shell.first_try().then(crate::shell_guard::registered_rs_shell).flatten();
+            // `--again`: the session's autostart programs are not started a second time. An rs-shell from before that
+            // word ends at once, and the next try is Explorer
+            let explorer = match ours.filter(|exe| winrust_common::launch::executable_args(exe, &["--again"])) {
+                Some(exe) => format!("not started, {} started instead", exe.display()),
+                None => winrust_common::proc::start_shell_explorer().map_or_else(|e| e.to_string(), |()| "started".into()),
+            };
             let bar = match (bar.is_null(), std::env::current_exe()) {
                 (true, Ok(exe)) => start_bar(&exe.with_file_name("topbar.exe")),
                 _ => "bar is running".into(),

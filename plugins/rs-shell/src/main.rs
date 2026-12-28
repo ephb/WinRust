@@ -1,5 +1,7 @@
 // rs-shell              run as the user's shell: wallpaper, Run keys + Startup folders, topbar (restarted when it dies),
 //                       explorer.exe as the fallback shell if topbar keeps dying
+// rs-shell --again      the shell once more in a running session (ReShell's watchdog, when no shell is left): as above,
+//                       without the Run keys and Startup folders, which ran at sign-in
 // rs-shell --enable     make it THIS user's shell (HKCU Winlogon\Shell; other users and the system are untouched)
 // rs-shell --disable    back to the normal shell (deletes that one value)
 // rs-shell --dry-run    print what it would start, change nothing
@@ -64,7 +66,8 @@ fn main() {
     winrust_common::secure::system_dlls_only(); // nothing is loaded from our own folder or the current one
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => { run_shell(); 0 }
+        [] => { run_shell(true); 0 }
+        ["--again"] => { run_shell(false); 0 }
         ["--guard", pid, mode] => guard::run(pid, mode),
         ["--overlay"] => { if !winrust_common::launch::leave_job() { overlay(); } 0 }
         ["--dry-run"] => {

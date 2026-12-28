@@ -3,6 +3,8 @@
 //! of that is left to start anything: the screen stays black with a mouse pointer. This watchdog is still there. When
 //! this user has no shell process in this session for a while (no rs-shell, no rust-explorer, no explorer.exe), it
 //! starts the real Windows Explorer, by its full path and with the user's own rights, and the bar if that is gone too.
+//! Where rs-shell is this user's registered shell (Winlogon's `Shell` value), an Explorer started so would only open a
+//! folder window: there the first try starts rs-shell, which brings its desktop and the bar, and Explorer is the next.
 //! Not in a loop: each further try waits longer, and after `WAITS.len()` tries in a row it is left alone until a shell
 //! has been running again for a while.
 use windows_sys::Win32::{
@@ -45,6 +47,36 @@ impl ShellGuard {
         }
         due
     }
+
+    /// After a `step` that said yes: this is the first try since a shell last stayed.
+    pub(crate) fn first_try(&self) -> bool {
+        self.tries == 1
+    }
+}
+
+/// Whether a Winlogon `Shell` value starts rs-shell: the program it names (quoted or not, arguments or not) is a
+/// file called `rs-shell.exe`.
+pub(crate) fn names_rs_shell(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    let program = match value.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or(""),
+        // unquoted, as `rs-shell --enable` writes it: up to the first `.exe` that ends a word
+        None => value.match_indices(".exe").map(|(at, _)| at + 4).find(|&end| value[end..].starts_with([' ', '\t']) || end == value.len()).map_or(value.as_str(), |end| &value[..end]),
+    };
+    program.rsplit(['\\', '/']).next() == Some("rs-shell.exe")
+}
+
+/// rs-shell.exe when it is the shell Windows starts for this user (the user's own `Shell` value, else the machine's):
+/// the installed copy under Program Files, else the one next to this program. Never the path the value itself holds.
+pub(crate) fn registered_rs_shell() -> Option<std::path::PathBuf> {
+    const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+    let value = |root: &str| winrust_common::reg::get_text(&format!(r"{root}\{WINLOGON}"), "Shell").filter(|v| !v.trim().is_empty());
+    if !names_rs_shell(&value("HKCU").or_else(|| value("HKLM"))?) {
+        return None;
+    }
+    let installed = std::path::PathBuf::from(winrust_common::launch::program_files_dir()).join(r"rust-explorer\rs-shell.exe");
+    let beside = std::env::current_exe().ok().map(|exe| exe.with_file_name("rs-shell.exe"));
+    [Some(installed), beside].into_iter().flatten().find(|exe| exe.is_absolute() && exe.is_file())
 }
 
 /// The user a process runs as, as the bytes of its TOKEN_USER (the SID follows the header). None when it will not say.
@@ -113,6 +145,25 @@ mod tests {
         // it did not help: the next tries wait longer, and after the last one nothing is started any more
         let later: Vec<u32> = (1..=2000).filter(|_| g.step(false)).collect();
         assert_eq!(later, [WAITS[1], WAITS[1] + WAITS[2]]);
+    }
+
+    #[test]
+    fn only_the_first_try_is_for_the_registered_shell() {
+        let mut g = ShellGuard::default();
+        let firsts: Vec<bool> = (0..2000).filter_map(|_| g.step(false).then(|| g.first_try())).collect();
+        assert_eq!(firsts, [true, false, false]);
+        (0..STABLE).for_each(|_| { g.step(true); });
+        assert!(!g.step(false) && g.step(false) && g.first_try(), "again after a shell that stayed");
+    }
+
+    #[test]
+    fn the_shell_value_names_rs_shell_by_its_program() {
+        for yes in [r"C:\Program Files\rust-explorer\rs-shell.exe", r#""C:\Program Files\rust-explorer\rs-shell.exe""#, r#""C:\Program Files\rust-explorer\RS-Shell.exe" --x"#, "rs-shell.exe", r" D:/tools/rs-shell.exe  ", r"C:\t\rs-shell.exe --flag explorer.exe"] {
+            assert!(names_rs_shell(yes), "{yes}");
+        }
+        for no in ["", "explorer.exe", r"C:\Windows\explorer.exe", r"C:\rs-shell\explorer.exe", r#""C:\Windows\explorer.exe" C:\rs-shell.exe"#, r"C:\t\not-rs-shell.exe", r"C:\t\rs-shell.exe.bak", "rs-shell", r"cmd.exe /c C:\t\rs-shell.exe"] {
+            assert!(!names_rs_shell(no), "{no}");
+        }
     }
 
     #[test]
