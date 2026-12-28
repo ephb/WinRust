@@ -152,9 +152,12 @@ pub(super) fn forget() {
 }
 
 
+mod broad;
 mod cards;
+mod confirm;
 mod defender;
 mod icons;
+mod labels;
 mod ops;
 mod paint;
 mod rows;

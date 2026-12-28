@@ -20,6 +20,12 @@ pub(super) fn updates_off() -> bool {
     !winrust_common::install::UPDATES_ENABLED
 }
 
+/// The component `id` (None: any installed one) still runs from a file that was replaced since it started.
+pub(super) fn still_stale(id: Option<&str>) -> bool {
+    let stale = winrust_common::install::stale_components(&winrust_common::install::installed_components());
+    id.map_or(!stale.is_empty(), |id| stale.contains(id))
+}
+
 /// A note from `update-state.txt` as a status text: one line of printable characters, not longer than a row shows.
 fn plain_note(note: &str) -> String {
     note.chars().filter(|c| !c.is_control()).take(160).collect()

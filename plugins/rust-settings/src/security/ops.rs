@@ -49,8 +49,9 @@ pub(super) fn valid_exclusion(p: &str) -> bool {
 }
 
 /// A folder or file Defender may be told to skip: a full path on a drive, below its root, with no pattern or variable
-/// in it. Skipping `C:\` or `*` switches the protection off in all but name, and the UAC prompt of this helper does not
-/// say what it was asked to do. Removing an exclusion stays as free as before.
+/// in it, and none of the folders nearly everything lies under (`broad.rs`: Windows, Program Files, ProgramData, the
+/// profiles folder, a whole profile). Skipping `C:\` or `*` switches the protection off in all but name. Removing an
+/// exclusion stays as free as before.
 pub(super) fn valid_new_exclusion(p: &str) -> bool {
     let t = p.trim();
     let b = t.as_bytes();
@@ -61,6 +62,7 @@ pub(super) fn valid_new_exclusion(p: &str) -> bool {
         && !t[2..].contains(':')
         && t[3..].split('\\').any(|part| !part.trim_matches(['.', ' ']).is_empty())
         && !t.split('\\').any(|part| part == ".." || part == ".")
+        && !super::broad::refused(t)
 }
 
 pub(super) fn parse_op(args: &[String]) -> Option<SecOp> {
@@ -140,11 +142,21 @@ pub(super) fn hvci_needs_restart(reg_on: Option<bool>, running_on: Option<bool>)
 }
 
 /// Entry point for elevated helper calls: `rust-settings.exe --sec ...`.
-/// Returns process exit code: 0 ok, 1 refused/failed, 2 invalid arguments.
+/// Returns process exit code: 0 ok, 1 refused/failed, 2 invalid arguments, 3 the user said no (`DECLINED`).
+///
+/// Any program of the user can start this helper, and the UAC prompt in front of it names the program, not the
+/// change. So before anything that lowers protection the helper itself names the exact change and asks
+/// (`confirm.rs`). Not when it has no administrator rights: the change then fails anyway, and a box of a process
+/// with the user's rights could be answered by the program that asked.
 pub(crate) fn run_cli(args: &[String]) -> i32 {
     let Some(op) = parse_op(args) else { return 2 };
+    if is_admin() && super::confirm::question(&op).is_some_and(|q| !super::confirm::ask(&q)) {
+        return DECLINED;
+    }
     if apply_op(&op) { 0 } else { 1 }
 }
+
+const DECLINED: i32 = 3;
 
 /// True when this process runs with an elevated administrator token.
 pub(super) fn is_admin() -> bool {
@@ -267,7 +279,7 @@ pub(super) fn run_elevated(op: &SecOp) -> Option<bool> {
         let mut code = 1u32;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
-        Some(code == 0)
+        (code != DECLINED as u32).then_some(code == 0) // declined in the helper's own question: cancelled, as at the UAC prompt
     }
 }
 
