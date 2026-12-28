@@ -10,8 +10,9 @@ pub(super) fn appdata_file(name: &str) -> PathBuf {
     crate::trusted::appdata().join(name)
 }
 
-fn read_opt_file(name: &str) -> Option<u32> {
-    std::fs::read_to_string(appdata_file(name)).ok().and_then(|s| s.trim().parse().ok())
+/// One option file as its number, read with a limit and (elevated) through no link.
+pub(crate) fn read_opt_file(name: &str) -> Option<u32> {
+    crate::trusted::read_text(appdata_file(name), crate::trusted::SWITCH).ok().and_then(|s| s.trim().parse().ok())
 }
 
 const ISLAND_REST_LINE: u32 = 0;
@@ -235,7 +236,7 @@ pub(super) fn last_used(name: &str) -> u64 {
     RECENT
         .lock()
         .unwrap()
-        .get_or_insert_with(|| std::fs::read_to_string(appdata_file("topbar-recent.txt")).unwrap_or_default().lines().filter_map(|l| l.rsplit_once('\t')).filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?))).collect())
+        .get_or_insert_with(|| crate::trusted::read_text(appdata_file("topbar-recent.txt"), crate::trusted::LIST).unwrap_or_default().lines().filter_map(|l| l.rsplit_once('\t')).filter_map(|(k, n)| Some((k.to_string(), n.parse().ok()?))).collect())
         .get(name)
         .copied()
         .unwrap_or(0)

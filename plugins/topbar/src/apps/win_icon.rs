@@ -19,7 +19,7 @@ pub(crate) unsafe fn win_icon(w: HWND, aumid: &str) -> HICON {
     // two profiles of one app (Claude Desktop, browser profiles) then look apart, without a pin for each
     let res = win_relaunch_icon(w);
     if !res.is_empty() {
-        let ic = cached_exe_icon(&format!("relaunch:{res}"), || relaunch_icon(&res, icon_px()));
+        let ic = named_icon(&res, icon_px()); // loaded by a worker: until it is there, the icon found below
         if !ic.is_null() {
             return ic;
         }

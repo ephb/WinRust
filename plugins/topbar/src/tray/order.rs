@@ -169,7 +169,7 @@ pub(super) struct OverflowOrder { pub(super) file: PathBuf, pub(super) keys: Vec
 
 impl OverflowOrder {
     pub(super) fn read(file: PathBuf) -> Self {
-        let keys = std::fs::read_to_string(&file).unwrap_or_default().lines().map(str::to_owned).collect();
+        let keys = crate::trusted::read_text(&file, crate::trusted::LIST).unwrap_or_default().lines().map(str::to_owned).collect();
         Self { file, keys }
     }
 }

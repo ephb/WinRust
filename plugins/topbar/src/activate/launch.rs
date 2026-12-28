@@ -1,9 +1,16 @@
 use super::*;
 
+/// Asks a window to close. Only when it refuses the message for its higher rights is Windows asked for those rights
+/// (a prompt): not for a window that is gone meanwhile, and not for one that is merely too busy to take a message.
 pub(crate) unsafe fn close_window(w: HWND) {
+    const ERROR_ACCESS_DENIED: u32 = 5;
     if PostMessageW(w, WM_CLOSE, 0, 0) == 0 {
+        let denied = GetLastError() == ERROR_ACCESS_DENIED;
         let mut pid = 0u32;
-        GetWindowThreadProcessId(w, &mut pid);
+        // the window's process as it is now, read last: the number goes to the tool at once
+        if !denied || IsWindow(w) == 0 || GetWindowThreadProcessId(w, &mut pid) == 0 || pid == 0 {
+            return;
+        }
         // by its full path in System32: a bare name is searched for, and what is found would get admin rights
         if let Some(taskkill) = crate::trusted::tool("taskkill") {
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&taskkill.to_string_lossy()).as_ptr(), wide(&format!("/PID {pid}")).as_ptr(), null(), SW_HIDE);

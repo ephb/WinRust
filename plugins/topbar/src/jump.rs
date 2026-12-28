@@ -13,6 +13,9 @@ use windows::Win32::{
 use windows::core::{GUID, Interface, PCWSTR};
 use windows_sys::Win32::UI::{Shell::ExtractIconExW, WindowsAndMessaging::HICON};
 
+/// A jump list file is a few shortcuts: a larger one in the user's folder is not read.
+const MAX_LIST: u64 = 4 << 20;
+
 #[derive(Clone)]
 pub struct Item {
     pub title: String,
@@ -69,7 +72,7 @@ pub fn for_exe(exe: &str) -> Vec<Group> {
 /// The groups of the first file in `files` (newest first) whose links start `exe` (lower case).
 fn scan(files: &[(SystemTime, PathBuf)], exe: &str, stem: &str) -> Vec<Group> {
     for (_, f) in files {
-        let Ok(data) = std::fs::read(f) else { continue };
+        let Ok(data) = crate::trusted::read(f, MAX_LIST) else { continue };
         if !mentions(&data, stem) {
             continue; // cheap: most files are other apps'
         }

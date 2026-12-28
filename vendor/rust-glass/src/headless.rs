@@ -197,7 +197,14 @@ impl Headless {
         let t1 = std::time::Instant::now();
         self.renderer.render(&self.ctx.paint.data, view, self.size.0, self.size.1);
         self.info.encode_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        // wgpu panics in `poll` once the device is lost (noticed at the submit above): nothing is waited for then
+        if self.is_lost() {
+            return;
+        }
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        if self.is_lost() {
+            return;
+        }
         let stats = self.renderer.poll_stats();
         self.ctx.apply_stats(stats);
         self.info.gpu = self.renderer.frame_stats;
@@ -278,6 +285,9 @@ impl Headless {
         );
         self.gpu.queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        if self.is_lost() {
+            return Vec::new(); // see `step`: no wait on a lost device
+        }
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         if self.is_lost() {
             return Vec::new();

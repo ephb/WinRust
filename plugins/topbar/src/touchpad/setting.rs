@@ -31,7 +31,7 @@ fn backup_file() -> PathBuf {
 }
 
 fn saved_backup() -> Option<Backup> {
-    swipes::decode(&std::fs::read_to_string(backup_file()).ok()?)
+    swipes::decode(&crate::trusted::read_text(backup_file(), crate::trusted::SWITCH).ok()?)
 }
 
 /// Replaces the backup file whole (written beside it, then put in its place), so a kill never leaves half a file. From

@@ -222,6 +222,11 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
+/// The most of a server's answer that is taken: an address or a small JSON document. curl is told (it then refuses an
+/// answer that declares more), and the reader of its output stops there too.
+pub(crate) const MAX_ANSWER: u64 = 256 << 10;
+const MAX_ANSWER_ARG: &str = "262144";
+
 /// The arguments of curl.exe for this upload and what goes to its standard input. The bar runs elevated and the settings
 /// file is the user's to write, so nothing from it may make curl read a local file or speak anything but HTTP(S).
 pub(crate) fn upload(c: &Cfg, name: &str, mime: &str, picture: &[u8]) -> Result<(Vec<String>, Vec<u8>), &'static str> {
@@ -234,7 +239,7 @@ pub(crate) fn upload(c: &Cfg, name: &str, mime: &str, picture: &[u8]) -> Result<
         return Err("url");
     }
     // -q first: no .curlrc from the user's profile
-    let mut a: Vec<String> = ["-q", "-sS", "--fail-with-body", "--max-time", "60", "--proto", "=http,https", "--globoff", "-X", method].map(String::from).to_vec();
+    let mut a: Vec<String> = ["-q", "-sS", "--fail-with-body", "--max-time", "60", "--max-filesize", MAX_ANSWER_ARG, "--proto", "=http,https", "--globoff", "-X", method].map(String::from).to_vec();
     let header = |a: &mut Vec<String>, k: &str, v: &str| {
         if !k.starts_with('@') {
             a.extend(["-H".to_string(), format!("{k}: {v}")]);

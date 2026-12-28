@@ -13,7 +13,7 @@ pub(crate) fn file() -> PathBuf {
 
 /// The display name stored for the main bar; None means the primary monitor.
 pub(crate) fn chosen() -> Option<String> {
-    let s = std::fs::read_to_string(file()).ok()?;
+    let s = crate::trusted::read_text(file(), crate::trusted::SWITCH).ok()?;
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
 }

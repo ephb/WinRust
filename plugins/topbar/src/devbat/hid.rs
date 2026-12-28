@@ -39,8 +39,14 @@ impl Hid {
                 return None;
             }
             let ok = if write { WriteFile(self.0, p, n as u32, null_mut(), &mut ov) } else { ReadFile(self.0, p, n as u32, null_mut(), &mut ov) };
+            if ok == 0 && GetLastError() != ERROR_IO_PENDING {
+                // refused at once (the device was unplugged): no request is under way, so there is none to cancel
+                // and none to wait for. The event would never be set, and the wait below would have no end.
+                CloseHandle(ov.hEvent);
+                return None;
+            }
             let mut got = 0u32;
-            let done = (ok != 0 || GetLastError() == ERROR_IO_PENDING) && WaitForSingleObject(ov.hEvent, 1500) == WAIT_OBJECT_0 && GetOverlappedResult(self.0, &ov, &mut got, 0) != 0;
+            let done = WaitForSingleObject(ov.hEvent, 1500) == WAIT_OBJECT_0 && GetOverlappedResult(self.0, &ov, &mut got, 0) != 0;
             if !done {
                 CancelIoEx(self.0, &ov);
                 GetOverlappedResult(self.0, &ov, &mut got, 1); // the buffer must outlive the cancelled request

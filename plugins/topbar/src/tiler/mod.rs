@@ -93,7 +93,7 @@ fn save() {
 
 /// At the bar's start: the choice from last time, and the places of windows a killed bar left tiled.
 pub(crate) fn load() {
-    let Ok(text) = std::fs::read_to_string(file()) else { return };
+    let Ok(text) = crate::trusted::read_text(file(), crate::trusted::LIST) else { return };
     let mut saved = store::parse(&text);
     // The window list is a file any program of the user can write. An elevated bar does not act on it: it would move
     // or resize windows (also other elevated ones) a normal program may not touch. The settings are still taken.

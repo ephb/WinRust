@@ -10,6 +10,7 @@ pub(super) struct CardIcon {
 }
 
 type ExeIcon = (String, i32); // exe path, pixels
+const NAMED: &str = "relaunch:"; // in place of the exe path: the icon resource a window names
 
 thread_local! {
     // Each popup owns copies of its windows' icons until it is relaid out or closed.
@@ -28,7 +29,10 @@ unsafe fn ask_exe_icon(host: HWND, key: ExeIcon) {
         crate::shared::spawn(move || {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             for (host, key) in rx {
-                let icon = item_icon(&key.0, key.1);
+                let icon = match key.0.strip_prefix(NAMED) {
+                    Some(res) => relaunch_icon(res, key.1),
+                    None => item_icon(&key.0, key.1),
+                };
                 EXE_DONE.lock().unwrap().push((key, icon as isize));
                 PostMessageW(host as HWND, CARD_ICON_READY, 0, 0);
             }
@@ -77,14 +81,12 @@ pub(super) unsafe fn shared_card_icon(key: ExeIcon, load: impl FnOnce() -> HICON
 }
 
 pub(super) unsafe fn load_card_icon(host: HWND, w: HWND) -> CardIcon {
-    // A window that names its own icon (the tools of wintools share one exe) keeps it, as the bar button does.
-    // The key is no file path, so the icon worker is never asked for it.
+    // A window that names its own icon (the tools of wintools share one exe) keeps it, as the bar button does. The
+    // file is the window's choice: it is taken only from a local disk, and loaded by the icon worker like a program's.
     let res = win_relaunch_icon(w);
-    if !res.is_empty() {
-        if let Some(c) = shared_card_icon((format!("relaunch:{res}"), sc(48)), || relaunch_icon(&res, sc(48))) { return c; }
-    }
+    let named = (!res.is_empty() && local_file_path(&icon_res(&res).0)).then(|| format!("{NAMED}{res}"));
     let exe = exe_of(w);
-    if is_app_frame(&exe) {
+    if named.is_none() && is_app_frame(&exe) {
         // keyed by the shell item `store_icon_at` renders, the path the worker would load for it
         let aumid = win_aumid(w);
         if let Some(app) = store_frame_aumid(w, &aumid) {
@@ -93,7 +95,11 @@ pub(super) unsafe fn load_card_icon(host: HWND, w: HWND) -> CardIcon {
         }
     }
     // Generic hosts represent many unrelated applications; preserve the window's icon.
-    let exe = if is_host(&exe) { String::new() } else { exe };
+    let exe = match named {
+        Some(named) => named,
+        None if is_host(&exe) => String::new(),
+        None => exe,
+    };
     if !exe.is_empty() {
         let key = (exe.clone(), sc(48));
         if EXE_CARDS.with_borrow(|m| m.contains_key(&key)) { return CardIcon { exe, own: null_mut() }; }

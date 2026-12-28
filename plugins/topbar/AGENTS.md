@@ -11,10 +11,11 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `edge.rs` | the pointer at the screen's edge: when the hidden dock comes back or leaves. |
 | `app_icon.rs` | The app-icon size rule, kept free of Windows calls so it can be tested on any host. |
 | `appmenu/` | the right click menu of a button and moving the bar between monitors. |
-| `apps/` | programs, shortcuts, package ids and their icons. |
+| `apps/` | programs, shortcuts, package ids and their icons. `named.rs`: paths a window names itself (icon, relaunch command) are opened only on a local fixed disk (`local_file_path`), its icon by a worker. |
 | `bar_click.rs` | primary bar click dispatch. |
 | `bar_input.rs` | mouse, wheel, button drag, and capture handlers for the main bar window. |
 | `bar_proc.rs` | main bar window procedure (`wndproc`). |
+| `bar_reload.rs` | "WinRustReloadBarOpts": the option files read again, at a bounded rate (any program can post the message). |
 | `bar_state.rs` | core bar constants, option table, and shared thread-local/atomic state. |
 | `bar_timer.rs` | `WM_TIMER` dispatch for the main bar window. |
 | `buttons/` | the window list, the buttons, their order, layout and hit testing. |
@@ -106,7 +107,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `tray/order.rs` | tray icon clicks, bar vs overflow ordering, and persisted overflow order. |
 | `tray/proc.rs` | tray host window procedure, appbar queries, and icon bounds. |
 | `tray/trust.rs` | what a message from another program may make the bar do: which callback messages, windows and shared memory an elevated bar refuses. |
-| `trusted.rs` | Windows' tools, our other programs and the user's folders, asked of Windows and never of the environment (`tool`, `system32`, `installed`, `appdata`), and the bar's file calls in the user's folders (`write`, `remove_file`, `create_dir_all`, `read`: link-safe when the bar is elevated). Use these instead of `std::env::var("SystemRoot" / "ProgramFiles" / "APPDATA")`, a bare program name, or `std::fs::write` on a settings file. `clean_env` gives a child of an elevated bar a fresh environment. `save_link` writes a pin's .lnk (never `IPersistFile::Save` on a path in the user's folders from new code). |
+| `trusted.rs` | Windows' tools, our other programs and the user's folders, asked of Windows and never of the environment (`tool`, `system32`, `installed`, `appdata`), and the bar's file calls in the user's folders (`write`, `remove_file`, `create_dir_all`, `read`, `read_text`: link-safe when the bar is elevated, reads with a size limit). Use these instead of `std::env::var("SystemRoot" / "ProgramFiles" / "APPDATA")`, a bare program name, or `std::fs::write` / `std::fs::read_to_string` on a settings file. `clean_env` gives a child of an elevated bar a fresh environment. `save_link` writes a pin's .lnk (never `IPersistFile::Save` on a path in the user's folders from new code). |
 | `tray_icon.rs` | The rule for a tray icon update (NIF_ICON), kept free of Windows types so it can be tested on any host. |
 | `week.rs` | the week number of a date by the region's rule (pure, tested) |
 | `widgets/net.rs` | the network speed: adapter counters read on a worker. |

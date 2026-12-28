@@ -10,18 +10,12 @@ use super::*;
 use std::sync::Mutex;
 
 mod draw;
+mod mods;
 mod net;
 mod parts;
 pub(crate) use net::island_stats;
 use net::{Rates, net_octets, rates};
 use parts::sample;
-
-static TEXTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static STAMP: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
-
-fn file() -> Option<PathBuf> {
-    winrust_common::mods::widgets_file()
-}
 
 static OWN: Mutex<Vec<String>> = Mutex::new(Vec::new()); // the built-in ones, left of the mods'
 static TIMES: Mutex<(u64, u64)> = Mutex::new((0, 0)); // (idle, total) processor time at the last look
@@ -227,7 +221,7 @@ fn texts() -> Vec<String> {
         return Vec::new();
     }
     let mut v = OWN.lock().unwrap().clone();
-    v.extend(TEXTS.lock().unwrap().iter().cloned());
+    v.extend(mods::texts());
     v
 }
 
@@ -235,27 +229,7 @@ fn texts() -> Vec<String> {
 pub(crate) fn poll() -> bool {
     let (new, meter_changed) = own();
     let changed = std::mem::replace(&mut *OWN.lock().unwrap(), new.clone()) != new;
-    poll_mods() | changed | meter_changed
-}
-
-/// Reads the file again when it changed; true when the texts did.
-fn poll_mods() -> bool {
-    let Some(f) = file() else { return false };
-    let stamp = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
-    if *STAMP.lock().unwrap() == stamp {
-        return false;
-    }
-    *STAMP.lock().unwrap() = stamp;
-    let new = parse(&std::fs::read_to_string(&f).unwrap_or_default());
-    let mut t = TEXTS.lock().unwrap();
-    let changed = *t != new;
-    *t = new;
-    changed
-}
-
-/// At most 6 widgets of at most 40 characters: a mod must not push the tray off the bar.
-fn parse(s: &str) -> Vec<String> {
-    winrust_common::mods::parse_widgets(s)
+    mods::poll() | changed | meter_changed
 }
 
 const PAD: i32 = 10; // inside a pill, each side
@@ -378,9 +352,9 @@ mod tests {
     #[test]
     fn caps() {
         let many = (0..9).map(|i| format!("w{i}")).collect::<Vec<_>>().join("\n");
-        assert_eq!(super::parse(&many).len(), 6);
-        assert_eq!(super::parse(&"x".repeat(80))[0].chars().count(), 40);
-        assert_eq!(super::parse("\n  \nCPU 5%\n"), vec!["CPU 5%"]);
+        assert_eq!(super::mods::parse(&many).len(), 6);
+        assert_eq!(super::mods::parse(&"x".repeat(80))[0].chars().count(), 40);
+        assert_eq!(super::mods::parse("\n  \nCPU 5%\n"), vec!["CPU 5%"]);
     }
 
     #[test]

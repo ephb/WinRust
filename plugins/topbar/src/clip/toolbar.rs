@@ -53,7 +53,7 @@ fn encode(order: &[(SelAction, bool)]) -> String {
 }
 
 static ORDER: LazyLock<Mutex<Order>> = LazyLock::new(|| {
-    Mutex::new(parse(&std::fs::read_to_string(path()).unwrap_or_default()))
+    Mutex::new(parse(&crate::trusted::read_text(path(), crate::trusted::SWITCH).unwrap_or_default()))
 });
 
 pub(super) fn current() -> Order {

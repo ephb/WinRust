@@ -42,7 +42,7 @@ fn file() -> std::path::PathBuf {
 
 /// None: the file is there but cannot be read, so it must not be replaced.
 fn load() -> Option<Vec<Rem>> {
-    let text = match std::fs::read_to_string(file()) {
+    let text = match crate::trusted::read_text(file(), crate::trusted::LIST) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(_) => return None,

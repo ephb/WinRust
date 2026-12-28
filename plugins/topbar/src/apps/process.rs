@@ -136,28 +136,63 @@ unsafe fn confirm_end(n: usize) -> bool {
     MessageBoxW(null_mut(), wide(&text).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) == IDYES
 }
 
+/// What tells a process from a later one that got its number: the program file (lower case) and when it began.
+/// None when the process cannot be asked (it is gone, or closed to this bar).
+unsafe fn stamp(pid: u32) -> Option<(String, u64)> {
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let p = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if p.is_null() {
+        return None;
+    }
+    let (mut b, mut n) = ([0u16; 1024], 1024u32);
+    let named = QueryFullProcessImageNameW(p, 0, b.as_mut_ptr(), &mut n) != 0;
+    let mut t: [FILETIME; 4] = zeroed();
+    let timed = GetProcessTimes(p, &mut t[0], &mut t[1], &mut t[2], &mut t[3]) != 0;
+    CloseHandle(p);
+    (named && timed).then(|| (String::from_utf16_lossy(&b[..n as usize]).to_lowercase(), (t[0].dwHighDateTime as u64) << 32 | t[0].dwLowDateTime as u64))
+}
+
+/// One of `wins` is still there and still belongs to `pid` (for a Store app: its frame still holds the app).
+unsafe fn still_owns(wins: &[HWND], pid: u32) -> bool {
+    wins.iter().any(|&w| {
+        let (mut owner, mut app) = (0u32, 0u32);
+        if IsWindow(w) == 0 || GetWindowThreadProcessId(w, &mut owner) == 0 {
+            return false;
+        }
+        let core = FindWindowExW(w, null_mut(), wide("Windows.UI.Core.CoreWindow").as_ptr(), null());
+        if !core.is_null() {
+            GetWindowThreadProcessId(core, &mut app);
+        }
+        owner == pid || app == pid
+    })
+}
+
 /// "End process": ends every process of the app (see app_processes). `dry`: only says which, in the trace.
 pub(crate) unsafe fn end_app(wins: &[HWND], dry: bool) {
     let (root_sweep, pids) = app_processes(wins);
     let own = root_sweep.len();
     liquid::note(&format!("end app: {own} own the windows, all: {pids:?}"));
+    // The question below (and Windows' own, for an app with higher rights) can stay open for any time, and a process
+    // number is free for another program once its process ended: each is remembered with what tells it apart.
+    let found: Vec<(u32, Option<(String, u64)>)> = pids.iter().map(|&p| (p, stamp(p))).collect();
     // more than the window's own processes (helpers, everything they started): say how many and ask first
     if dry || (pids.len() > own && !confirm_end(pids.len())) {
         return;
     }
-    for (i, pid) in pids.into_iter().enumerate() {
-        let p = OpenProcess(1, 0, pid); // PROCESS_TERMINATE; works on elevated apps when the bar itself runs elevated
-        // Windows asks for rights only for the processes that own the windows (one prompt an app, as before). The
-        // rest of the app is ended where that is allowed: a helper that is gone already, or one this bar may not
-        // end, is passed over without a prompt each.
-        if (p.is_null() || TerminateProcess(p, 1) == 0) && i < own {
+    for (i, (pid, was)) in found.into_iter().enumerate() {
+        // ended only while it is the process that was found (`kill_if` checks and ends on one handle); works on
+        // elevated apps when the bar itself runs elevated
+        if was.as_ref().is_some_and(|(file, began)| winrust_common::proc::kill_if(pid, |f, b| f == file && b == Some(*began))) {
+            continue;
+        }
+        // Windows asks for rights only for the processes that own the windows (one prompt an app, as before), and
+        // only for one that is still the same and still has its window: a process that is gone, or a number that
+        // is another program's by now, is passed over, and so is a helper this bar may not end.
+        if i < own && stamp(pid) == was && still_owns(wins, pid) {
             let args = if root_sweep[i] { format!("/F /T /PID {pid}") } else { format!("/F /PID {pid}") };
             if let Some(taskkill) = crate::trusted::tool("taskkill") {
                 ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&taskkill.to_string_lossy()).as_ptr(), wide(&args).as_ptr(), null(), SW_HIDE);
             }
-        }
-        if !p.is_null() {
-            CloseHandle(p);
         }
     }
 }

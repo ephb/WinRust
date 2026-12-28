@@ -106,7 +106,7 @@ thread_local! {
 }
 
 fn kept_file() -> String {
-    KEPT.with_borrow_mut(|k| k.get_or_insert_with(|| std::fs::read_to_string(tray_file()).unwrap_or_default()).clone())
+    KEPT.with_borrow_mut(|k| k.get_or_insert_with(|| crate::trusted::read_text(tray_file(), crate::trusted::LIST).unwrap_or_default()).clone())
 }
 
 pub(super) fn monitor_of(hwnd: HWND) -> [i32; 4] {

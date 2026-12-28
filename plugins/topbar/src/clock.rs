@@ -133,7 +133,7 @@ pub(super) fn clock_prefs() -> (Option<i32>, Option<bool>) {
             return v;
         }
         SHOW_SECONDS.set(winrust_common::reg::get_dword(ADVANCED, SECONDS) == Some(1)); // Windows' settings switch it as well
-        let read = |name: &str| clock_cfg_file(name).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let read = |name: &str| clock_cfg_file(name).and_then(|p| crate::trusted::read_text(p, crate::trusted::SWITCH).ok()).unwrap_or_default();
         let off = clock_offset_of(&read("clock-offset.txt"));
         let h24 = match read("clock-24h.txt").trim().to_ascii_lowercase().as_str() {
             "" => None,

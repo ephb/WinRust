@@ -32,7 +32,22 @@ unsafe fn ask_look_file(save: bool) -> Option<String> {
     pick_file(WIN.get(), save, "Text (*.txt)\0*.txt\0All files (*.*)\0*.*\0", "txt", "WinRust looks.txt")
 }
 
+/// Whether this process may show one of Windows' file dialogs. Such a dialog is a small Explorer: its menus open
+/// programs and it loads the shell's extensions, all with the rights of the process that shows it. An elevated bar on
+/// a desktop that is not elevated therefore shows none (as it shows no Run box), and says so in Windows' own words.
+pub(crate) unsafe fn file_dialogs_allowed(owner: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
+    let allowed = crate::run::helper::may_act(winrust_common::secure::elevated(), crate::tray::trust::desktop_elevated());
+    if !allowed {
+        MessageBoxW(owner, wide(&std::io::Error::from_raw_os_error(5).to_string()).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING);
+    }
+    allowed
+}
+
 pub(crate) unsafe fn pick_file(owner: HWND, save: bool, filter_text: &str, extension: &str, default: &str) -> Option<String> {
+    if !file_dialogs_allowed(owner) {
+        return None;
+    }
     use windows_sys::Win32::UI::Controls::Dialogs::{OFN_FILEMUSTEXIST, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW, GetOpenFileNameW, GetSaveFileNameW};
     let mut buf = [0u16; 260];
     let name = wide(if save { default } else { "" });
@@ -83,7 +98,7 @@ pub(super) unsafe fn export_looks() {
 /// a name the set already holds comes in as "Name 2", and a look the set has word for word stays out.
 pub(super) unsafe fn import_looks() {
     let Some(path) = ask_look_file(false) else { return };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = crate::trusted::read(&path, 4 << 20) else {
         look_msg(t!("Не удалось прочитать файл", "Could not read the file", ja: "ファイルを読み込めませんでした", pt: "Não foi possível ler o arquivo", zh: "无法读取文件", es: "No se pudo leer el archivo", de: "Die Datei konnte nicht gelesen werden", fr: "Impossible de lire le fichier", tr: "Dosya okunamadı", tw: "無法讀取檔案", ko: "파일을 읽을 수 없습니다", uk: "Не вдалося прочитати файл"), windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING);
         return;
     };

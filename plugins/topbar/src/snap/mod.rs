@@ -69,7 +69,7 @@ pub(super) fn stick_file() -> PathBuf {
 
 pub(crate) fn stick() -> bool {
     if STICK.load(Relaxed) == 0xFF {
-        STICK.store(std::fs::read_to_string(stick_file()).is_ok_and(|s| s.trim() == "1") as u8, Relaxed);
+        STICK.store(crate::trusted::read_text(stick_file(), crate::trusted::SWITCH).is_ok_and(|s| s.trim() == "1") as u8, Relaxed);
     }
     STICK.load(Relaxed) == 1
 }

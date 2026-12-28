@@ -12,7 +12,7 @@ fn hide_onedrive() -> bool {
 /// per line, either the owner's exe name ("steam.exe") or the icon's GUID as 32 hex digits; "#" starts a comment.
 /// Most apps register with a zero GUID, so those are matched by exe name only.
 fn hidden_by_user(guid: &[u8; 16], exe: &str) -> bool {
-    std::fs::read_to_string(appdata_file("topbar-hide-tray-icons.txt")).is_ok_and(|c| hidden_line(&c, guid, exe))
+    crate::trusted::read_text(appdata_file("topbar-hide-tray-icons.txt"), crate::trusted::LIST).is_ok_and(|c| hidden_line(&c, guid, exe))
 }
 
 pub(super) fn hidden_line(content: &str, guid: &[u8; 16], exe: &str) -> bool {
@@ -52,6 +52,17 @@ unsafe fn owns_guid(x: &TIcon, h: HWND) -> bool {
     }
     let pid = window_pid(h);
     pid != 0 && (x.pid == pid || (!x.hwnd.is_null() && window_pid(x.hwnd) == 0))
+}
+
+/// A program's balloons are taken at a bounded rate (`tray_icon::balloon_allowed`), each program for itself.
+fn balloon_due(program: &str) -> bool {
+    thread_local!(static SEEN: RefCell<HashMap<String, (u64, u32)>> = RefCell::new(HashMap::new()));
+    SEEN.with_borrow_mut(|m| {
+        if m.len() >= 64 && !m.contains_key(program) {
+            m.clear(); // the programs change, the table does not grow
+        }
+        tray_icon::balloon_allowed(m.entry(program.to_string()).or_default(), unsafe { now_ms() })
+    })
 }
 
 fn tip_text(d: &[u8]) -> String {
@@ -188,7 +199,7 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
                     }
                 }
                 if flags & 0x10 != 0 {
-                    said = balloon(d, &x.key);
+                    said = balloon(d, &x.key).filter(|_| balloon_due(&x.key));
                 }
                 if flags & 8 != 0 && u(292) & 1 != 0 {
                     let hidden = u(288) & 1 != 0; // NIS_HIDDEN
@@ -203,9 +214,23 @@ pub(super) unsafe fn tray_msg(d: &[u8]) -> (bool, bool) {
         }
     });
     if let Some(note) = said.filter(|_| opt(Opt::NoToasts) == 0) {
-        shared::spawn(move || {
-            if notif::welcome() {
-                notif::FRESH.lock().unwrap().push(note);
+        // one worker for all of them, and no more waiting for the bar than it shows: a flood starts no threads
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static SAID: Mutex<Vec<notif::Note>> = Mutex::new(Vec::new());
+        const WAITING: usize = 16;
+        {
+            let mut said = SAID.lock().unwrap();
+            if said.len() < WAITING {
+                said.push(note);
+            }
+        }
+        shared::spawn_one(&BUSY, || {
+            let notes = std::mem::take(&mut *SAID.lock().unwrap());
+            let welcome = notif::welcome();
+            let mut fresh = notif::FRESH.lock().unwrap();
+            if welcome && fresh.len() < WAITING {
+                fresh.extend(notes.into_iter().take(WAITING));
+                drop(fresh);
                 PostMessageW(BAR.load(Relaxed) as HWND, TOAST, 0, 0);
             }
         });

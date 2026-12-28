@@ -26,6 +26,16 @@ fn apply_legacy_mask(px: &mut [u8], mask: &[u8]) {
     }
 }
 
+/// The largest side of an icon that is read: the handle may be any program's (a tray icon, a window's own icon), and
+/// its size is that program's choice.
+const MAX_SIDE: i32 = 1024;
+
+/// The bytes of a `w` x `h` picture of 32 bits a pixel; None for no picture and for one beyond `MAX_SIDE`.
+fn pixel_bytes(w: i32, h: i32) -> Option<usize> {
+    let side = |v: i32| usize::try_from(v).ok().filter(|&v| v > 0 && v <= MAX_SIDE as usize);
+    side(w)?.checked_mul(side(h)?)?.checked_mul(4)
+}
+
 /// Reads `ic` into a GDI+ bitmap and keeps the pixels alive for it. The caller disposes the image.
 unsafe fn load_bitmap(ic: HICON) -> Option<(*mut GpBitmap, Vec<u8>)> {
     let mut ii: ICONINFO = zeroed();
@@ -37,21 +47,22 @@ unsafe fn load_bitmap(ic: HICON) -> Option<(*mut GpBitmap, Vec<u8>)> {
     GetObjectW(src, size_of::<BITMAP>() as i32, &mut bm as *mut _ as _);
     let (w, h) = (bm.bmWidth, if ii.hbmColor.is_null() { bm.bmHeight / 2 } else { bm.bmHeight });
     let mut out = None;
-    if w > 0 && h > 0 && !ii.hbmColor.is_null() {
+    if let Some(len) = pixel_bytes(w, h).filter(|_| !ii.hbmColor.is_null()) {
         let mut bi: BITMAPINFO = zeroed();
         bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: 0, ..zeroed() };
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; len];
         let dc = GetDC(null_mut());
-        GetDIBits(dc, ii.hbmColor, 0, h as u32, px.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-        if !px.chunks(4).any(|p| p[3] != 0) {
+        // every row must have come: GDI+ is given `h` rows of `w` pixels below
+        let mut whole = GetDIBits(dc, ii.hbmColor, 0, h as u32, px.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h;
+        if whole && !px.chunks(4).any(|p| p[3] != 0) {
             // an old icon without alpha: the mask says what is transparent
-            let mut m = vec![0u8; (w * h * 4) as usize];
-            GetDIBits(dc, ii.hbmMask, 0, h as u32, m.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
+            let mut m = vec![0u8; len];
+            whole = GetDIBits(dc, ii.hbmMask, 0, h as u32, m.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) == h;
             apply_legacy_mask(&mut px, &m);
         }
         ReleaseDC(null_mut(), dc);
         let mut b: *mut GpBitmap = null_mut();
-        if GdipCreateBitmapFromScan0(w, h, w * 4, PIXEL_FORMAT_32BPP_ARGB, px.as_mut_ptr(), &mut b) == 0 && !b.is_null() {
+        if whole && GdipCreateBitmapFromScan0(w, h, w * 4, PIXEL_FORMAT_32BPP_ARGB, px.as_mut_ptr(), &mut b) == 0 && !b.is_null() {
             out = Some((b, px));
         }
     }
@@ -191,7 +202,16 @@ pub(crate) unsafe fn draw_icon_temp(dc: HDC, ic: HICON, x: f32, y: f32, s: f32) 
 
 #[cfg(test)]
 mod icon_mask_tests {
-    use super::apply_legacy_mask;
+    use super::{MAX_SIDE, apply_legacy_mask, pixel_bytes};
+
+    #[test]
+    fn an_icon_of_any_claimed_size_never_gets_a_wrapped_or_huge_buffer() {
+        assert_eq!(pixel_bytes(32, 32), Some(4096));
+        assert_eq!(pixel_bytes(MAX_SIDE, MAX_SIDE), Some(MAX_SIDE as usize * MAX_SIDE as usize * 4));
+        for (w, h) in [(0, 16), (16, 0), (-1, 16), (16, -16), (MAX_SIDE + 1, 1), (1, MAX_SIDE + 1), (32768, 32768), (65536, 16384), (i32::MAX, i32::MAX), (i32::MIN, 4)] {
+            assert_eq!(pixel_bytes(w, h), None, "{w}x{h}");
+        }
+    }
 
     #[test]
     fn transparent_icon_with_zero_mask_does_not_become_black_square() {
