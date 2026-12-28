@@ -23,6 +23,7 @@ mod search_edit;
 pub use columns::HeadDrag;
 pub use layout::{ICON_BTN_W, REPAINT_TIMER, TOAST_TIMER};
 pub use menus::set_menu_theme;
+pub(crate) use menus::relaunch_label;
 pub use navigate::{EDIT_KEYS, LIST_KEYS};
 pub(crate) use search_edit::new_search_edit;
 #[cfg(test)]
@@ -42,6 +43,8 @@ pub enum Btn {
     RuleDelete,
     BoostOn,
     BoostOff,
+    /// "Restart as administrator", where a page can do nothing without it.
+    Admin,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,6 +61,8 @@ pub enum Hit {
     RunOk,
     RunCancel,
     RunBrowse,
+    /// The "with administrator rights" box (an elevated instance only).
+    RunAdmin,
     RunPanel,
     Row(usize),
     Chevron(usize),
@@ -96,6 +101,8 @@ pub struct Lay {
     pub run_ok: R,
     pub run_cancel: R,
     pub run_browse: R,
+    /// The slot of the "with administrator rights" box, left of the buttons; empty unless this instance is elevated.
+    pub run_admin: R,
 }
 
 pub struct Ui {
@@ -125,6 +132,8 @@ pub struct Ui {
     pub head_drag: Option<HeadDrag>,
     /// Открыто ли окно «Запустить новую задачу» (текст живёт в настоящем поле ввода).
     pub run: bool,
+    /// "Run new task" with this instance's administrator rights: asked for in the dialog, off every time it opens.
+    pub run_admin: bool,
 }
 
 impl Ui {

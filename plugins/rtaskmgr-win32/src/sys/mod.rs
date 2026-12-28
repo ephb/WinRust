@@ -11,9 +11,11 @@ mod desktops;
 mod diag;
 mod launch;
 mod process;
+mod run;
 
 pub use diag::{Spi, cpu_times_each, core_load, dpc_share, fold_cpu_times, hung_windows, private_working_sets, totals, window_titles};
-pub use launch::{HANDOVER, is_admin, relaunch_as_admin, run_task, run_unelevated, start_real_taskmgr, taskmgr_args};
+pub use launch::{HANDOVER, is_admin, relaunch_as_admin, start_real_taskmgr, taskmgr_args};
+pub use run::run_task;
 pub use process::{PRIORITIES, end, end_and_wait, ensure_priority, image_path, is_critical, kill_named, priority_name, process_cpu_time, process_user, set_affinity, set_efficiency, set_priority, suspend};
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
@@ -214,9 +216,9 @@ mod tests {
     #[test]
     fn run_task_starts_a_command_and_rejects_empty() {
         // «Запустить новую задачу»: пустая строка — ничего, обычная команда — создаётся
-        assert!(!run_task("   "));
+        assert!(!run_task("   ", false));
         let cmd = std::env::var("ComSpec").unwrap();
-        assert!(run_task(&format!("\"{cmd}\" /c exit 3")));
+        assert!(run_task(&format!("\"{cmd}\" /c exit 3"), false));
     }
 
     #[test]

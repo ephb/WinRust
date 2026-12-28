@@ -14,6 +14,8 @@ impl App {
                 Hit::RunCancel
             } else if lay.run_browse.contains(x, y) {
                 Hit::RunBrowse
+            } else if lay.run_admin.contains(x, y) {
+                Hit::RunAdmin
             } else if lay.run_panel.contains(x, y) || lay.run_input.contains(x, y) {
                 Hit::RunPanel
             } else {
@@ -80,7 +82,7 @@ impl App {
     pub fn btn_enabled(&self, ui: &Ui, d: &Data, b: Btn) -> bool {
         let has_sel = ui.sel.is_some();
         match b {
-            Btn::RunTask | Btn::More => true,
+            Btn::RunTask | Btn::More | Btn::Admin => true,
             Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable => ui.rows.iter().find(|r| Some(&r.key) == ui.sel.as_ref()).is_some_and(|r| applies(d, r, b)),
             Btn::EndTask | Btn::Restart | Btn::Efficiency | Btn::RuleDelete | Btn::BoostOn | Btn::BoostOff => has_sel,
         }

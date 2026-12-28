@@ -129,30 +129,10 @@ pub(super) fn processes() -> Vec<(u32, String, Option<String>)> {
     s.processes().iter().map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().to_lowercase(), p.exe().map(|e| e.display().to_string()))).collect()
 }
 
-pub(super) fn pick_donors<'a>(procs: impl IntoIterator<Item = (u32, &'a str)>) -> Vec<u32> {
-    let mut sihost = vec![];
-    let mut explorer = vec![];
-    for (pid, name) in procs {
-        if name.eq_ignore_ascii_case("sihost.exe") {
-            sihost.push(pid);
-        } else if name.eq_ignore_ascii_case("explorer.exe") {
-            explorer.push(pid);
-        }
-    }
-    sihost.extend(explorer);
-    sihost
-}
-
-/// Доноры токена без повышения для возврата приложений: сначала sihost.exe, затем explorer.exe.
-pub(super) fn donor_pids() -> Vec<u32> {
-    let procs = processes();
-    pick_donors(procs.iter().map(|(pid, name, _)| (*pid, name.as_str())))
-}
-
-pub(super) fn profile_on(id: Id, donors: &[u32]) -> Result<String, String> {
+pub(super) fn profile_on(id: Id) -> Result<String, String> {
     let _guard = PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if active_profile().is_some() {
-        profile_off_inner(donors)?;
+        profile_off_inner()?;
     }
     let (svcs, procs) = if id == Id::Game { (GAME_SVCS, GAME_PROCS) } else { (WORK_SVCS, WORK_PROCS) };
     let running: Vec<String> = sys::services().into_iter().filter(|s| s.running).map(|s| s.name).collect();
@@ -192,12 +172,12 @@ pub(super) fn profile_on(id: Id, donors: &[u32]) -> Result<String, String> {
     Ok(tf!("остановлено служб: {stopped}, закрыто процессов: {closed}", "{stopped} services stopped, {closed} processes closed", ja: "{stopped} 個のサービスを停止、{closed} 個のプロセスを終了しました", pt: "{stopped} serviços parados, {closed} processos fechados", zh: "已停止 {stopped} 个服务，关闭 {closed} 个进程", es: "{stopped} servicios detenidos, {closed} procesos cerrados", de: "{stopped} Dienste beendet, {closed} Prozesse geschlossen", fr: "{stopped} services arrêtés, {closed} processus fermés", tr: "{stopped} hizmet durduruldu, {closed} işlem kapatıldı", tw: "已停止 {stopped} 項服務，關閉 {closed} 個處理程序", uk: "зупинено служб: {stopped}, закрито процесів: {closed}"))
 }
 
-fn launch_app(donors: &[u32], cmd: &str) -> bool {
-    if sys::run_unelevated(donors, cmd) {
-        return true;
-    }
-    // без донора: программа запускается с обычными правами, но без аргументов
-    run_parts(cmd).is_some_and(|(exe, _)| winrust_common::launch::program(exe))
+/// Starts a program the profile closed, with the rights of the session's user and never with this process's
+/// administrator rights. The token comes from `winrust_common::launch`, which takes it only from the session's own
+/// shell host after checking its file, account, session and integrity; a program that merely carries that name
+/// lends nothing. Without such a token nothing is started, and the line stays in the list for the next try.
+fn launch_app(cmd: &str) -> bool {
+    run_parts(cmd).is_some_and(|(exe, args)| winrust_common::launch::executable_cmdline(Path::new(exe), args.trim()))
 }
 
 /// A service that will not start on any later try either (disabled, removed, being removed): its row is dropped, or
@@ -245,16 +225,16 @@ pub(super) fn profile_off_with(
     Ok(tf!("запущено служб: {started}, программ: {launched}", "{started} services and {launched} programs started again", ja: "{started} 個のサービスと {launched} 個のプログラムを再び起動しました", pt: "{started} serviços e {launched} programas iniciados de novo", zh: "已重新启动 {started} 个服务和 {launched} 个程序", es: "{started} servicios y {launched} programas iniciados de nuevo", de: "{started} Dienste und {launched} Programme wieder gestartet", fr: "{started} services et {launched} programmes redémarrés", tr: "{started} hizmet ve {launched} program yeniden başlatıldı", tw: "已重新啟動 {started} 項服務與 {launched} 個程式", uk: "запущено служб: {started}, програм: {launched}"))
 }
 
-fn profile_off_inner(donors: &[u32]) -> Result<String, String> {
+fn profile_off_inner() -> Result<String, String> {
     // a program that was uninstalled meanwhile can never be started again: its row goes, like a removed service's
     let still_there = |cmd: &String| run_parts(cmd).is_some_and(|(exe, _)| Path::new(exe).is_file());
     let saved = read_profile().map(|(id, svcs, runs)| (id, svcs, runs.into_iter().filter(still_there).collect()));
-    profile_off_with(saved, save_profile, |s| sys::service_ctl(s, true), |r| launch_app(donors, r))
+    profile_off_with(saved, save_profile, |s| sys::service_ctl(s, true), launch_app)
 }
 
-pub(super) fn profile_off(donors: &[u32]) -> Result<String, String> {
+pub(super) fn profile_off() -> Result<String, String> {
     let _guard = PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    profile_off_inner(donors)
+    profile_off_inner()
 }
 
 #[cfg(test)]
@@ -415,19 +395,6 @@ mod tests {
         }
         let forged = "game\nsvc|wuauserv\nsvc|TrustedInstaller\nsvc|bits\nrun|\"C:\\Users\\Public\\x.exe\"\nrun|\"C:\\a\\Dropbox.exe\" /systemstartup\n";
         assert_eq!(parse_profile(forged).map(vetted), Some((Id::Game, vec!["wuauserv".into(), "bits".into()], vec!["\"C:\\a\\Dropbox.exe\" /systemstartup".into()])));
-    }
-
-    #[test]
-    fn pick_donors_prefers_sihost_over_explorer() {
-        let procs = [
-            (10, "svchost.exe"),
-            (20, "Explorer.EXE"),
-            (30, "SIHOST.exe"),
-            (40, "notepad.exe"),
-            (50, "sihost.exe"),
-            (60, "explorer.exe"),
-        ];
-        assert_eq!(pick_donors(procs), vec![30, 50, 20, 60]);
     }
 }
 
