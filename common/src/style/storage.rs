@@ -4,7 +4,11 @@
 //! it an administrators' folder that users can read (`harden_data_dir`). The look and bar settings in `SHARED_FILES`
 //! are the exception on purpose: every local user may rewrite those files, so that the unelevated settings programs
 //! work. That makes their text untrusted input for every reader, elevated ones included: it is read with a size
-//! limit, never through a link, and only ever parsed into bounded values (names, numbers, colours).
+//! limit, never through a link, and only ever parsed into bounded values (numbers, colours, names of a set length).
+//!
+//! A user can also keep such a file open, lock it, or give it a second name elsewhere. None of that may cost the other
+//! users their settings: an open here never waits for another handle, and a second name is refused only where
+//! following it would cross a boundary, in an elevated process whose folder is not the hardened one.
 use crate::secure::{Dir, MachineDir};
 use std::{
     io,
@@ -77,11 +81,31 @@ pub(crate) fn open_dir(dir: &Path, create: bool) -> io::Result<Dir> {
     Dir::open_trusted(parent)?.dir(name, create)
 }
 
+/// The bytes of `dir\name`, at most `MAX_SHARED`, never read through a link. A second hard link is refused only where
+/// it could lead an administrator's process to somebody else's file: a normal process opens nothing it could not open
+/// by itself, and in the hardened shared folder no user can make a name, so a second name there is one a user gave a
+/// shared file elsewhere.
+fn read_bytes_in(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    let open = open_dir(dir, false)?;
+    match open.read(name, MAX_SHARED) {
+        Err(e) if crate::secure::is_link_refusal(&e) && (!crate::secure::elevated() || (data_dir().as_deref() == Some(dir) && data_dir_trusted())) => open.read_linked(name, MAX_SHARED),
+        r => r,
+    }
+}
+
 /// The text of `dir\name`: None when it is missing, empty (a shared file that was only ever pre-created), not UTF-8,
-/// oversized or a link.
+/// oversized, a link, or in use by somebody who does not let go of it.
 pub(super) fn read_file_in(dir: Option<&Path>, name: &str) -> Option<String> {
-    let bytes = open_dir(dir?, false).ok()?.read(name, MAX_SHARED).ok()?;
-    String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+    String::from_utf8(read_bytes_in(dir?, name).ok()?).ok().filter(|s| !s.is_empty())
+}
+
+/// The text of `dir\name` for a caller that writes the file back: "" when there is no file (or no folder), an error
+/// for one that could not be read (see `read_or_missing`). Same limit and link rules as `read_file_in`.
+pub(super) fn read_file_or_missing_in(dir: &Path, name: &str) -> io::Result<String> {
+    match read_bytes_in(dir, name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        r => String::from_utf8(r?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
 }
 
 pub(crate) fn read_file(name: &str) -> Option<String> {
@@ -190,7 +214,8 @@ pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::R
         // the repair makes it, writable by users, and the text then goes into that file
         harden_data_dir()?;
     }
-    open.write_in_place(name, text.as_bytes())
+    // a second name on the file stops an elevated writer only (until the repair has replaced the file)
+    open.write_in_place_linked(name, text.as_bytes())
 }
 
 /// An elevated process is about to touch one of the `SHARED_FILES` of the real shared folder: the file has to stay
@@ -227,22 +252,63 @@ pub(super) fn clear_file_in(dir: Option<&Path>, name: &str) -> io::Result<()> {
         return match dir.info(name) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
-            Ok(_) => dir.write_in_place(name, b""),
+            Ok(_) => dir.write_in_place_linked(name, b""),
         };
     }
     match dir.remove_file(name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !crate::secure::is_link_refusal(&e) => dir.write_in_place(name, b""),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !crate::secure::is_link_refusal(&e) => dir.write_in_place_linked(name, b""),
         r => r,
     }
 }
 
 pub(super) fn is_writable_in(dir: Option<&Path>, name: &str) -> bool {
-    let Some(path) = dir.map(|d| d.join(name)) else { return false };
-    !path.exists() || std::fs::OpenOptions::new().append(true).open(&path).is_ok()
+    let Some(dir) = dir else { return false };
+    // asked the way `write_file_in` writes: for the file's bytes alone, which is all a user has on a shared file
+    !dir.join(name).exists() || open_dir(dir, false).is_ok_and(|d| d.can_write(name))
 }
 
 /// True when `name` under %ProgramData%\WinRust does not exist yet or can be opened for writing.
 pub fn is_writable(name: &str) -> bool {
     is_writable_in(data_dir().as_deref(), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_name_on_a_settings_file_costs_nobody_the_setting() {
+        if crate::secure::elevated() {
+            return; // an elevated process outside the hardened folder refuses the file, as it must
+        }
+        let dir = std::env::temp_dir().join(format!("winrust-style-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        std::fs::write(dir.join("style.txt"), "glass").unwrap();
+        std::fs::hard_link(dir.join("style.txt"), dir.join("elsewhere").join("alias.txt")).unwrap();
+        assert_eq!(read_file_in(Some(&dir), "style.txt").as_deref(), Some("glass"));
+        write_file_in(Some(&dir), "style.txt", "terminal").unwrap();
+        assert_eq!(read_file_in(Some(&dir), "style.txt").as_deref(), Some("terminal"));
+        clear_file_in(Some(&dir), "style.txt").unwrap();
+        assert_eq!(read_file_in(Some(&dir), "style.txt"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_written_back_is_read_with_the_limit_and_told_from_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("winrust-style-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(read_file_or_missing_in(&dir, "glass.txt").unwrap(), "");
+        assert_eq!(read_file_or_missing_in(&dir.join("no such folder"), "glass.txt").unwrap(), "");
+        std::fs::write(dir.join("glass.txt"), "font=3\n").unwrap();
+        assert_eq!(read_file_or_missing_in(&dir, "glass.txt").unwrap(), "font=3\n");
+        std::fs::write(dir.join("glass.txt"), [0xff, 0xfe, b'f', 0]).unwrap();
+        assert!(read_file_or_missing_in(&dir, "glass.txt").is_err(), "not UTF-8: not taken for an empty file");
+        std::fs::write(dir.join("glass.txt"), vec![b' '; MAX_SHARED as usize + 1]).unwrap();
+        assert!(read_file_or_missing_in(&dir, "glass.txt").is_err(), "longer than a settings file may be");
+        assert!(is_writable_in(Some(&dir), "glass.txt") && is_writable_in(Some(&dir), "new.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

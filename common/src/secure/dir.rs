@@ -2,37 +2,16 @@
 
 use super::nt::{self, Handle, Info, invalid, refused, wide};
 use std::{ffi::OsStr, io, path::Path, ptr::null};
-use windows_sys::Win32::{
-    Foundation::{ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES},
-    Storage::FileSystem::{FILE_END, GetFileInformationByHandleEx, ReadFile, SetFilePointerEx, WriteFile},
-};
+use super::raw::{read_all, write_all};
+use windows_sys::Win32::Storage::FileSystem::{FILE_END, SetFilePointerEx};
 
 /// How deep [`Dir::remove_tree`] and the shared-folder repair go before they give up.
 pub(crate) const MAX_DEPTH: usize = 64;
 const DIR_ACCESS: u32 = nt::LIST | nt::TRAVERSE;
 
-/// One name in a directory, as the directory lists it.
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub name: std::ffi::OsString,
-    /// `FILE_ATTRIBUTE_*` bits.
-    pub attributes: u32,
-    pub size: u64,
-}
-
-impl Entry {
-    pub fn is_dir(&self) -> bool {
-        self.attributes & 0x10 != 0
-    }
-    /// A symbolic link, a junction or any other reparse point.
-    pub fn is_link(&self) -> bool {
-        self.attributes & 0x400 != 0
-    }
-}
-
 /// An open directory. Every operation takes one plain file name (no `\`, `/`, `:` or `..`) and works on exactly that
 /// entry of this directory: a symbolic link, junction or other reparse point under that name is refused (or, for the
-/// removing calls, removed as the link it is), and an existing file with a second hard link is refused for writing.
+/// removing calls, removed as the link it is), and an existing file with a second hard link is refused.
 /// Nothing is looked up by path again after the directory was opened, so swapping a folder for a link meanwhile
 /// changes nothing. Use it from elevated or SYSTEM code for anything inside a tree a normal user can write to.
 pub struct Dir {
@@ -88,7 +67,21 @@ impl Dir {
     /// Opens the file `name` itself and checks it by handle: not a link, not a directory, and when it existed before,
     /// with no second name. Returns the handle, what it says, and whether this call created the file.
     pub(crate) fn file(&self, name: &[u16], access: u32, disposition: u32, security: *const std::ffi::c_void) -> io::Result<(Handle, Info, bool)> {
-        let (h, created) = nt::open(Some(&self.h), name, access, disposition, nt::NOT_DIRECTORY, security)?;
+        self.file_named(name, access, disposition, security, false)
+    }
+
+    /// [`Dir::file`]; with `any_names` a second name is not refused. Only for a caller that crosses no boundary by
+    /// following one: see [`Dir::read_linked`].
+    ///
+    /// A handle that may change a file which was there before is opened without sharing deletion. Counting names
+    /// after the open says nothing otherwise: whoever planted this name for a file of their choice could take the name
+    /// away again between the open and the count, and the file would pass with one name, its own. Windows keeps every
+    /// name of a file in place (not deleted, renamed or replaced) while such a handle is open, and the open fails
+    /// while anybody still holds a handle that could delete one. So a count of one, taken through this handle, is the
+    /// name it was opened by.
+    fn file_named(&self, name: &[u16], access: u32, disposition: u32, security: *const std::ffi::c_void, any_names: bool) -> io::Result<(Handle, Info, bool)> {
+        let share = if access & nt::WRITE != 0 && disposition != nt::CREATE { nt::SHARE_NO_DELETE } else { nt::SHARE_ALL };
+        let (h, created) = nt::open_shared(Some(&self.h), name, access, share, disposition, nt::NOT_DIRECTORY, security)?;
         let info = nt::info(&h)?;
         if info.is_link() {
             return Err(refused("the file is a link"));
@@ -96,7 +89,7 @@ impl Dir {
         if info.is_dir() {
             return Err(invalid("a folder, not a file"));
         }
-        if !created && info.links > 1 {
+        if !created && info.links > 1 && !any_names {
             return Err(refused("the file has a hard link"));
         }
         Ok((h, info, created))
@@ -111,6 +104,15 @@ impl Dir {
     /// not to be trusted for its size either).
     pub fn read(&self, name: impl AsRef<OsStr>, max: u64) -> io::Result<Vec<u8>> {
         let (h, info, _) = self.file(&wide(name.as_ref()), nt::READ, nt::OPEN, null())?;
+        read_all(&h, info.size, max)
+    }
+
+    /// [`Dir::read`] that does not mind a second hard link. For a file every user may read and rewrite anyway, in a
+    /// folder where no user can create a name (the shared settings of `%ProgramData%\WinRust`), or for a process
+    /// without administrator rights: there the other name leads to nothing the caller could not open itself, and
+    /// refusing it would only let one user take a setting away from all the others.
+    pub fn read_linked(&self, name: impl AsRef<OsStr>, max: u64) -> io::Result<Vec<u8>> {
+        let (h, info, _) = self.file_named(&wide(name.as_ref()), nt::READ, nt::OPEN, null(), true)?;
         read_all(&h, info.size, max)
     }
 
@@ -144,10 +146,19 @@ impl Dir {
     /// settings file that normal users were granted write access to). The existing file is checked by handle (no
     /// link, one name) and overwritten in place; a missing one is created as [`Dir::write`] does.
     pub fn write_in_place(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> io::Result<()> {
-        let name = wide(name.as_ref());
-        match self.file(&name, nt::WRITE, nt::OPEN, null()) {
+        self.write_in_place_named(&wide(name.as_ref()), bytes, false)
+    }
+
+    /// [`Dir::write_in_place`] that does not mind a second hard link: never from an elevated or SYSTEM process (see
+    /// [`Dir::read_linked`]; a write through a planted name is the very thing this module is there to stop).
+    pub fn write_in_place_linked(&self, name: impl AsRef<OsStr>, bytes: &[u8]) -> io::Result<()> {
+        self.write_in_place_named(&wide(name.as_ref()), bytes, !super::elevated())
+    }
+
+    fn write_in_place_named(&self, name: &[u16], bytes: &[u8], any_names: bool) -> io::Result<()> {
+        match self.file_named(name, nt::WRITE, nt::OPEN, null(), any_names) {
             Ok((h, ..)) => write_all(&h, bytes).and_then(|()| nt::set_len(&h, bytes.len() as u64)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => self.write_wide(&name, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.write_wide(name, bytes),
             Err(e) => Err(e),
         }
     }
@@ -162,6 +173,11 @@ impl Dir {
             return Err(io::Error::last_os_error());
         }
         write_all(&h, bytes)
+    }
+
+    /// The file `name` is there and this process may write into it (nothing is written, no link followed).
+    pub fn can_write(&self, name: impl AsRef<OsStr>) -> bool {
+        nt::open(Some(&self.h), &wide(name.as_ref()), nt::WRITE, nt::OPEN, nt::NOT_DIRECTORY, null()).is_ok()
     }
 
     /// Deletes the file `name`. A symbolic link under that name is deleted itself; its target is never touched.
@@ -219,36 +235,6 @@ impl Dir {
         }
         self.entries()?.iter().try_for_each(|e| self.remove_tree_at(&wide(&e.name), depth))
     }
-
-    /// The names in this directory (without `.` and `..`), read through the handle.
-    pub fn entries(&self) -> io::Result<Vec<Entry>> {
-        use std::os::windows::ffi::OsStringExt;
-        let mut out = vec![];
-        let mut buf = vec![0u64; 8192]; // u64: FILE_FULL_DIR_INFO is 8-byte aligned
-        let mut class = 15; // FileFullDirectoryRestartInfo, then FileFullDirectoryInfo for the rest
-        loop {
-            if unsafe { GetFileInformationByHandleEx(self.h.0, class, buf.as_mut_ptr().cast(), size_of_val(&buf[..]) as u32) } == 0 {
-                let e = io::Error::last_os_error();
-                return if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(out) } else { Err(e) };
-            }
-            class = 14;
-            let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), size_of_val(&buf[..])) };
-            let u32_at = |i: usize| bytes.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            let mut at = 0usize;
-            loop {
-                // next entry offset 0, end of file 40, attributes 56, name length in bytes 60, name 68
-                let (Some(next), Some(attributes), Some(len)) = (u32_at(at), u32_at(at + 56), u32_at(at + 60)) else { return Err(invalid("directory listing")) };
-                let size = bytes.get(at + 40..at + 48).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
-                let Some(raw) = bytes.get(at + 68..at + 68 + len as usize) else { return Err(invalid("directory listing")) };
-                let name: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-                if name != [b'.' as u16] && name != [b'.' as u16; 2] {
-                    out.push(Entry { name: std::ffi::OsString::from_wide(&name), attributes, size });
-                }
-                if next == 0 { break; }
-                at += next as usize;
-            }
-        }
-    }
 }
 
 /// A directory handle for listing and for opening what is in it; where listing is denied, for the latter alone.
@@ -258,39 +244,4 @@ fn open_dir(parent: Option<&Handle>, name: &[u16], disposition: u32) -> io::Resu
         r => r,
     }
     .map(|(h, _)| h)
-}
-
-/// The `size` bytes of the open file, refused when that is more than `max`.
-pub(crate) fn read_all(h: &Handle, size: u64, max: u64) -> io::Result<Vec<u8>> {
-    if size > max {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
-    }
-    let mut out = vec![0u8; size as usize];
-    let mut at = 0;
-    while at < out.len() {
-        let mut got = 0u32;
-        if unsafe { ReadFile(h.0, out[at..].as_mut_ptr(), (out.len() - at).min(1 << 30) as u32, &mut got, std::ptr::null_mut()) } == 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() == Some(ERROR_HANDLE_EOF as i32) { break; }
-            return Err(e);
-        }
-        if got == 0 { break; }
-        at += got as usize;
-    }
-    out.truncate(at);
-    Ok(out)
-}
-
-pub(crate) fn write_all(h: &Handle, mut bytes: &[u8]) -> io::Result<()> {
-    while !bytes.is_empty() {
-        let mut done = 0u32;
-        if unsafe { WriteFile(h.0, bytes.as_ptr(), bytes.len().min(1 << 30) as u32, &mut done, std::ptr::null_mut()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if done == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
-        }
-        bytes = &bytes[done as usize..];
-    }
-    Ok(())
 }

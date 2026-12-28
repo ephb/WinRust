@@ -11,8 +11,11 @@ use std::{io, path::{Path, PathBuf}, ptr::null};
 /// Nothing a user may write there is longer; a longer file is not carried over.
 const MAX_SHARED: u64 = 1 << 20;
 const NESTED: usize = 8;
-const OWN: u32 = nt::READ_CONTROL | nt::WRITE_DAC | nt::WRITE_OWNER | nt::DELETE;
-const OWN_DIR: u32 = OWN | nt::LIST | nt::TRAVERSE;
+/// To give a file its owner and permissions. With READ the handle takes part in Windows' sharing rules, see `settle`.
+const OWN: u32 = nt::READ_CONTROL | nt::WRITE_DAC | nt::WRITE_OWNER | nt::READ;
+const OWN_SUB: u32 = nt::READ_CONTROL | nt::WRITE_DAC | nt::WRITE_OWNER | nt::LIST | nt::TRAVERSE;
+/// The folder itself is also renamed into place, or removed again, through its handle.
+const OWN_DIR: u32 = OWN_SUB | nt::DELETE;
 
 /// A machine-wide folder and who may do what in it.
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +35,8 @@ pub struct MachineDir<'a> {
 struct Rules<'r> {
     set_owner: bool,
     trusted: &'r dyn Fn(&Handle) -> bool,
+    /// The permission list of the open file lets no normal user change it.
+    closed: &'r dyn Fn(&Handle) -> bool,
     /// More permission entries, in SDDL form: none outside the tests.
     more: &'r str,
 }
@@ -63,12 +68,17 @@ impl MachineDir<'_> {
     ///   got the same permissions;
     /// - every `user_writable` file exists (empty when new) and is writable, but not deletable, by Users.
     ///
+    /// A user who has one of the `user_writable` files open, or locked, cannot stop this: such a file is left as it
+    /// is, and the rest is done all the same. It may then still have a second name or older permissions, so whoever
+    /// writes into one in place checks the file itself each time, as [`Dir::write_in_place`] does. Any other entry
+    /// that can be neither made safe nor removed fails the repair, but only after everything else was gone through.
+    ///
     /// Call it from the installer, and before the first privileged write of a process.
     pub fn harden(&self) -> io::Result<()> {
         if !super::elevated() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "hardening a machine-wide folder needs administrator rights"));
         }
-        self.harden_with(&Rules { set_owner: true, trusted: &|h| acl::owner_trusted(h).unwrap_or(false), more: "" })
+        self.harden_with(&Rules { set_owner: true, trusted: &|h| acl::owner_trusted(h).unwrap_or(false), closed: &acl::closed_to_users, more: "" })
     }
 
     fn sd(&self, kind: Kind, r: &Rules) -> io::Result<acl::Sd> {
@@ -111,8 +121,9 @@ impl MachineDir<'_> {
             }
             acl::apply(&h, &sd, r.set_owner)?;
             let dir = Dir { h };
-            self.clean(&dir, r, 0)?;
-            return self.fill(&dir, r);
+            // the shared files are made whatever the cleaning met: a repair is never left half done
+            let cleaned = self.clean(&dir, r, 0);
+            return cleaned.and(self.fill(&dir, r));
         }
         Err(io::Error::other("the folder kept changing"))
     }
@@ -156,50 +167,94 @@ impl MachineDir<'_> {
     }
 
     /// Goes through an administrators' folder: what can be made safe gets the folder's permissions, what cannot is
-    /// removed, and when that fails too the whole repair fails.
+    /// removed. Every entry is gone through whatever happened to the ones before it; the first one that could be
+    /// neither settled nor removed is the error in the end.
     fn clean(&self, dir: &Dir, r: &Rules, depth: usize) -> io::Result<()> {
+        let mut first = Ok(());
         for e in dir.entries()? {
             let name = wide(&e.name);
-            if self.settle(dir, &name, r, depth).is_err() {
-                dir.remove_tree_at(&name, 0)?;
-            }
+            let shared = depth == 0 && self.shared(&name);
+            let done = match self.settle(dir, &name, r, depth) {
+                Ok(below) => below,
+                // in use, and a shared file or already as the repair would leave it: nothing to do, nothing to remove
+                Err(e) if nt::busy(&e) && self.may_stay(dir, &name, r, shared, true) => Ok(()),
+                // not one to keep: it goes, unless it is a shared file that is in use (`fill` and the writers deal with it)
+                Err(_) => dir.remove_tree_at(&name, 0).or_else(|e| if nt::busy(&e) && self.may_stay(dir, &name, r, shared, false) { Ok(()) } else { Err(e) }),
+            };
+            first = first.and(done);
         }
-        Ok(())
+        first
     }
 
-    fn settle(&self, dir: &Dir, name: &[u16], r: &Rules, depth: usize) -> io::Result<()> {
-        let (h, _) = nt::open(Some(&dir.h), name, OWN, nt::OPEN, 0, null())?;
-        let info = nt::info(&h)?;
+    /// A plain file that the repair could not get at because somebody has it open: it stays when it is one of the
+    /// shared files (a user may hold those open at will, and nothing in them is trusted), or, with `settled`, when it
+    /// is an administrator's already and closed to users. Nothing is changed through this handle.
+    fn may_stay(&self, dir: &Dir, name: &[u16], r: &Rules, shared: bool, settled: bool) -> bool {
+        let Ok((h, _)) = nt::open(Some(&dir.h), name, nt::READ_CONTROL, nt::OPEN, nt::NOT_DIRECTORY, null()) else { return false };
+        nt::info(&h).is_ok_and(|i| !i.is_link() && !i.is_dir()) && (shared || (settled && (r.trusted)(&h) && (r.closed)(&h)))
+    }
+
+    /// One entry gets the folder's owner and permissions, or an error when it is not one to keep. For a folder that
+    /// is kept, the inner result is what `clean` met below it (the folder is not removed for that).
+    ///
+    /// A file is opened so that the handle takes part in sharing (it reads) and does not share deletion. Windows then
+    /// refuses the open while anybody holds a handle that could delete or rename one of the file's names, and lets
+    /// nobody open such a handle until this one is closed: the number of names cannot drop meanwhile. Without that,
+    /// a second name planted here for a file elsewhere could be taken away between the open and the count, and that
+    /// other file would get these permissions.
+    fn settle(&self, dir: &Dir, name: &[u16], r: &Rules, depth: usize) -> io::Result<io::Result<()>> {
+        let info = nt::info(&nt::open(Some(&dir.h), name, 0, nt::OPEN, 0, null())?.0)?;
         let shared = depth == 0 && self.shared(name);
-        if info.is_link() || (!info.is_dir() && info.links > 1) {
+        if info.is_link() {
             return Err(refused("a link"));
         }
         if info.is_dir() {
-            drop(h);
             if shared || depth >= NESTED {
                 return Err(invalid("a folder that should not be there"));
             }
-            let (h, _) = nt::open(Some(&dir.h), name, OWN_DIR, nt::OPEN, nt::DIRECTORY, null())?;
+            let (h, _) = nt::open(Some(&dir.h), name, OWN_SUB, nt::OPEN, nt::DIRECTORY, null())?;
             if nt::info(&h)?.is_link() || !(r.trusted)(&h) {
                 return Err(refused("not an administrators' folder"));
             }
             acl::apply(&h, &self.sd(Kind::Dir, r)?, r.set_owner)?;
-            return self.clean(&Dir { h }, r, depth + 1);
+            return Ok(self.clean(&Dir { h }, r, depth + 1));
+        }
+        // the handle that is worked on is the one that is checked: the entry may have been swapped since the look above
+        let (h, _) = nt::open_shared(Some(&dir.h), name, OWN, nt::SHARE_NO_DELETE, nt::OPEN, nt::NOT_DIRECTORY, null())?;
+        let info = nt::info(&h)?;
+        if info.is_link() || info.is_dir() || info.links > 1 {
+            return Err(refused("a link"));
         }
         // a shared file is the users' to write anyway; any other file has to be an administrator's already
         if !shared && !(r.trusted)(&h) {
             return Err(refused("not an administrators' file"));
         }
-        acl::apply(&h, &self.sd(if shared { Kind::SharedFile } else { Kind::File }, r)?, r.set_owner)
+        acl::apply(&h, &self.sd(if shared { Kind::SharedFile } else { Kind::File }, r)?, r.set_owner).map(Ok)
     }
 
-    /// Every shared file exists: a user cannot create one in this folder, only write to it.
+    /// Every shared file exists: a user cannot create one in this folder, only write to it. One that has a second
+    /// name by now (a user made it after `clean`), or is no plain file, is replaced by a new one where it can be
+    /// removed; where it cannot (it is held open), it stays for the next repair, and writers check it themselves.
     fn fill(&self, dir: &Dir, r: &Rules) -> io::Result<()> {
         let sd = self.sd(Kind::SharedFile, r)?;
+        let mut first = Ok(());
         for f in self.user_writable {
-            dir.file(&wide(f.as_ref()), 0, nt::OPEN_IF, sd.ptr())?;
+            let name = wide(f.as_ref());
+            let made = (0..2).try_for_each(|_| {
+                let (h, created) = nt::open(Some(&dir.h), &name, 0, nt::OPEN_IF, 0, sd.ptr())?;
+                let info = nt::info(&h)?;
+                drop(h);
+                if created || !(info.is_link() || info.is_dir() || info.links > 1) {
+                    return Ok(());
+                }
+                match dir.remove_tree_at(&name, 0) {
+                    Err(e) if nt::busy(&e) && !info.is_dir() && !info.is_link() => Ok(()),
+                    r => r,
+                }
+            });
+            first = first.and(made);
         }
-        Ok(())
+        first
     }
 }
 
