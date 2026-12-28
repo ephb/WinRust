@@ -149,9 +149,22 @@ pub(crate) fn pu_install() -> Result<(), String> {
     // an update only replaces the exe: removing apps again would take the ones the person has reinstalled since
     if !update {
         // Windows refuses some apps on some builds (#296). What is gone is gone: a rollback would only take purge.exe away
-        soft("purge", out(&pu_dir().join("purge.exe").display().to_string(), &["--apply"]).map(|_| ()));
+        soft("purge", purge_apply());
     }
     Ok(())
+}
+
+/// purge.exe ends with an error code as soon as one single item could not be removed, after doing all the others. That
+/// is a warning of this install, not its failure: the warning is purge's own last line (how many items failed), and
+/// the item-by-item list goes to install.log.
+fn purge_apply() -> Result<(), String> {
+    let o = elevated_command(&pu_dir().join("purge.exe")).arg("--apply").output().map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    let (list, said) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    log(&format!("purge --apply ({}):\n{}", o.status, list.trim()));
+    Err(said.lines().map(str::trim).rfind(|l| !l.is_empty()).map_or_else(|| o.status.to_string(), String::from))
 }
 
 pub(crate) fn pu_uninstall() -> Result<(), String> {
