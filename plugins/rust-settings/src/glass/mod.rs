@@ -6,6 +6,7 @@ use windows_sys::Win32::Graphics::GdiPlus::*;
 use winrust_common::style::{self, Style};
 
 mod back;
+mod win10;
 pub(super) use back::{backdrop, dib, fade};
 
 const WHITE: u32 = 0xFF_FFFF;
@@ -14,9 +15,9 @@ pub(super) fn argb(color: u32, a: f32) -> u32 {
     ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (color & 255) << 16 | (color & 0xFF00) | (color >> 16 & 255)
 }
 
-/// Whether the style in use gets the aurora: White road, Ruby, Terminal and Windows 98 keep a background of their own.
+/// Whether the style in use gets the aurora: White road, Ruby, Terminal, Windows 98 and Windows 10 keep a background of their own.
 pub(super) fn aurora_style() -> bool {
-    !matches!(style::style(), Style::Road | Style::Ruby | Style::Terminal | Style::Win98)
+    !matches!(style::style(), Style::Road | Style::Ruby | Style::Terminal | Style::Win98 | Style::Win10Light | Style::Win10Dark)
 }
 
 /// Runs `f` on an anti-aliased GDI+ canvas for `dc`, always releasing it afterwards. When `dc` draws into a `dib`, GDI+
@@ -148,6 +149,7 @@ pub(super) unsafe fn field(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32, lit: 
 
 /// The chosen thing (a page in the sidebar, a segment, a status that is fine): a tinted film with a glowing edge.
 pub(super) unsafe fn chosen(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
+    if style::style().win10() { return unsafe { win10::chosen(g, r, t, d) }; }
     let glow = if t.light { t.accent } else { mix(t.accent, WHITE, 0.35) };
     unsafe {
         if !t.square {
@@ -164,6 +166,7 @@ pub(super) unsafe fn chosen(g: *mut GpGraphics, r: RECT, t: &Theme, d: i32) {
 /// A slider from `l` to `r` (device px) at height `cy`, filled to `v` in the two colours; without a value only its track.
 pub(super) unsafe fn slider(g: *mut GpGraphics, l: i32, r: i32, cy: i32, v: Option<f32>, colors: (u32, u32), t: &Theme, dpi: i32) {
     let p = |v: i32| v * dpi / 96;
+    if style::style().win10() { return unsafe { win10::slider(g, l, r, cy, v, t, dpi) }; }
     let (h, rd) = (p(6), |v: i32| if t.square { 0 } else { v });
     let bar = RECT { left: l, top: cy - h / 2, right: r, bottom: cy - h / 2 + h };
     unsafe {
@@ -205,6 +208,7 @@ pub(super) fn sound(t: &Theme) -> (u32, u32) {
 
 /// The colours of the screen's slider and of a switch that is on.
 pub(super) fn blue(t: &Theme) -> (u32, u32) {
+    if style::style().win10() { return (t.accent, t.accent); } // no gradients
     (t.accent, mix(t.accent, if t.glass { rgb(200, 245, 255) } else { WHITE }, 0.65))
 }
 

@@ -64,10 +64,30 @@ pub(super) unsafe fn prepare(m: HMENU) { pad_menu(m); }
 
 /// Called after a popup has its final window size: trims the native light frame and rounds its corners.
 pub(super) unsafe fn trim(hwnd: HWND, w: i32, h: i32) {
+    let style = winrust_common::style::style();
+    if style.win10() && style.square() { return frame(hwnd, w, h); }
     let inset = frame_inset();
-    let d = sc(16); // the rounded corner diameter Windows 11 gives its menus
+    let d = if style.square() { 0 } else { sc(16) }; // the rounded corner diameter Windows 11 gives its menus
     let rgn = CreateRoundRectRgn(inset, inset, w - inset, h - inset, d, d);
     if !rgn.is_null() { SetWindowRgn(hwnd, rgn, TRUE); } // the window owns the region on success, so it is not deleted
+}
+
+/// Windows 10's menu: the popup keeps its whole window (and the system's shadow), and its frame is painted over in the
+/// menu's own colours, a line of 1 px around the ground.
+unsafe fn frame(hwnd: HWND, w: i32, h: i32) {
+    let corner: i32 = 1; // DWMWCP_DONOTROUND, for this style on Windows 11
+    windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 33, &corner as *const i32 as _, 4);
+    let (mut win, mut at) = (RECT::default(), POINT::default());
+    GetWindowRect(hwnd, &mut win);
+    ClientToScreen(hwnd, &mut at);
+    let dc = GetWindowDC(hwnd);
+    if dc.is_null() { return; }
+    for i in 0..(at.x - win.left).clamp(1, 8) {
+        let brush = CreateSolidBrush(if i == 0 { pal().line } else { pal().bg });
+        FrameRect(dc, &RECT { left: i, top: i, right: w - i, bottom: h - i }, brush);
+        DeleteObject(brush);
+    }
+    ReleaseDC(hwnd, dc);
 }
 
 #[cfg(test)]

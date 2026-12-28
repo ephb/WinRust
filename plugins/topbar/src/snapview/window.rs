@@ -99,7 +99,7 @@ unsafe fn window() -> HWND {
         return p;
     }
     SetLayeredWindowAttributes(p, 0, ALPHA, LWA_ALPHA);
-    let round = DWMWCP_ROUND;
+    let round = if crate::style().square() { 1 } else { DWMWCP_ROUND }; // 1: DWMWCP_DONOTROUND
     DwmSetWindowAttribute(p, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as *const _, size_of::<i32>() as u32);
     PREVIEW.set(p);
     p
@@ -247,7 +247,7 @@ unsafe fn paint(h: HWND) {
     let fill = accent();
     let edge = mix(fill, rgb(255, 255, 255), 0.45);
     let dpi = GetDpiForWindow(h).max(96) as i32;
-    let (bw, rad) = ((2 * dpi / 96).max(1), 16 * dpi / 96);
+    let (bw, rad) = ((2 * dpi / 96).max(1), if crate::style().square() { 0 } else { 16 * dpi / 96 });
     let brush = CreateSolidBrush(fill);
     let pen = CreatePen(PS_INSIDEFRAME, bw, edge);
     let (ob, op) = (SelectObject(dc, brush as _), SelectObject(dc, pen as _));

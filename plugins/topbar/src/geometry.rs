@@ -162,6 +162,8 @@ pub(super) fn bar_h() -> i32 {
         return mac::bar_height();
     }
     let d = [-6, 0, 8, -12][i18n::style::bar_size() as usize % 4]; // small / normal / large / very small
+    // Windows 10's bar is 40 px high, and never lower here than the lowest of the other styles
+    if win10() && !vert() { return sc([38, 40, 48, 36][i18n::style::bar_size() as usize % 4]); }
     if vert() { sc(fit::side_width(d, side_titles())) } else { sc(BAR_H + d) }
 }
 

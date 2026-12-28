@@ -222,5 +222,6 @@ fn main() {
     if std::env::args().len() == 1 && winrust_common::launch::leave_job() {
         return; // the bar of an account without admin rights, from its logon task
     }
+    winrust_common::style::follow_taskbar_mode();
     startup::run();
 }

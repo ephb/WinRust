@@ -17,7 +17,7 @@ pub(super) fn named(mut all: [(&'static str, &'static str, &'static str); 12]) -
 }
 
 pub(super) unsafe fn theme_rows() -> Vec<Row> {
-    use i18n::style::{self as st, ALL, PALS};
+    use i18n::style::{self as st, ALL};
     // where WinRust Settings is installed its Personalization picks the theme and colours; the bar alone keeps them here
     let own = !in_settings();
     let mut v = vec![head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"))];
@@ -25,11 +25,11 @@ pub(super) unsafe fn theme_rows() -> Vec<Row> {
         if st::custom_colors().is_some() && !st::following_windows() {
             v.push(Row::new(t!("Цвета вашего вида остаются при смене темы", "Your look's colors stay on when you switch the theme", ja: "テーマを切り替えても外観の色はそのままです", pt: "As cores da sua aparência continuam ao trocar o tema", zh: "切换主题时，外观的颜色保持不变", es: "Los colores de tu aspecto se mantienen al cambiar el tema", tw: "切換佈景主題時，外觀的色彩會維持不變", uk: "Кольори вашого вигляду залишаються під час зміни теми", fr: "Les couleurs de votre apparence restent quand vous changez de thème", de: "Die Farben Ihres Designs bleiben beim Wechsel des Themas erhalten", tr: "Temayı değiştirdiğinizde görünümünüzün renkleri kalır"), Kind::Note, |_| {}));
         }
-        for (k, &s) in ALL.iter().enumerate() {
-            v.push(radio(style_name(s), s == style(), move || {
+        for s in ALL {
+            v.push(radio(style_name(s), s == st::bar_style(), move || {
                 st::set_style(s);
                 relook(false);
-            }).swatch(PALS[k].accent).hint(if s.beta() { "BETA" } else { "" }));
+            }).swatch(st::pal_of(s).accent).hint(if s.beta() { "BETA" } else { "" }));
         }
         v.push(head(t!("Цвета поверх темы", "Colors on top of the theme", ja: "テーマの上に適用する色", pt: "Cores sobre o tema", zh: "在主题之上的颜色", es: "Colores sobre el tema", de: "Farben über dem Design", fr: "Couleurs personnalisées par-dessus le thème", tr: "Temanın üstüne renk ekle", tw: "覆蓋於佈景主題上的色彩", ko: "테마 색상 사용자 지정", uk: "Кольори поверх теми")));
         let names = [

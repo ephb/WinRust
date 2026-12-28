@@ -129,6 +129,11 @@ pub(crate) fn win7() -> bool {
     style() == Style::Win7
 }
 
+/// Windows 10 style, light or dark: a flat bar with full-height buttons and a line under the running apps.
+pub(crate) fn win10() -> bool {
+    style().win10()
+}
+
 /// Whether the Settings gear shows at the bar's left end. The Windows 7 style keeps it in the tools dropdown.
 pub(crate) fn gear_on_bar() -> bool {
     opt(Opt::NoGear) == 0 && !win7()

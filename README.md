@@ -184,6 +184,7 @@ The gear at the left end of the bar opens **Bar settings**; a style picked on it
 | **White road** | Light ivory with gold: faint low-poly triangles, some traced in gold, behind the bar, its panels and rust-settings |
 | **Ruby** | Deep garnet with a bright ruby accent: a smooth top-to-bottom gradient with a soft gloss, behind the bar and its panels |
 | **Windows 98** (BETA) | Classic grey with a navy accent, square corners, Tahoma. 3D bevels on the bar and Explorer |
+| **Windows 10 Light / Dark** | Flat and square like Windows 10, with your accent colour: a 40 px bar with Start in the corner and a line under running apps. With the light one the bar and Start follow Windows' own mode for the taskbar, which is dark by default |
 | **Windows 7** (BETA) | Aero-like glass blue with white text |
 | **Oxid** (BETA; by [@bloodyhill](https://github.com/bloodyhill)) | Liquid Glass dock and panels rendered on the GPU; the glass can be turned off |
 

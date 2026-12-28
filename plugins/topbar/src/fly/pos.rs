@@ -197,12 +197,12 @@ unsafe fn place_at_bar(k: Kind, bar: RECT, top: bool) {
     let (w, h) = (sc(size(k).0), sc(size(k).1));
     // not `opens_at_left`: these bars keep Start with the other buttons when the main one has it alone in the corner
     let start_left = crate::mac_dock() || i18n::style::align_left();
-    let x = over_bar_x(k, (bar.left, bar.right), w, start_left, sc(8));
+    let x = over_bar_x(k, (bar.left, bar.right), w, start_left, air());
     // a dock can be narrower than the panel
-    let x = if known { x.min(mi.rcMonitor.right - w - sc(8)).max(mi.rcMonitor.left + sc(8)) } else { x };
-    let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
+    let x = if known { x.min(mi.rcMonitor.right - w - air()).max(mi.rcMonitor.left + air()) } else { x };
+    let y = if top { bar.bottom + air() } else { bar.top - air() - h };
     // a shorter monitor than the main one: keep the top (Start's search field) on it, the bar may cover the bottom (#474)
-    let y = if known { y.max(mi.rcMonitor.top + sc(8)) } else { y };
+    let y = if known { y.max(mi.rcMonitor.top + air()) } else { y };
     FIN.set((x, y));
     FIN_TOP.set(top);
     settle(x, y, w, h);
@@ -237,8 +237,8 @@ unsafe fn place_menu(cx: i32, bar: RECT, top: bool) {
     } else {
         (bar.left, bar.right, bar.top)
     };
-    let x = (cx - w / 2).min(hi - w - sc(8)).max(lo + sc(8));
-    let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h }.max(mtop + sc(8));
+    let x = (cx - w / 2).min(hi - w - air()).max(lo + air());
+    let y = if top { bar.bottom + air() } else { bar.top - air() - h }.max(mtop + air());
     FIN.set((x, y));
     FIN_TOP.set(top);
     settle(x, y, w, h);

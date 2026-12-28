@@ -181,7 +181,7 @@ pub(crate) unsafe fn step(h: HWND) {
     // no z-order change: show() put the card on top, and raising it every frame covered the IME candidate list (#138)
     SetWindowPos(h, null_mut(), x, y, w, hgt, SWP_NOACTIVATE | SWP_NOZORDER);
     if region {
-        let r = (RADIUS as f32 * st(|s| s.scale)) as i32 * 2;
+        let r = if style().square() { 0 } else { (RADIUS as f32 * st(|s| s.scale)) as i32 * 2 };
         SetWindowRgn(h, CreateRoundRectRgn(0, 0, w + 1, hgt + 1, r, r), 1);
     }
     InvalidateRect(h, null(), 0);
