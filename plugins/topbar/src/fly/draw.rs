@@ -12,7 +12,7 @@ use super::*;
 /// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
 pub(super) unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
     let light = style().light();
-    if light {
+    if light && !win10() {
         fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
     }
     fill(dc, rc, if light { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }, rad);
@@ -27,7 +27,7 @@ pub(super) fn edge(base: u32) -> u32 {
 /// A raised rounded surface with an explicit edge: the tiles of the quick panel turn their edge accent-coloured
 /// when the switch is on.
 pub(super) unsafe fn panel(dc: HDC, rc: RECT, base: u32, edge: u32, rad: i32) {
-    if style().light() {
+    if style().light() && !win10() {
         fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
     }
     fill(dc, rc, edge, rad);
@@ -260,6 +260,7 @@ unsafe fn track(dc: HDC, rc: RECT, frac: f32) {
     fill(dc, RECT { left: l, top: m - th, right: rr, bottom: m + th }, mix(card(), pal().text, 0.12), 2 * th);
     let x = l + ((rr - l) as f32 * frac.clamp(0.0, 1.0)) as i32;
     fill(dc, RECT { left: l, top: m - th, right: x.max(l + 2 * th), bottom: m + th }, pal().accent, 2 * th);
+    if win10() { return fill(dc, RECT { left: x - sc(4), top: m - sc(12), right: x + sc(4), bottom: m + sc(12) }, pal().accent, 0); }
     let kr = sc(10);
     fill(dc, RECT { left: x - kr - 1, top: m - kr, right: x + kr + 1, bottom: m + kr + sc(2) }, mix(card(), 0, 0.22), 2 * kr + 2);
     fill(dc, RECT { left: x - kr, top: m - kr, right: x + kr, bottom: m + kr }, if style().light() { rgb(255, 255, 255) } else { mix(pal().text, card(), 0.04) }, 2 * kr);

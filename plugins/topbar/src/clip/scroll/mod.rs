@@ -102,7 +102,8 @@ unsafe fn shape(hw: HWND, area: Rect, bar: Rect, scale: f32) -> bool {
     let b = px(2.);
     let region = CreateRectRgn(area.left - b, area.top - b, area.right + b, area.bottom + b);
     let inside = CreateRectRgn(area.left, area.top, area.right, area.bottom);
-    let panel = CreateRoundRectRgn(bar.left, bar.top, bar.right + 1, bar.bottom + 1, px(20.), px(20.));
+    let rad = if crate::style().square() { 0 } else { px(20.) };
+    let panel = CreateRoundRectRgn(bar.left, bar.top, bar.right + 1, bar.bottom + 1, rad, rad);
     let ok = CombineRgn(region, region, inside, RGN_DIFF) != 0
         && CombineRgn(region, region, panel, RGN_OR) != 0 && SetWindowRgn(hw, region, 1) != 0;
     DeleteObject(inside);

@@ -44,7 +44,7 @@ pub(super) unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> 
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
-    let flat = crate::opt(Opt::FlatBar) != 0;
+    let flat = crate::opt(Opt::FlatBar) != 0 || win10();
     let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits(), flat));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
@@ -263,9 +263,10 @@ pub(crate) fn bar_alpha() -> u8 {
     ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
 }
 
-/// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.
+/// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower,
+/// Windows 10's buttons fill the bar.
 pub(crate) fn bar_btn_inset() -> i32 {
-    sc(if win7() { 5 } else { 4 })
+    sc(if win10() { 0 } else if win7() { 5 } else { 4 })
 }
 
 /// Corner radius of the bar's app buttons.
@@ -275,7 +276,7 @@ pub(crate) fn bar_btn_rad() -> i32 {
 
 /// Distance from a button's bottom edge to the running-app mark.
 pub(crate) fn bar_mark_gap() -> i32 {
-    sc(if win7() { 3 } else { 4 })
+    sc(if win10() { 2 } else if win7() { 3 } else { 4 })
 }
 
 /// Left padding of a labeled button and the gap between its icon and its label.
