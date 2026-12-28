@@ -53,12 +53,13 @@ fn dll_label(clsid: &str) -> Option<String> {
         if GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr() as _) == 0 { return None; }
         let (mut p, mut n) = (null_mut(), 0u32);
         if VerQueryValueW(buf.as_ptr() as _, wide(r"\VarFileInfo\Translation").as_ptr(), &mut p, &mut n) == 0 || n < 4 { return None; }
-        let (lang, cp) = (*(p as *const u16), *(p as *const u16).add(1));
+        // pointers and lengths are the file's own claims: nothing is read outside the loaded block (`utf16::units_at`)
+        let &[lang, cp] = winrust_common::utf16::units_at(&buf, p as *const u16, 2).as_slice() else { return None };
         for key in ["FileDescription", "ProductName"] {
             let q = wide(&format!(r"\StringFileInfo\{lang:04x}{cp:04x}\{key}"));
             let (mut v, mut vn) = (null_mut(), 0u32);
             if VerQueryValueW(buf.as_ptr() as _, q.as_ptr(), &mut v, &mut vn) != 0 && vn > 1 {
-                let s = String::from_utf16_lossy(std::slice::from_raw_parts(v as *const u16, vn as usize - 1)).trim().to_string();
+                let s = winrust_common::utf16::text_at(&buf, v as *const u16, vn as usize).trim().to_string();
                 if !s.is_empty() && s.len() <= 64 && !s.contains('<') && !s.starts_with("TODO") && s != "FileDescription" { return Some(s); }
             }
         }
