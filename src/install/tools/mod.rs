@@ -87,6 +87,22 @@ pub(crate) fn db_dir() -> PathBuf {
     program_files().join("debloat")
 }
 
+/// debloat's undo folder (`plugins/debloat/src/journal.rs`) and the file of its base group.
+pub(crate) const DB_UNDO_DIR: &str = "winrust-debloat";
+pub(crate) const DB_UNDO_BASE: &str = "undo.txt";
+
+/// The undo files debloat left (`undo.txt` of the base group, `undo-<group>.txt` of the optional ones): each stands
+/// for changes that are still in force. Only seen here, through the folder's handle and never across a link;
+/// whether a file can be trusted is for debloat to judge when it plays it back.
+pub(crate) fn db_undo_files() -> Vec<String> {
+    let Ok(dir) = winrust_common::secure::Dir::open_trusted(&program_data()).and_then(|d| d.dir(DB_UNDO_DIR, false)) else { return vec![] };
+    let ours = |name: &str| {
+        let n = name.to_ascii_lowercase();
+        n.starts_with("undo") && n.ends_with(".txt")
+    };
+    dir.entries().unwrap_or_default().into_iter().filter(|e| !e.is_dir() && !e.is_link()).map(|e| e.name.to_string_lossy().into_owned()).filter(|n| ours(n)).collect()
+}
+
 /// Ends the running copies of a tool before its exe is replaced or removed. wintools is asked to close instead: its
 /// windows can hold unsaved work (see `close.rs`).
 fn end(exe: &Path) {
@@ -115,7 +131,7 @@ pub(crate) fn tool_install(exe: &str, dir: &Path, lnk: Option<&str>) -> Result<(
 /// is reported instead of left behind silently (#422).
 pub(crate) fn tool_remove(exe: &str, dir: &Path, lnk: Option<&str>) {
     if let Some(n) = lnk {
-        let _ = fs::remove_file(start_lnk(n));
+        remove_start_lnk(n);
     }
     end(&dir.join(exe));
     soft(&dir.display().to_string(), retry(|| fs::remove_dir_all(dir)));

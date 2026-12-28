@@ -11,7 +11,10 @@ What each plugin changes in Windows and how that is undone. Used by the window a
 | `journal.rs` | `Journal`: writes the old value down before every change (`set_reg`, services, files); uninstall replays it |
 | `session.rs` | whose HKCU to write when UAC was answered by another administrator; `user_profile()`, per-user tasks (always normal rights) |
 | `rights.rs` | no standing elevation: removes the highest-run-level tasks and the SYSTEM update task of older installs |
-| `checks.rs` | pure checks: profile path from the registry, PowerShell quoting (test target) |
+| `checks.rs` | pure checks: profile path from the registry, PowerShell quoting, System Restore state, the self-removal command (test target) |
+| `links.rs`, `start_menu.rs` | shortcut files made in memory and written through the folder's handle (test target); the Start Menu shortcuts. No script and no plain path |
+| `restore_point.rs` | the restore point of an install run (`launch::powershell_command`); a switched-off System Restore is one log line |
+| `sweep.rs` | what a full rollback takes along (`%ProgramData%\WinRust`, the installed copy of the installer) and what it names as kept |
 | `helper.rs` | runs the exes that undo their own changes; falls back to the copy in the payload |
 | `put.rs` | puts an unpacked exe into place: staged next to it, then one rename (test target) |
 | `search.rs` | rust-search: service task, Alt+Space launcher, disables Windows Search unless its switch (`KeepWindowsSearch`) keeps it |
@@ -33,6 +36,8 @@ What each plugin changes in Windows and how that is undone. Used by the window a
   replace with a link. Use `winrust_common::secure` (`spotify.rs` shows how), or do the work in a process started with the
   user's token (`launch::executable_args`, as the PowerShell profile edit does). `%ProgramData%\plugin-launcher` is used
   only through `log_dir()`, which makes it an administrators' folder first.
+- A program started with the installer's own rights goes through `elevated_command` (or `out` / `run` / `helper`): its environment is
+  cleaned first (`winrust_common::launch::clean_env`). PowerShell only through `launch::powershell_command`, with a constant script.
 - No task with the highest run level, and nothing started with the installer's rights that the user did not ask for:
   `user_task` registers with normal rights only, programs are started through `winrust_common::launch`.
 - An uninstall takes the redirects (IFEO `Debugger` values, the shell) back first and reports what else failed at the end.

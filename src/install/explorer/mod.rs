@@ -285,7 +285,7 @@ pub(crate) fn rx_uninstall() -> Result<(), String> {
     // Complete the shell hand-off even if a service or the shell-restart switch failed to return to its saved state.
     service_restore?;
     auto_restart?;
-    let _ = fs::remove_file(start_lnk("Rust Explorer"));
+    remove_start_lnk("Rust Explorer");
     let remove_snapshot = run("reg", &["delete", RX_STATE, "/f"]);
     if has_snapshot || saved_sid.is_some() {
         remove_snapshot?;

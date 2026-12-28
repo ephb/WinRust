@@ -104,7 +104,6 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
             if DuplicateTokenEx(donor.token, MAXIMUM_ALLOWED, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut prim) == 0 {
                 continue;
             }
-            drop(donor);
             let mut si: STARTUPINFOW = std::mem::zeroed();
             si.cb = size_of::<STARTUPINFOW>() as u32;
             let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
@@ -115,7 +114,7 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
             let dir_ptr = explicit_dir.as_ref().or(profile_dir.as_ref()).map_or(std::ptr::null(), |d| d.as_ptr());
             let mut cmd = wide(cmdline);
             let mut ok = CreateProcessAsUserW(prim, std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_UNICODE_ENVIRONMENT, env_ptr, dir_ptr, &si, &mut pi) != 0;
-            if !ok {
+            if !ok && with_token_takes(cmdline) {
                 cmd = wide(cmdline);
                 ok = CreateProcessWithTokenW(prim, 0, std::ptr::null(), cmd.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env_ptr, dir_ptr, &si, &mut pi) != 0;
             }
@@ -128,9 +127,22 @@ pub(super) fn as_session_user(cmdline: &str, cwd: Option<&Path>) -> bool {
                 CloseHandle(pi.hThread);
                 return true;
             }
+            // Neither call took it: an administrator's token lacks the privilege the first one needs, and the second
+            // one refuses a long command line. As a child of the donor the program gets the same token with no limit.
+            if !leave && donor.can_parent && super::job::start_under(donor.process, cmdline, true, cwd) {
+                return true;
+            }
         }
         false
     }
+}
+
+/// CreateProcessWithTokenW takes a command line of at most 1024 characters with its closing NUL (a documented limit
+/// of the Secondary Logon service); a longer one fails there whatever it says.
+const WITH_TOKEN_MAX: usize = 1024;
+
+pub(super) fn with_token_takes(cmdline: &str) -> bool {
+    cmdline.encode_utf16().count() < WITH_TOKEN_MAX
 }
 
 /// The profile folder of the account this process runs as, as Windows records it for the account (not as the
@@ -152,7 +164,7 @@ pub fn profile_dir() -> Option<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cwd_wide, token_profile_dir};
+    use super::{cwd_wide, token_profile_dir, with_token_takes};
     use std::path::Path;
     use windows_sys::Win32::{
         Foundation::CloseHandle,
@@ -182,6 +194,16 @@ mod tests {
             assert!(!path.is_empty());
             assert!(Path::new(&path).is_dir(), "profile directory does not exist: {path}");
         }
+    }
+
+    #[test]
+    fn a_long_command_line_is_not_given_to_the_call_that_cannot_take_it() {
+        assert!(with_token_takes(r#""C:\Program Files\topbar\topbar.exe" --restore"#));
+        assert!(with_token_takes(&"x".repeat(1023)));
+        assert!(!with_token_takes(&"x".repeat(1024)));
+        // counted as Windows counts: UTF-16 units, not bytes
+        assert!(with_token_takes(&"\u{44F}".repeat(1023)));
+        assert!(!with_token_takes(&"\u{1F600}".repeat(512)));
     }
 
     #[test]

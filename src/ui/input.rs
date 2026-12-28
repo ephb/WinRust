@@ -117,7 +117,8 @@ pub(crate) unsafe fn click(hwnd: HWND, id: usize) {
         }
         (0, ID_TRY) => {
             // its own process: the trial outlives this window and always puts the taskbar back
-            match env::current_exe().and_then(|e| Command::new(e).arg("try").spawn()) {
+            // not by the path it was started from: that folder is the user's (`update::own_image`)
+            match start_own_image(&["try"]) {
                 Ok(_) => { ShowWindow(hwnd, SW_MINIMIZE); }
                 Err(e) => *MSG.lock().unwrap() = (tf!("Ошибка: {e}", "Error: {e}", ja: "エラー: {e}", pt: "Erro: {e}", zh: "错误：{e}", es: "Error: {e}", de: "Fehler: {e}", fr: "Erreur : {e}", tr: "Hata: {e}", tw: "錯誤：{e}", uk: "Помилка: {e}"), false),
             }
