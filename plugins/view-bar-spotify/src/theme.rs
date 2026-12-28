@@ -31,15 +31,46 @@ const PALETTES: [(&str, [u32; 6]); 14] = [
 fn palette(name: &str) -> Option<[Rgb; 6]> { PALETTES.iter().find(|p| p.0 == name).map(|p| p.1.map(rgb)) }
 fn rgb(v: u32) -> Rgb { Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8) }
 
-/// `%ProgramData%` as Windows reports it, not as the environment says.
+/// `%ProgramData%` whatever this process's environment says, the way `winrust_common::launch::program_data_dir` finds
+/// it (this program does not link that library): the value the machine's registry holds, with `%SystemDrive%` taken
+/// from the real Windows folder. The known-folder call would expand it with this process's own `SystemDrive` variable.
 fn program_data() -> String {
-    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_ProgramData, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
-    unsafe {
-        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) else { return "C:\\ProgramData".into() };
-        let dir = p.to_string().unwrap_or_else(|_| "C:\\ProgramData".into());
-        CoTaskMemFree(Some(p.0 as _));
-        dir
+    let mut win = [0u16; 260];
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(Some(&mut win)) } as usize;
+    let (mut buf, mut len) = ([0u16; 260], 520u32);
+    let key = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList");
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("ProgramData"), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, None, Some(buf.as_mut_ptr() as _), Some(&mut len)) };
+    let literal = if r.is_ok() { String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]) } else { String::new() };
+    data_root(literal.trim_end_matches('\0'), &String::from_utf16_lossy(&win[..n.min(2)]))
+}
+
+/// The registry's text for `%ProgramData%` as a folder on `drive` (the first two characters of the Windows folder).
+/// Anything that is not then a plain folder on a drive gives the standard place.
+fn data_root(literal: &str, drive: &str) -> String {
+    const VAR: &str = "%SystemDrive%";
+    let drive = if drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.ends_with(':') { drive } else { "C:" };
+    let path = match literal.get(..VAR.len()) {
+        Some(head) if head.eq_ignore_ascii_case(VAR) => format!("{drive}{}", &literal[VAR.len()..]),
+        _ => literal.to_string(),
+    };
+    let path = path.strip_suffix('\\').unwrap_or(&path);
+    let b = path.as_bytes();
+    let plain = b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+        && path[3..].split('\\').all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(|c: char| c.is_control() || "%/:*?\"<>|".contains(c)));
+    if plain { path.to_string() } else { format!("{drive}\\ProgramData") }
+}
+
+#[cfg(test)]
+#[test]
+fn program_data_follows_the_registry_and_the_real_drive_only() {
+    assert_eq!(data_root(r"%SystemDrive%\ProgramData", "D:"), r"D:\ProgramData");
+    assert_eq!(data_root(r"%systemdrive%\ProgramData\", "C:"), r"C:\ProgramData");
+    assert_eq!(data_root(r"E:\Data\All Users", "C:"), r"E:\Data\All Users");
+    for odd in ["", r"%ProgramData%", r"%SystemDrive%\..\Users\x", r"\\server\share\pd", r"ProgramData", r"C:\a\%TEMP%", r"C:\", r"%SystemDrive%"] {
+        assert_eq!(data_root(odd, "C:"), r"C:\ProgramData", "{odd}");
     }
+    assert_eq!(data_root(r"%SystemDrive%\ProgramData", ""), r"C:\ProgramData");
+    assert!(std::path::Path::new(&program_data()).is_absolute());
 }
 
 /// O maior arquivo de configuracao que se le. Sao poucas linhas; qualquer programa do usuario pode trocar o arquivo por um enorme.
