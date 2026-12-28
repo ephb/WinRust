@@ -19,17 +19,10 @@ pub(crate) fn hex(c: u32) -> Color {
     Color::hex(c)
 }
 
-fn colors_path() -> Option<std::path::PathBuf> {
-    st::data_file("colors.txt")
-}
-
-/// The accent now in colors.txt, if one is set.
+/// The accent now in colors.txt (0xRRGGBB), if one is set. Through the shared-settings reader: a link is not followed
+/// and an oversized file is not read.
 fn stored() -> Option<u32> {
-    let t = colors_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    t.split(['\n', ';'])
-        .filter_map(|l| l.split_once('='))
-        .find(|(k, _)| k.trim() == "accent")
-        .and_then(|(_, v)| u32::from_str_radix(v.trim(), 16).ok())
+    st::stored_color(4).map(|c| (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF)
 }
 
 /// The accent in use as an index into ACCENTS: blue when unset, past the end for a colour of the user's own.

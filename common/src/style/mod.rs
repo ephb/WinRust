@@ -45,7 +45,7 @@ pub use glass::{
 pub use menus::{high_contrast, menus};
 pub use own::{OwnStyle, set_own_style};
 pub use palette::{
-    BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal,
+    BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal, stored_color,
     pal_of, reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
 };
 pub use storage::{SHARED_FILES, data_dir, data_dir_trusted, data_file, harden_data_dir, is_writable, write_atomic_bytes};

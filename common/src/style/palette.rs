@@ -149,6 +149,12 @@ pub fn custom_colors() -> Option<[u32; 7]> {
     c.iter().any(|v| *v != u32::MAX).then_some(c)
 }
 
+/// Colour `i` as colors.txt holds it now (COLORREF), whatever style or Windows look is in use. Read each time, link-safe
+/// and with the shared files' size limit.
+pub fn stored_color(i: usize) -> Option<u32> {
+    read_colors().get(i).copied().filter(|&c| c != u32::MAX)
+}
+
 /// Sets colour `i` (COLORREF; None = back to the style's own) and tells the other WinRust windows to repaint.
 pub fn try_set_custom_color(i: usize, c: Option<u32>) -> io::Result<()> {
     let mut cur = read_colors();
