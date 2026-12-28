@@ -3,6 +3,15 @@ use std::time::{Duration, Instant};
 use winapi::shared::windef::HWND;
 use super::{*, navigate::{Side, side_key}};
 
+/// The key that ends the selected task. The binding is read from a file of the user's that any of their programs can
+/// rewrite, and ending one process asks nothing. So an elevated task manager takes from it only the built-in key, a
+/// combination with Ctrl or Alt, or "none": an arrow, a letter or Enter bound there would end tasks while the list
+/// is merely being walked or searched. Anything else falls back to the built-in key.
+pub(super) fn end_task_key(bound: winrust_common::shortcuts::Shortcut, default: winrust_common::shortcuts::Shortcut, elevated: bool) -> winrust_common::shortcuts::Shortcut {
+    use winrust_common::shortcuts::{MOD_ALT, MOD_CONTROL};
+    if !elevated || bound == default || bound.vk == 0 || bound.mods & (MOD_CONTROL | MOD_ALT) != 0 { bound } else { default }
+}
+
 impl App {
     /// `held`: the key repeats because it is held down.
     pub fn on_key(&self, hwnd: HWND, vk: u32, held: bool) {
@@ -24,7 +33,7 @@ impl App {
             return;
         }
         if self.ui.borrow().has_table() && n > 0 {
-            if get(Action::TaskmgrEndTask).matches(mods, vk) {
+            if end_task_key(get(Action::TaskmgrEndTask), Action::TaskmgrEndTask.default(), crate::sys::is_admin()).matches(mods, vk) {
                 if !held {
                     self.do_act(Act::EndTask);
                     self.invalidate();
@@ -277,4 +286,28 @@ impl App {
     }
 
     // ================= кнопки, настройки =================
+}
+
+#[cfg(test)]
+mod tests {
+    use super::end_task_key;
+    use winrust_common::shortcuts::{Action, MOD_ALT, MOD_CONTROL, MOD_SHIFT, NONE, Shortcut};
+
+    #[test]
+    fn an_elevated_task_manager_ends_a_task_only_on_a_deliberate_key() {
+        let default = Action::TaskmgrEndTask.default();
+        let key = |mods, vk| Shortcut { mods, vk };
+        let (down, letter, enter) = (key(0, 0x28), key(0, 'E' as u32), key(MOD_SHIFT, 0x0D));
+        // not elevated: whatever the user chose
+        for bound in [default, down, letter, enter, NONE, key(MOD_CONTROL, 'E' as u32)] {
+            assert_eq!(end_task_key(bound, default, false), bound);
+        }
+        // elevated: a bare key from the user's file falls back to the built-in one
+        for bound in [down, letter, enter] {
+            assert_eq!(end_task_key(bound, default, true), default, "{bound:?}");
+        }
+        for bound in [default, NONE, key(MOD_CONTROL, 'E' as u32), key(MOD_ALT | MOD_SHIFT, 0x2E)] {
+            assert_eq!(end_task_key(bound, default, true), bound, "{bound:?}");
+        }
+    }
 }

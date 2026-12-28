@@ -61,6 +61,8 @@ impl App {
                 }
                 items
             }
+            // without administrator rights nothing here can be switched: the one thing to do is to get them
+            Page::Boost if !self.data.borrow().is_admin => vec![MI::Item(relaunch_label(), Act::RelaunchAdmin)],
             Page::Boost => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用", es: "Habilitar", de: "Aktivieren", fr: "Activer", tr: "Etkinleştir", tw: "啟用", uk: "Увімкнути"), Act::BoostOn), MI::Item(t!("Выключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用", es: "Deshabilitar", de: "Deaktivieren", fr: "Désactiver", tr: "Devre dışı bırak", tw: "停用", uk: "Вимкнути"), Act::BoostOff)],
             _ => vec![],
         }
@@ -76,7 +78,7 @@ impl App {
             MI::Item(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定", uk: "Параметри"), Act::Go(Page::Settings)),
         ]
         .into_iter()
-        .chain((!d.is_admin).then_some([MI::Sep, MI::Item(t!("Перезапустить от имени администратора", "Restart as administrator", ja: "管理者として再起動", pt: "Reiniciar como administrador", zh: "以管理员身份重启", es: "Reiniciar como administrador", de: "Als Administrator neu starten", fr: "Redémarrer en tant qu’administrateur", tr: "Yönetici olarak yeniden başlat", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від імені адміністратора"), Act::RelaunchAdmin)]).into_iter().flatten())
+        .chain((!d.is_admin).then_some([MI::Sep, MI::Item(relaunch_label(), Act::RelaunchAdmin)]).into_iter().flatten())
         .collect()
     }
 
@@ -141,7 +143,7 @@ impl App {
             MI::Sep,
         ]
         .into_iter()
-        .chain((!d.is_admin).then_some(MI::Item(t!("Перезапустить от имени администратора", "Restart as administrator", ja: "管理者として再起動", pt: "Reiniciar como administrador", zh: "以管理员身份重启", es: "Reiniciar como administrador", de: "Als Administrator neu starten", fr: "Redémarrer en tant qu’administrateur", tr: "Yönetici olarak yeniden başlat", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від імені адміністратора"), Act::RelaunchAdmin)))
+        .chain((!d.is_admin).then_some(MI::Item(relaunch_label(), Act::RelaunchAdmin)))
         .chain([MI::Item(t!("Выход", "Exit", ja: "終了", pt: "Sair", zh: "退出", es: "Salir", de: "Beenden", fr: "Quitter", tr: "Çıkış", tw: "結束", uk: "Вихід"), Act::Exit)])
         .collect()
     }
@@ -241,3 +243,8 @@ pub(super) fn priority_rule_menu() -> MI {
     MI::Sub(t!("Всегда использовать приоритет", "Always use priority", ja: "常に使用する優先度", pt: "Sempre usar prioridade", zh: "始终使用优先级", es: "Usar siempre la prioridad", de: "Priorität immer verwenden", fr: "Toujours utiliser la priorité", tr: "Her zaman bu önceliği kullan", tw: "一律使用優先順序", ko: "항상 우선순위 사용", uk: "Завжди використовувати пріоритет"), sys::PRIORITIES.iter().map(|p| MI::Item(p.0, Act::RulePriority(p.1))).collect())
 }
 
+/// "Restart as administrator": the menus, the button of the Speed page and the one in Settings. It always goes
+/// through the UAC prompt (`sys::relaunch_as_admin`).
+pub(crate) fn relaunch_label() -> &'static str {
+    t!("Перезапустить от имени администратора", "Restart as administrator", ja: "管理者として再起動", pt: "Reiniciar como administrador", zh: "以管理员身份重启", es: "Reiniciar como administrador", de: "Als Administrator neu starten", fr: "Redémarrer en tant qu’administrateur", tr: "Yönetici olarak yeniden başlat", tw: "以系統管理員身分重新啟動", uk: "Перезапустити від імені адміністратора")
+}

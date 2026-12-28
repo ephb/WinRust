@@ -97,6 +97,8 @@ fn bring_running_forward(hidden: bool) -> bool {
 fn main() {
     // this program may run elevated: a DLL asked for by bare name comes from System32, not from PATH or the current folder
     winrust_common::secure::system_dlls_only();
+    // and, elevated, nothing from the environment of whoever started it (no other thread exists yet)
+    winrust_common::launch::clean_own_env();
     let args: Vec<String> = winrust_common::launch::args().skip(1).collect();
     // Only as the first argument, like the other commands below: started in place of taskmgr.exe (IFEO) the first
     // argument is that program's path and the rest is whatever its caller passed, which must not be able to make an
@@ -238,6 +240,7 @@ fn main() {
         col_drag: None,
         head_drag: None,
         run: false,
+        run_admin: false,
     };
     let app = Rc::new(App {
         win,

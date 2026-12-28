@@ -74,6 +74,30 @@ pub(crate) fn xml_elevated(xml: &str) -> bool {
     xml.contains("<RunLevel>HighestAvailable</RunLevel>")
 }
 
+/// The text of the first `<tag>` element, with the five XML entities put back.
+fn xml_text(xml: &str, tag: &str) -> Option<String> {
+    let inner = xml.split_once(&format!("<{tag}>"))?.1.split_once(&format!("</{tag}>"))?.0;
+    // `&amp;` last: what it gives must not be read as the start of another entity
+    Some(inner.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
+}
+
+/// The task is the one debloat registers, and it will run: enabled, without the highest rights, for `user` (a SID)
+/// at their logon rights, with exactly one action, and that action is `action` (program, working folder, arguments).
+/// A task of that name which somebody else made, changed or switched off is not it: nothing may be switched off in
+/// its favour.
+pub(crate) fn xml_is_weekly_task(xml: &str, action: &(String, String, String), user: &str) -> bool {
+    let is = |tag: &str, want: &str| xml_text(xml, tag).is_some_and(|have| have.trim().eq_ignore_ascii_case(want));
+    xml_enabled(xml) == Some(true)
+        && !xml_elevated(xml)
+        && xml.matches("<Exec>").count() == 1
+        && !["<ComHandler", "<SendEmail", "<ShowMessage"].iter().any(|other| xml.contains(other))
+        && is("Command", &action.0)
+        && is("WorkingDirectory", &action.1)
+        && xml_text(xml, "Arguments").is_some_and(|have| have.trim() == action.2)
+        && !user.is_empty()
+        && is("UserId", user)
+}
+
 /// winget (the App Installer package) is installed for this account. Asked of the package list, not looked up along
 /// PATH; the script takes nothing from outside.
 pub(crate) fn has_winget() -> bool {

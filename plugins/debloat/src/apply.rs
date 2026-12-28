@@ -2,7 +2,7 @@ use crate::catalog::{BLOCK, Group, HOSTS_BEGIN, UPD_TASKS, WINGET_TASK, regs, se
 use crate::journal::{self, Log};
 use crate::probe::{
     Val, defender_exclusions, defender_paths, has_winget, hosts_block, hosts_path,
-    read_hosts, reg_set, reg_val, start_mode, task_enabled, task_xml, tasks, write_hosts, xml_elevated,
+    read_hosts, reg_set, reg_val, start_mode, task_enabled, task_xml, tasks, write_hosts, xml_elevated, xml_is_weekly_task,
 };
 use crate::tools::{ps_with, run};
 use std::io;
@@ -153,10 +153,20 @@ pub(crate) fn winget_task_action(system32: &str) -> (String, String, String) {
     (format!(r"{system32}\conhost.exe"), system32.to_string(), format!(r#"--headless "{system32}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "{UPGRADE}""#))
 }
 
-/// As the signed-in user (winget is a per-user app); the system folder is the one Windows reports.
+/// The account the weekly task is for: the signed-in user (winget is a per-user app), or the account this runs as.
+fn winget_task_user() -> String {
+    reg::target_user_sid().or_else(winrust_common::secure::user_sid).unwrap_or_default()
+}
+
+/// The weekly task is there as debloat registers it (see `xml_is_weekly_task`).
+fn winget_task_in_place() -> bool {
+    task_xml(WINGET_TASK).is_some_and(|xml| xml_is_weekly_task(&xml, &winget_task_action(&launch::system32_dir()), &winget_task_user()))
+}
+
+/// As the signed-in user; the system folder is the one Windows reports.
 fn register_winget_task() -> bool {
     let (exe, dir, args) = winget_task_action(&launch::system32_dir());
-    let user = reg::target_user_sid().unwrap_or_default();
+    let user = winget_task_user();
     ps_with(REGISTER, &[("WINRUST_TASK_EXE", &exe), ("WINRUST_TASK_DIR", &dir), ("WINRUST_TASK_ARGS", &args), ("WINRUST_TASK_USER", &user)]).0
 }
 
@@ -168,8 +178,9 @@ fn demote_winget_task() -> bool {
 
 fn apply_updaters(log: &mut Log) -> Result<u32, String> {
     can_replace_updaters(has_winget())?;
-    // our task first: without it the apps' own updaters have to stay on
-    if task_enabled(WINGET_TASK).is_some() {
+    // our task first: without it the apps' own updaters have to stay on. A task of that name that is switched off,
+    // or that is not what is registered here, does not count: it is registered again (and undo then removes it)
+    if winget_task_in_place() {
         println!("{}", tf!("пропуск {WINGET_TASK}: уже есть", "skip   {WINGET_TASK}: already there", ja: "スキップ {WINGET_TASK}: すでにあります", pt: "ignorar {WINGET_TASK}: já existe", zh: "跳过   {WINGET_TASK}：已存在", es: "omite  {WINGET_TASK}: ya existe", de: "überspr. {WINGET_TASK}: bereits vorhanden", fr: "ignoré   {WINGET_TASK} : déjà présent", tr: "atla   {WINGET_TASK}: zaten var", tw: "略過   {WINGET_TASK}：已存在", uk: "пропуск {WINGET_TASK}: уже є"));
     } else {
         let ok = log.record(&format!("newtask|{WINGET_TASK}"), register_winget_task)?;
@@ -281,6 +292,33 @@ mod tests {
         }
         assert!(xml_elevated("<Principal id=\"Author\"><RunLevel>HighestAvailable</RunLevel></Principal>"));
         assert!(!xml_elevated("<Principal id=\"Author\"><RunLevel>LeastPrivilege</RunLevel></Principal>") && !xml_elevated("<Principal id=\"Author\"></Principal>"));
+    }
+
+    #[test]
+    fn only_the_task_registered_here_stands_in_for_the_vendor_updaters() {
+        let action = winget_task_action(r"C:\Windows\System32");
+        let sid = "S-1-5-21-1-2-3-1001";
+        // as the task scheduler writes it out: entities for the quotes and the ampersand of the command
+        let task = |enabled: &str, level: &str, user: &str, command: &str, arguments: &str| format!(
+            "<Task><Principals><Principal id=\"Author\"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>{level}</RunLevel></Principal></Principals>\
+             <Settings><Enabled>{enabled}</Enabled></Settings>\
+             <Actions Context=\"Author\"><Exec><Command>{command}</Command><Arguments>{arguments}</Arguments><WorkingDirectory>C:\\Windows\\System32</WorkingDirectory></Exec></Actions></Task>");
+        let escaped = action.2.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+        assert!(escaped.contains("&amp;") && escaped.contains("&quot;"));
+        let ours = task("true", "LeastPrivilege", sid, &action.0, &escaped);
+        assert!(xml_is_weekly_task(&ours, &action, sid));
+        assert!(xml_is_weekly_task(&ours.replace(&action.0, &action.0.to_uppercase()), &action, sid), "a path in another case");
+        // the quotes written out plainly, as some versions do
+        assert!(xml_is_weekly_task(&task("true", "LeastPrivilege", sid, &action.0, &action.2.replace('&', "&amp;")), &action, sid));
+        // switched off, elevated, another account's, another program, other arguments, a second action: not ours
+        assert!(!xml_is_weekly_task(&task("false", "LeastPrivilege", sid, &action.0, &escaped), &action, sid));
+        assert!(!xml_is_weekly_task(&task("true", "HighestAvailable", sid, &action.0, &escaped), &action, sid));
+        assert!(!xml_is_weekly_task(&task("true", "LeastPrivilege", "S-1-5-21-1-2-3-1002", &action.0, &escaped), &action, sid));
+        assert!(!xml_is_weekly_task(&ours, &action, ""));
+        assert!(!xml_is_weekly_task(&task("true", "LeastPrivilege", sid, r"C:\Users\x\conhost.exe", &escaped), &action, sid));
+        assert!(!xml_is_weekly_task(&task("true", "LeastPrivilege", sid, &action.0, "--headless cmd /c rem"), &action, sid));
+        assert!(!xml_is_weekly_task(&ours.replace("</Exec>", "</Exec><Exec><Command>x.exe</Command></Exec>"), &action, sid));
+        assert!(!xml_is_weekly_task("", &action, sid));
     }
 
     #[test]

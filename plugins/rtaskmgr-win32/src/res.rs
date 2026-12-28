@@ -24,6 +24,9 @@ pub struct ResCache {
     pub generic_icon: isize,
 }
 
+/// The languages of a version resource that are tried for its texts.
+const MAX_LANGS: usize = 16;
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -35,9 +38,23 @@ unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {
     if ok == 0 || p.is_null() || len == 0 {
         return None;
     }
-    let s = unsafe { std::slice::from_raw_parts(p as *const u16, len as usize) };
-    let s = String::from_utf16_lossy(s).trim_end_matches('\0').trim().to_string();
+    let units = unsafe { units_at(buf, p as *const u16, len as usize) };
+    let s = String::from_utf16_lossy(&units[..units.iter().position(|&c| c == 0).unwrap_or(units.len())]).trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+/// How many UTF-16 units can be read at address `at` without leaving the block of `len` bytes at `start`: 0 for an
+/// address outside it.
+fn units_inside(start: usize, len: usize, at: usize) -> usize {
+    if at < start || at - start >= len { 0 } else { (len - (at - start)) / 2 }
+}
+
+/// The `claimed` units at `p`, as far as they lie inside `buf`. The pointer and the length come from VerQueryValueW,
+/// and the length is a field of the file's version resource: its author's claim. Nothing is read past the block the
+/// resource was loaded into, and the pointer may be unaligned.
+unsafe fn units_at(buf: &[u8], p: *const u16, claimed: usize) -> Vec<u16> {
+    let n = claimed.min(units_inside(buf.as_ptr() as usize, buf.len(), p as usize));
+    (0..n).map(|i| unsafe { std::ptr::read_unaligned(p.add(i)) }).collect()
 }
 
 fn load(path: &str) -> Res {
@@ -58,7 +75,8 @@ fn load(path: &str) -> Res {
                 let q = wide(r"\VarFileInfo\Translation");
                 let mut langs: Vec<String> = vec![];
                 if VerQueryValueW(buf.as_ptr() as *const _, q.as_ptr(), &mut p, &mut len) != 0 && len >= 4 {
-                    let pairs = std::slice::from_raw_parts(p as *const u16, (len / 2) as usize);
+                    // a few languages at most: a resource that claims thousands is not believed for the rest
+                    let pairs = units_at(&buf, p as *const u16, ((len / 2) as usize).min(2 * MAX_LANGS));
                     for c in pairs.as_chunks::<2>().0 {
                         langs.push(format!("{:04x}{:04x}", c[0], c[1]));
                     }
@@ -134,6 +152,27 @@ mod tests {
         assert!(!r.desc.is_empty(), "описание файла должно читаться");
         assert!(r.company.to_lowercase().contains("microsoft"));
         assert_ne!(r.icon, 0, "иконка должна извлекаться");
+    }
+
+    #[test]
+    fn a_version_text_is_read_inside_its_block_only() {
+        assert_eq!(units_inside(1000, 100, 1000), 50);
+        assert_eq!(units_inside(1000, 100, 1090), 5);
+        assert_eq!(units_inside(1000, 100, 1099), 0);
+        assert_eq!(units_inside(1000, 100, 1100), 0);
+        assert_eq!(units_inside(1000, 100, 999), 0);
+        assert_eq!(units_inside(usize::MAX - 99, 100, usize::MAX - 1), 1); // at the very top of memory: no overflow
+        // a length that claims more than the block holds is cut to the block; a pointer outside it gives nothing
+        let buf: Vec<u8> = [b'a' as u16, b'b' as u16, b'c' as u16].iter().flat_map(|u| u.to_le_bytes()).collect();
+        let p = buf.as_ptr() as *const u16;
+        unsafe {
+            assert_eq!(units_at(&buf, p, 2), [97, 98]);
+            assert_eq!(units_at(&buf, p, 60_000), [97, 98, 99]);
+            assert_eq!(units_at(&buf, p.add(2), 60_000), [99]);
+            assert_eq!(units_at(&buf, buf.as_ptr().add(1) as *const u16, 60_000).len(), 2, "unaligned, and the odd byte at the end is left");
+            assert!(units_at(&buf, p.add(3), 1).is_empty());
+            assert!(units_at(&buf, p.wrapping_sub(1), 4).is_empty());
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Startup tasks of Store (packaged) apps: Teams, Spotify, Phone Link. They are in no Run key: the package manifest declares
 //! them (`windows.startupTask`) and Windows keeps whether each one is on under the user's `SystemAppData` key.
 use super::{APP, Item, sources::xml_unescape};
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, sync::Mutex};
 use winrust_common::reg;
 
 const STATES: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
@@ -115,7 +115,9 @@ pub(super) fn apps() -> Vec<(String, Item)> {
         let Some((_, full)) = installed.pop() else { continue };
         let key = format!(r"{PACKAGES}\{full}");
         let Some(root) = reg::get_text(&key, "PackageRootFolder") else { continue };
-        let Ok(xml) = std::fs::read(Path::new(&root).join("AppxManifest.xml")) else { continue };
+        // the folder is named in the user's own registry: only a real, small file on a local drive is read
+        let Some(xml) = super::manifest::read(&root) else { continue };
+        let root = root.trim_end_matches('\\').to_string();
         let package = reg::get_text(&key, "DisplayName").unwrap_or_default();
         // Windows keeps the state of tasks that a newer version no longer has: only the declared ones start
         for d in declared(&String::from_utf8_lossy(&xml), &root) {
@@ -126,8 +128,13 @@ pub(super) fn apps() -> Vec<(String, Item)> {
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
+    *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = out.iter().map(|(key, item)| (item.key(), key.clone())).collect();
     out
 }
+
+/// (key of the item, registry key of its state) as the last listing found them. `set` looks an entry up here instead
+/// of reading every package manifest again: it runs on the window's thread, the listing on a background one.
+static LISTED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 fn is_on(state: u32) -> bool {
     matches!(state, ON | ON_BY_POLICY)
@@ -143,7 +150,8 @@ fn changed(state: u32, on: bool) -> Result<u32, u32> {
 
 pub(super) fn set(it: &Item, on: bool) -> Result<(), u32> {
     const GONE: u32 = 2; // ERROR_FILE_NOT_FOUND: removed or updated since the list was read
-    let (key, _) = apps().into_iter().find(|a| a.1.key() == it.key()).ok_or(GONE)?;
+    let wanted = it.key();
+    let key = LISTED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|l| l.0 == wanted).map(|l| l.1.clone()).ok_or(GONE)?;
     let state = changed(reg::get_dword(&key, "State").ok_or(GONE)?, on)?;
     if reg::set_dword(&key, "State", state) { Ok(()) } else { Err(5) }
 }

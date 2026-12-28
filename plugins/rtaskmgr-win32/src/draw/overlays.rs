@@ -40,17 +40,22 @@ impl App {
                         g.text_center(sr, s, Font::Small, if on { if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) } } else if fixed { th.dim } else { th.text });
                     }
                 }
+                // not without administrator rights: the control's slot says so and holds the button that asks for
+                // them (UAC), in the same place and size whatever the language
+                SettingId::Etw if !d.is_admin => {
+                    g.text_right(R::new(ctl.l, r.t + g.px(8.0), ctl.r, r.t + g.px(30.0)), t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限", es: "se necesita administrador", de: "Administrator erforderlich", fr: "droits d’administrateur requis", tr: "yönetici izni gerekiyor", tw: "需要系統管理員權限", uk: "потрібен адміністратор"), Font::Small, th.dim);
+                    let b = R::new(ctl.l, r.t + g.px(34.0), ctl.r, r.b - g.px(8.0));
+                    let hov = matches!(ui.hit, Hit::Setting(i) if lay.setting_cards.get(i).is_some_and(|c| c.1 == SettingId::Etw));
+                    g.round(b, g.px(4.0), Some(if hov { th.hover } else { th.bg }), Some(th.border));
+                    g.text_center(R::new(b.l + g.px(6.0), b.t, b.r - g.px(6.0), b.b), crate::app::relaunch_label(), Font::Small, th.text);
+                }
                 _ => {
                     let on = setting_on(*id, d);
-                    let enabled = !(*id == SettingId::Etw && !d.is_admin);
                     let t = R::new(ctl.r - g.px(44.0), r.t + r.h() / 2 - g.px(10.0), ctl.r, r.t + r.h() / 2 + g.px(10.0));
                     g.round(t, g.px(10.0), Some(if on { th.accent } else { th.bg }), Some(if on { th.accent } else { th.dim }));
                     let kn = g.px(7.0);
                     let cx = if on { t.r - g.px(11.0) } else { t.l + g.px(11.0) };
                     g.round(R::new(cx - kn, t.t + g.px(10.0) - kn, cx + kn, t.t + g.px(10.0) + kn), kn, Some(if on { if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) } } else { th.dim }), None);
-                    if !enabled {
-                        g.text_right(R::new(ctl.l, r.t, t.l - g.px(10.0), r.b), t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限", es: "se necesita administrador", de: "Administrator erforderlich", fr: "droits d’administrateur requis", tr: "yönetici izni gerekiyor", tw: "需要系統管理員權限", uk: "потрібен адміністратор"), Font::Small, th.dim);
-                    }
                 }
             }
         }
@@ -80,6 +85,17 @@ impl App {
             (lay.run_cancel, t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消", es: "Cancelar", de: "Abbrechen", fr: "Annuler", tr: "İptal", tw: "取消", uk: "Скасувати"), Hit::RunCancel, false),
             (lay.run_browse, t!("Обзор…", "Browse…", ja: "参照…", pt: "Procurar…", zh: "浏览…", es: "Examinar…", tw: "瀏覽…", uk: "Огляд…", fr: "Parcourir…", de: "Durchsuchen…", tr: "Gözat…"), Hit::RunBrowse, false),
         ];
+        if lay.run_admin.w() > 0 {
+            // as Windows' own dialog offers it; without the tick the program gets the session user's rights
+            let a = lay.run_admin;
+            let side = g.px(16.0);
+            let bx = R::new(a.l, a.t + (a.h() - side) / 2, a.l + side, a.t + (a.h() - side) / 2 + side);
+            g.round(bx, g.px(3.0), Some(if ui.run_admin { th.accent } else { th.bg }), Some(if ui.run_admin { th.accent } else if ui.hit == Hit::RunAdmin { th.text } else { th.dim }));
+            if ui.run_admin {
+                g.glyph(bx, '\u{E73E}', if th.dark { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, true);
+            }
+            g.text(R::new(bx.r + g.px(8.0), a.t, a.r, a.b), t!("С правами администратора", "With administrator rights", ja: "管理者権限で実行", pt: "Com direitos de administrador", zh: "以管理员权限运行", es: "Con permisos de administrador", de: "Mit Administratorrechten", fr: "Avec les droits d’administrateur", tr: "Yönetici haklarıyla", tw: "以系統管理員權限執行", uk: "З правами адміністратора"), Font::Small, th.text);
+        }
         for (r, label, hit, primary) in buttons {
             let hov = ui.hit == hit;
             if primary {

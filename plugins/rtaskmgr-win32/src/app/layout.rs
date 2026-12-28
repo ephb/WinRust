@@ -36,6 +36,10 @@ impl App {
         // like Windows' own: with Explorer selected on "Processes" the button restarts it instead of taking the desktop away
         let restart = ui.page == Page::Processes && ui.sel.as_ref().and_then(|k| ui.rows.iter().find(|r| &r.key == k)).is_some_and(crate::restart::offered);
         let mut all = page_buttons(ui.page);
+        if ui.page == Page::Boost && !d.is_admin {
+            // nothing on this page can be switched without administrator rights: the one button asks for them (UAC)
+            all = vec![(Btn::Admin, relaunch_label(), '\u{E7EF}')];
+        }
         if let Some(b) = all.iter_mut().find(|b| restart && b.0 == Btn::EndTask) {
             *b = (Btn::Restart, crate::restart::label(), '\u{E72C}');
         }
@@ -83,6 +87,7 @@ impl App {
             run_ok: R::new(0, 0, 0, 0),
             run_cancel: R::new(0, 0, 0, 0),
             run_browse: R::new(0, 0, 0, 0),
+            run_admin: R::new(0, 0, 0, 0),
         };
         if ui.has_table() {
             let cols = columns(ui.page);
@@ -142,6 +147,10 @@ impl App {
             lay.run_browse = R::new(x + w - px(24.0) - bw, bt, x + w - px(24.0), bb);
             lay.run_cancel = R::new(lay.run_browse.l - px(12.0) - bw, bt, lay.run_browse.l - px(12.0), bb);
             lay.run_ok = R::new(lay.run_cancel.l - px(12.0) - bw, bt, lay.run_cancel.l - px(12.0), bb);
+            // a fixed slot left of the buttons; its text is cut to fit
+            if d.is_admin {
+                lay.run_admin = R::new(x + px(24.0), bt, (lay.run_ok.l - px(12.0)).max(x + px(24.0)), bb);
+            }
         }
         lay
     }
