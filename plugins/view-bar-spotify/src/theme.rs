@@ -11,7 +11,7 @@ pub struct Theme { pub bg: Rgb, pub line: Rgb, pub hover: Rgb, pub accent: Rgb, 
 const NAMES: [&str; 6] = ["bg", "line", "hover", "accent", "text", "dim"];
 
 // paleta de cada estilo do WinRust: bg, line, hover, accent, text, dim
-const PALETTES: [(&str, [u32; 6]); 12] = [
+const PALETTES: [(&str, [u32; 6]); 14] = [
     ("normal", [0x161618, 0x2E2E32, 0x242428, 0x0A84FF, 0xF5F5F7, 0x8E8E93]),
     ("terminal", [0x080B09, 0x1E3023, 0x101C14, 0x4ADE80, 0xCCE8D4, 0x62846C]),
     ("dock", [0x111219, 0x282A38, 0x1D1F2A, 0x7C86FF, 0xF0F1F6, 0x8A8EA0]),
@@ -22,6 +22,8 @@ const PALETTES: [(&str, [u32; 6]); 12] = [
     ("win7", [0x263E5C, 0x5C7A9E, 0x3A5A80, 0x70C8FF, 0xFFFFFF, 0xB8C9DE]),
     ("win11-light", [0xF3F3F3, 0xE5E5E5, 0xEAEAEA, 0x0067C0, 0x1A1A1A, 0x616161]),
     ("win11-dark", [0x202020, 0x3B3B3B, 0x2A2A2A, 0x60CDFF, 0xFFFFFF, 0x9D9D9D]),
+    ("win10-light", [0xF0F0F0, 0xCCCCCC, 0xE5E5E5, 0x0078D7, 0x000000, 0x606060]),
+    ("win10-dark", [0x1F1F1F, 0x3F3F3F, 0x333333, 0x268CDD, 0xFFFFFF, 0xA6A6A6]),
     ("oxid", [0x1E1E20, 0x3E3E42, 0x323236, 0x0A84FF, 0xF2F2F7, 0x98989E]),
     ("oxid-light", [0xECEEF2, 0xCCCED4, 0xE0E2E7, 0x007AFF, 0x1C1C1E, 0x62646C]),
 ];
@@ -80,12 +82,23 @@ fn oxid_light() -> bool {
     }
 }
 
+/// A cor de destaque do Windows, um pouco mais clara no escuro.
+fn win10_accent(dark: bool) -> Rgb {
+    let (mut v, mut n) = (0u32, 4u32);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) };
+    let c = if r.is_ok() { Rgb(v as u8, (v >> 8) as u8, (v >> 16) as u8) } else { rgb(0x0078D7) }; // 0xAABBGGRR
+    if dark { mix(c, Rgb(255, 255, 255), 0.15) } else { c }
+}
+
 pub fn load() -> Theme {
     let (style, colors) = current();
     let mut style = style.trim().to_lowercase();
     if style == "macos" { style = "oxid".into() }
     if palette(&style).is_none() { style = "normal".into() }
-    let square = style == "win98" || match read("corners.txt").as_str() { "round" => false, "square" => true, _ => style == "terminal" };
+    // a barra do Windows 10 claro segue o modo do sistema, escuro por padrao
+    if style == "win10-light" && !light(w!("SystemUsesLightTheme"), false) { style = "win10-dark".into() }
+    let win10 = style.starts_with("win10-");
+    let square = style == "win98" || match read("corners.txt").as_str() { "round" => false, "square" => true, _ => style == "terminal" || win10 };
     let p = palette(if style == "oxid" && oxid_light() { "oxid-light" } else { &style }).unwrap();
     let mut own = [None; 6];
     for (k, v) in colors.split(['\n', ';']).filter_map(|s| s.split_once('=')) {
@@ -96,7 +109,7 @@ pub fn load() -> Theme {
     let pick = |i: usize, t| own[i].unwrap_or(if derive { mix(bg, text, t) } else { p[i] });
     let custom = read("ui-font.txt");
     let mut fonts: Vec<String> = match style.as_str() { "terminal" => vec!["Consolas".into()], "win98" => vec!["Tahoma".into()], _ => custom.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
-    if style != "terminal" && style != "win98" { fonts.push("Segoe UI Variable Text".into()) }
+    if style != "terminal" && style != "win98" && !win10 { fonts.push("Segoe UI Variable Text".into()) }
     fonts.push("Segoe UI".into());
-    Theme { bg, line: pick(1, 0.12), hover: pick(2, 0.07), accent: own[3].unwrap_or(p[3]), text, dim: pick(5, 0.55), square, fonts }
+    Theme { bg, line: pick(1, 0.12), hover: pick(2, 0.07), accent: own[3].unwrap_or(if win10 { win10_accent(style == "win10-dark") } else { p[3] }), text, dim: pick(5, 0.55), square, fonts }
 }
