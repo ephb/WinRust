@@ -156,8 +156,13 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
     drop_update_task(); // an older install's hourly SYSTEM updater must not replace files while this one works, or outlive a failure
     WARN.lock().unwrap().clear();
+    let first = !PLUGINS.iter().any(|p| (p.installed)()); // nothing of ours is here yet: a first choice of style, not a change
     // the folder the programs share their settings in: an administrators' folder before any of them reads from it
     soft(r"%ProgramData%\WinRust", winrust_common::style::harden_data_dir().map_err(|e| e.to_string()));
+    if first {
+        // Windows 10 starts in its own look; a style somebody chose before is never written over
+        soft("style.txt", winrust_common::style::start_fresh().map_err(|e| e.to_string()));
+    }
     // one per run is enough: Windows keeps at most one a day, and each try starts PowerShell
     static POINT: AtomicBool = AtomicBool::new(false);
     if !POINT.swap(true, Relaxed) {
