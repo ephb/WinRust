@@ -578,6 +578,9 @@ pub fn text(l: Lang, en: &str) -> Option<&'static str> {
             "Notepad, Calculator, regedit, Event Viewer, Device Manager, Disk Management and Windows Media Player will be REPLACED by the WinRust ones (through the registry, system files stay). Uninstalling wintools brings them back." => "記事本、小算盤、登錄編輯程式、事件檢視器、裝置管理員、磁碟管理與 Windows Media Player 將被取代為 WinRust 版本（透過登錄檔重新導向，系統檔案保持不動）。解除安裝 wintools 即可還原。",
             "Turn off the junk" => "停用多餘功能",
             "Remove apps" => "移除預載程式",
+            "Spotify widget" => "Spotify 小工具",
+            "View Bar Spotify: a now-playing widget for the WinRust taskbar, with controls, progress, volume and album art. A third-party program (by jefimdev). Installed only when you pick it, not together with the taskbar." => "View Bar Spotify：WinRust 工作列的「正在播放」小工具，提供播放控制、進度、音量與專輯封面。第三方程式（作者 jefimdev）。只有在您選取時才會安裝，不會隨工作列一併安裝。",
+            "A third-party program is installed into your profile (%LOCALAPPDATA%\\WinRust\\spotify-widget) and started right away. With it come a WinRust search mod that starts it at every sign-in and the 'viewbar' command. The widget controls the Spotify window, takes global hotkeys and may go online. Uninstalling the component removes all of it." => "第三方程式會安裝到您的設定檔（%LOCALAPPDATA%\\WinRust\\spotify-widget）並立即啟動。同時安裝的還有：每次登入時啟動它的 WinRust 搜尋模組，以及「viewbar」命令。此小工具會控制 Spotify 視窗、佔用全域快速鍵，並可能連線到網路。解除安裝此元件會移除上述所有項目。",
             // Search built-ins (plugins/rust-search/src/run.rs)
             "Windows Update" => "Windows 更新",
             // Start menu side links (common/src/style.rs: START_LINKS)
