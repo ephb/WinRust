@@ -70,7 +70,8 @@ fn service_error(name: &str) -> ServiceError {
 }
 
 fn run_sc(command: &str, name: &str) -> Result<(), ServiceError> {
-    let o = Command::new(winrust_common::launch::system_program("sc.exe"))
+    let mut sc = Command::new(winrust_common::launch::system_program("sc.exe"));
+    let o = winrust_common::launch::clean_env(&mut sc)
         .args([command, name])
         .creation_flags(0x0800_0000)
         .output()

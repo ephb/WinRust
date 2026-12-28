@@ -14,6 +14,14 @@ impl App {
             Hit::RunOk => self.run_command(),
             Hit::RunCancel => self.close_run_dialog(),
             Hit::RunBrowse => self.browse_file(),
+            Hit::RunAdmin => {
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.run_admin = !ui.run_admin;
+                }
+                self.invalidate();
+                self.run_input.set_focus();
+            }
             Hit::RunPanel => self.run_input.set_focus(), // клик по панели не должен отбирать ввод у поля
             Hit::NavToggle => {
                 let mut ui = self.ui.borrow_mut();
@@ -197,6 +205,7 @@ impl App {
             Btn::RuleDelete => self.do_act(Act::RuleDelete),
             Btn::BoostOn => self.do_act(Act::BoostOn),
             Btn::BoostOff => self.do_act(Act::BoostOff),
+            Btn::Admin => self.do_act(Act::RelaunchAdmin),
             Btn::More => {
                 let items = self.more_menu();
                 let r = self.ui.borrow().lay.as_ref().and_then(|l| l.buttons.iter().find(|x| x.1 == Btn::More).map(|x| x.0));
@@ -219,6 +228,8 @@ impl App {
             }
             SettingId::Tray => self.do_act(Act::ToggleTray),
             SettingId::Autostart => self.do_act(Act::ToggleAutostart),
+            // without administrator rights the control of this card is the "Restart as administrator" button
+            SettingId::Etw if !self.data.borrow().is_admin && x >= r.r - (200.0 * self.scale) as i32 => self.do_act(Act::RelaunchAdmin),
             SettingId::Etw => self.do_act(Act::ToggleEtw),
             SettingId::GpuTemp => self.do_act(Act::ToggleGpuTemp),
             SettingId::AskEnd => self.do_act(Act::ToggleAskEnd),

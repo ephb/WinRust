@@ -9,6 +9,7 @@ use winapi::um::{
 use winrust_common::{reg, startup::{self, Scope}};
 
 mod apps;
+mod manifest;
 mod boot_log;
 mod sources;
 

@@ -12,8 +12,8 @@ pub(crate) const FILE: &str = "removed.txt";
 
 /// The log folder, made safe; an error when it cannot be (no administrator rights, or it would not stay ours).
 pub(crate) fn open() -> io::Result<Dir> {
-    // not the known-folder call: that one follows the SystemDrive variable of whoever started this process
-    let parent = crate::tools::program_data()?;
+    // from the machine's registry and the real Windows folder, not from the environment of whoever started this
+    let parent = std::path::PathBuf::from(winrust_common::launch::program_data_dir());
     let folder = MachineDir { parent: &parent, name: FOLDER, users_read: true, user_writable: &[] };
     folder.harden()?;
     if !folder.trusted() {

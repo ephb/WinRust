@@ -78,10 +78,12 @@ pub(crate) fn drop_update_task() {
         return;
     }
     let _ = crate::task::stop(UPDATE_TASK);
-    match crate::task::delete(UPDATE_TASK) {
-        Ok(()) => log("the hourly update task of an older install was removed"),
-        // no such task is the usual answer; one that is still there is reported
-        Err(e) if crate::task::runs_highest(UPDATE_TASK).is_some() => soft(UPDATE_TASK, Err(e)),
+    match crate::task::remove(UPDATE_TASK) {
+        Ok(true) => log("the hourly update task of an older install was removed"),
+        Ok(false) => {} // no such task: the usual answer
+        // still there, or Task Scheduler could not be asked: either way nobody knows the task is gone
+        // (said once: this runs before and after every install)
+        Err(e) if !WARN.lock().unwrap().iter().any(|w| w.starts_with(UPDATE_TASK)) => soft(UPDATE_TASK, Err(e)),
         Err(_) => {}
     }
 }
@@ -98,7 +100,7 @@ pub(crate) fn updater_settle() {
     if !i18n::install::UPDATES_ENABLED {
         drop_update_task();
         // the stand-alone updater window and its Start menu entry have nothing to offer either (both under admin-only folders)
-        let _ = fs::remove_file(start_lnk("WinRust Updater"));
+        remove_start_lnk("WinRust Updater");
         let _ = fs::remove_file(i18n::install::updater_exe());
     }
 }

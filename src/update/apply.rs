@@ -38,7 +38,7 @@ pub(super) fn sync_arp_version(version: &str) {
 }
 
 pub(super) fn run_self_apply() -> Result<String, String> {
-    let o = Command::new(self_exe()).args(["autoupdate", "apply"]).creation_flags(0x0800_0000).output().map_err(|e| format!("autoupdate apply: {e}"))?;
+    let o = elevated_command(&self_exe()).args(["autoupdate", "apply"]).output().map_err(|e| format!("autoupdate apply: {e}"))?;
     let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
     let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
     if o.status.success() {
@@ -47,7 +47,7 @@ pub(super) fn run_self_apply() -> Result<String, String> {
     // Older releases (such as v0.8.7) do not have `autoupdate apply` yet: fall back to `autoupdate`,
     // which runs `from_self()` once `UpdateLock` has been released.
     if o.status.code() == Some(2) || out.contains("usage:") || err.contains("usage:") {
-        let fb = Command::new(self_exe()).arg("autoupdate").creation_flags(0x0800_0000).output().map_err(|e| format!("autoupdate fallback: {e}"))?;
+        let fb = elevated_command(&self_exe()).arg("autoupdate").output().map_err(|e| format!("autoupdate fallback: {e}"))?;
         let fb_out = String::from_utf8_lossy(&fb.stdout).trim().to_string();
         let fb_err = String::from_utf8_lossy(&fb.stderr).trim().to_string();
         return if fb.status.success() {

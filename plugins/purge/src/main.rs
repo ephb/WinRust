@@ -11,10 +11,11 @@
 // The log folder, %ProgramData%\winrust-purge, is one only administrators can change (log.rs). A package name never
 // becomes part of a command: PowerShell reads it from a variable.
 mod log;
+mod remove;
 mod tools;
 
 use std::{fs, io::Write, path::PathBuf};
-use tools::{ps, ps_with, run, run_raw};
+use tools::{ps, run, run_raw};
 use winrust_common::{t, tf, tweaks::TELEMETRY_TASKS};
 
 /// Apps to remove: exact package names (case-insensitive), or publisher prefixes ending with '.' ("Disney.", "AmazonVideo.", "king.com.").
@@ -62,11 +63,6 @@ enum Item {
     Appx { full: String, name: String },
     Prov { pkg: String, name: String },
 }
-
-/// The variable the removal scripts read the package from.
-const VAR_PACKAGE: &str = "WINRUST_PACKAGE";
-const REMOVE_APPX: &str = "Remove-AppxPackage -Package $env:WINRUST_PACKAGE -AllUsers -ErrorAction Stop";
-const REMOVE_PROV: &str = "Remove-AppxProvisionedPackage -Online -PackageName $env:WINRUST_PACKAGE -ErrorAction Stop";
 
 /// A package name or full name as Windows forms them: ASCII letters, digits and `. - _ ~`. Anything else is not a
 /// package this program knows how to name, and is left alone.
@@ -137,7 +133,7 @@ fn edge_setup() -> Option<PathBuf> {
 }
 
 fn log_dir() -> PathBuf {
-    tools::program_data().unwrap_or_default().join(log::FOLDER)
+    PathBuf::from(winrust_common::launch::program_data_dir()).join(log::FOLDER)
 }
 
 fn plan(od: bool, edge: bool) {
@@ -165,34 +161,67 @@ fn plan(od: bool, edge: bool) {
     }
 }
 
+/// The result of a step that gives no reason of its own.
+fn plain(ok: bool) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(String::new()) }
+}
+
+/// The left-margin markers of an apply line.
+fn removed_mark() -> &'static str {
+    t!("удалено", "removed", ja: "削除しました", pt: "removido", zh: "已移除", es: "quitado", de: "entfernt", fr: "supprimé", tr: "kaldırıldı", tw: "已移除", uk: "видалено")
+}
+
+fn failed_mark() -> &'static str {
+    t!("ОШИБКА ", "FAILED ", ja: "失敗   ", pt: "FALHOU ", zh: "失败   ", es: "FALLÓ", de: "FEHLER ", fr: "ÉCHEC ", tr: "BAŞARISIZ ", tw: "失敗   ", uk: "ПОМИЛКА ")
+}
+
+/// The closing line of a run with failures. Missing administrator rights are named only when they are missing: an
+/// elevated run that fails has another reason, printed with each item.
+fn failed_summary(failed: u32, elevated: bool) -> String {
+    if elevated {
+        tf!("не удалось выполнить: {} (причина указана у каждой записи)", "{} item(s) failed (the reason is next to each)", ja: "{} 件失敗しました (理由は各項目に表示)", pt: "{} item(ns) falharam (o motivo está ao lado de cada um)", zh: "{} 项失败（原因见各项）", es: "fallaron {} elemento(s) (el motivo está junto a cada uno)", de: "{} Element(e) fehlgeschlagen (der Grund steht beim jeweiligen Eintrag)", fr: "{} élément(s) en échec (la raison figure à côté de chacun)", tr: "{} öğe başarısız (nedeni her öğenin yanında)", tw: "{} 個項目失敗（原因見各項目）", uk: "не вдалося виконати: {} (причину вказано біля кожного запису)", failed)
+    } else {
+        tf!("не удалось выполнить: {} (нужны права администратора)", "{} item(s) failed (run as administrator)", ja: "{} 件失敗しました (管理者として実行してください)", pt: "{} item(ns) falharam (execute como administrador)", zh: "{} 项失败（请以管理员身份运行）", es: "fallaron {} elemento(s) (ejecuta como administrador)", de: "{} Element(e) fehlgeschlagen (als Administrator ausführen)", fr: "{} élément(s) en échec (exécutez en tant qu’administrateur)", tr: "{} öğe başarısız (yönetici olarak aç)", tw: "{} 個項目失敗（請以系統管理員身分執行）", uk: "не вдалося виконати: {} (потрібні права адміністратора)", failed)
+    }
+}
+
 fn apply(od: bool, edge: bool) -> Result<(), String> {
     let dir = log_dir();
     // made or repaired before anything is removed: without a log folder that is the administrators' own nothing happens
     let log = log::open().map_err(|e| tf!("{0}: {1} (нужны права администратора)", "{0}: {1} (run as admin)", ja: "{0}: {1} (管理者として実行してください)", pt: "{0}: {1} (execute como admin)", zh: "{0}: {1}（请以管理员身份运行）", es: "{0}: {1} (ejecuta como administrador)", de: "{0}: {1} (als Administrator ausführen)", fr: "{0} : {1} (exécutez en tant qu’administrateur)", tr: "{0}: {1} (yönetici olarak aç)", tw: "{0}: {1}（請以系統管理員身分執行）", uk: "{0}: {1} (потрібні права адміністратора)", dir.display(), e))?;
     let mut failed = 0;
-    let mut did = |what: String, ok: bool| {
-        println!("{}  {what}", if ok { t!("удалено", "removed", ja: "削除しました", pt: "removido", zh: "已移除", es: "quitado", de: "entfernt", fr: "supprimé", tr: "kaldırıldı", tw: "已移除", uk: "видалено") } else { t!("ОШИБКА ", "FAILED ", ja: "失敗   ", pt: "FALHOU ", zh: "失败   ", es: "FALLÓ", de: "FEHLER ", fr: "ÉCHEC ", tr: "BAŞARISIZ ", tw: "失敗   ", uk: "ПОМИЛКА ") });
-        if ok {
+    // one line per item: what it was, and for a failure what the tool said of it
+    let mut did = |what: String, done: Result<(), String>| {
+        match &done {
+            Ok(()) => println!("{}  {what}", removed_mark()),
+            Err(why) if why.is_empty() => println!("{}  {what}", failed_mark()),
+            Err(why) => println!("{}  {what}: {why}", failed_mark()),
+        }
+        if done.is_ok() {
             let _ = log.append(log::FILE, format!("{what}\n").as_bytes(), u64::MAX);
         } else {
             failed += 1;
         }
     };
-    for i in found()? {
+    // what a new account would get goes first: taking an app away from every account can take that along, and it
+    // would then be reported as a failure
+    let mut items = found()?;
+    items.sort_by_key(|i| matches!(i, Item::Appx { .. }));
+    for i in items {
         match i {
-            Item::Appx { full, name } => did(tf!("приложение {name}", "app {name}", ja: "アプリ {name}", pt: "app {name}", zh: "应用 {name}", es: "aplicación {name}", de: "App {name}", fr: "application {name}", tr: "uygulama {name}", tw: "應用程式 {name}", uk: "програма {name}"), ps_with(REMOVE_APPX, &[(VAR_PACKAGE, &full)]).0),
-            Item::Prov { pkg, name } => did(tf!("подготовлено {name}", "provisioned {name}", ja: "プロビジョニング {name}", pt: "provisionado {name}", zh: "预置应用 {name}", es: "en imagen {name}", de: "bereitgestellt {name}", fr: "application préinstallée {name}", tr: "ön yüklü {name}", tw: "預載應用程式 {name}", uk: "підготовлено {name}"), ps_with(REMOVE_PROV, &[(VAR_PACKAGE, &pkg)]).0),
+            Item::Appx { full, name } => did(tf!("приложение {name}", "app {name}", ja: "アプリ {name}", pt: "app {name}", zh: "应用 {name}", es: "aplicación {name}", de: "App {name}", fr: "application {name}", tr: "uygulama {name}", tw: "應用程式 {name}", uk: "програма {name}"), remove::appx(&full, &name)),
+            Item::Prov { pkg, name } => did(tf!("подготовлено {name}", "provisioned {name}", ja: "プロビジョニング {name}", pt: "provisionado {name}", zh: "预置应用 {name}", es: "en imagen {name}", de: "bereitgestellt {name}", fr: "application préinstallée {name}", tr: "ön yüklü {name}", tw: "預載應用程式 {name}", uk: "підготовлено {name}"), remove::provisioned(&pkg)),
         }
     }
     for t in TELEMETRY_TASKS.iter().filter(|t| task_exists(t)) {
         // what the task was, kept next to the log: the only way to get it back, so a task that cannot be saved stays
-        let saved = matches!(run_raw("schtasks.exe", &["/Query", "/TN", t, "/XML"], &[]), Ok((true, xml)) if !xml.is_empty() && log.write(log::task_file(t), &xml).is_ok());
-        did(tf!("задача {t}", "task {t}", ja: "タスク {t}", pt: "tarefa {t}", zh: "任务 {t}", es: "tarea {t}", de: "Aufgabe {t}", fr: "tâche {t}", tr: "görev {t}", tw: "排程工作 {t}", uk: "завдання {t}"), saved && run("schtasks.exe", &["/Delete", "/TN", t, "/F"]).0);
+        let saved = matches!(run_raw("schtasks.exe", &["/Query", "/TN", t, "/XML"]), Ok((true, xml)) if !xml.is_empty() && log.write(log::task_file(t), &xml).is_ok());
+        did(tf!("задача {t}", "task {t}", ja: "タスク {t}", pt: "tarefa {t}", zh: "任务 {t}", es: "tarea {t}", de: "Aufgabe {t}", fr: "tâche {t}", tr: "görev {t}", tw: "排程工作 {t}", uk: "завдання {t}"), plain(saved && run("schtasks.exe", &["/Delete", "/TN", t, "/F"]).0));
     }
     if od {
         let _ = run("taskkill", &["/f", "/im", "OneDrive.exe"]);
         match onedrive_setup() {
-            Some(p) => did("OneDrive".into(), run(&p.display().to_string(), &["/uninstall"]).0),
+            Some(p) => did("OneDrive".into(), plain(run(&p.display().to_string(), &["/uninstall"]).0)),
             None => println!("{}", t!("пропуск  OneDrive: не найден", "skip     OneDrive: not present", ja: "スキップ OneDrive: 見つかりません", pt: "pular    OneDrive: não encontrado", zh: "跳过     OneDrive：未安装", es: "omite    OneDrive: no existe", de: "überspr. OneDrive: nicht vorhanden", fr: "ignoré     OneDrive : absent", tr: "atla     OneDrive: mevcut değil", tw: "略過     OneDrive：未安裝", uk: "пропуск  OneDrive: не знайдено")),
         }
     }
@@ -201,18 +230,20 @@ fn apply(od: bool, edge: bool) -> Result<(), String> {
             // Windows only lets Edge go outside the EU when this value exists
             Some(p) => {
                 let _ = run("reg", &["add", r"HKLM\SOFTWARE\Microsoft\EdgeUpdateDev", "/v", "AllowUninstall", "/t", "REG_SZ", "/d", "", "/f"]);
-                did(t!("Edge (по возможности, Windows может отказать)", "Edge (best effort, Windows may refuse)", ja: "Edge (可能な範囲で。Windows が拒否することがあります)", pt: "Edge (melhor esforço, o Windows pode recusar)", zh: "Edge（尽力而为，Windows 可能会拒绝）", es: "Edge (con lo que se pueda, Windows puede negarse)", de: "Edge (nach Möglichkeit, Windows kann es verweigern)", fr: "Edge (dans la mesure du possible, Windows peut refuser)", tr: "Edge (mümkünse kaldırılır, Windows reddedebilir)", tw: "Edge（盡力嘗試，Windows 可能會拒絕）", uk: "Edge (за можливості, Windows може відмовити)").into(), run(&p.display().to_string(), &["--uninstall", "--system-level", "--verbose-logging", "--force-uninstall"]).0)
+                did(t!("Edge (по возможности, Windows может отказать)", "Edge (best effort, Windows may refuse)", ja: "Edge (可能な範囲で。Windows が拒否することがあります)", pt: "Edge (melhor esforço, o Windows pode recusar)", zh: "Edge（尽力而为，Windows 可能会拒绝）", es: "Edge (con lo que se pueda, Windows puede negarse)", de: "Edge (nach Möglichkeit, Windows kann es verweigern)", fr: "Edge (dans la mesure du possible, Windows peut refuser)", tr: "Edge (mümkünse kaldırılır, Windows reddedebilir)", tw: "Edge（盡力嘗試，Windows 可能會拒絕）", uk: "Edge (за можливості, Windows може відмовити)").into(), plain(run(&p.display().to_string(), &["--uninstall", "--system-level", "--verbose-logging", "--force-uninstall"]).0))
             }
             None => println!("{}", t!("пропуск  Edge: не найден", "skip     Edge: not present", ja: "スキップ Edge: 見つかりません", pt: "pular    Edge: não encontrado", zh: "跳过     Edge：未安装", es: "omite    Edge: no existe", de: "überspr. Edge: nicht vorhanden", fr: "ignoré     Edge : absent", tr: "atla     Edge: mevcut değil", tw: "略過     Edge：未安裝", uk: "пропуск  Edge: не знайдено")),
         }
     }
     println!("{}", tf!("\nОтменить это нельзя. Журнал удалённого: {}", "\nThis cannot be undone. A log of what was removed: {}", ja: "\nこの操作は元に戻せません。削除したもののログ: {}", pt: "\nIsto não pode ser desfeito. Registro do que foi removido: {}", zh: "\n此操作无法撤销。已移除内容的日志：{}", es: "\nEsto no se puede deshacer. Registro de lo que se quitó: {}", de: "\nDas lässt sich nicht rückgängig machen. Protokoll der entfernten Elemente: {}", fr: "\nCette opération est irréversible. Journal des éléments supprimés : {}", tr: "\nBu işlem geri alınamaz. Kaldırılanların günlüğü: {}", tw: "\n此操作無法復原。已移除項目的記錄檔：{}", uk: "\nСкасувати це не можна. Журнал видаленого: {}", dir.join("removed.txt").display()));
-    if failed > 0 { Err(tf!("не удалось выполнить: {} (нужны права администратора)", "{} item(s) failed (run as administrator)", ja: "{} 件失敗しました (管理者として実行してください)", pt: "{} item(ns) falharam (execute como administrador)", zh: "{} 项失败（请以管理员身份运行）", es: "fallaron {} elemento(s) (ejecuta como administrador)", de: "{} Element(e) fehlgeschlagen (als Administrator ausführen)", fr: "{} élément(s) en échec (exécutez en tant qu’administrateur)", tr: "{} öğe başarısız (yönetici olarak aç)", tw: "{} 個項目失敗（請以系統管理員身分執行）", uk: "не вдалося виконати: {} (потрібні права адміністратора)", failed)) } else { Ok(()) }
+    if failed > 0 { Err(failed_summary(failed, winrust_common::secure::elevated())) } else { Ok(()) }
 }
 
 fn main() {
     // runs elevated: no DLL from the program's own folder
     winrust_common::secure::system_dlls_only();
+    // and nothing from the environment of whoever started it: system folders as Windows reports them, no loader variables
+    winrust_common::launch::clean_own_env();
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let has = |f: &str| a.iter().any(|x| x == f);
@@ -310,17 +341,11 @@ mod tests {
     }
 
     #[test]
-    fn removal_takes_the_package_from_a_variable() {
-        for script in [REMOVE_APPX, REMOVE_PROV] {
-            assert!(script.contains(&format!("$env:{VAR_PACKAGE}")) && !script.contains('\''), "{script}");
-        }
-        // read only: the variable arrives whole, whatever is in it, and modules come from PowerShell's own folder
-        let nasty = "a'b\u{2019}; exit 7; $(exit 7)";
-        let (ok, out) = ps_with("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $env:WINRUST_PACKAGE; $env:PSModulePath", &[(VAR_PACKAGE, nasty)]);
-        assert!(ok, "{out}");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[0], nasty);
-        assert!(lines[1].to_ascii_lowercase().ends_with(r"\system32\windowspowershell\v1.0\modules"), "{out}");
+    fn a_failed_run_blames_missing_rights_only_when_they_are_missing() {
+        // texts are Russian in tests
+        assert!(failed_summary(24, false).contains("нужны права администратора"));
+        let elevated = failed_summary(24, true);
+        assert!(elevated.contains("24") && !elevated.contains("администратора"), "{elevated}");
     }
 
     struct EnvGuard {

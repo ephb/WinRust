@@ -14,13 +14,13 @@ Task Manager opens this one. It runs with the rights it was started with; admini
 | `draw/` (`mod`, `table`, `overlays`, `perf_view`, `perf_layout`, `perf_items`), `ui/` (`mod`, `canvas`) | painting each page (GDI); theme, fonts, and drawing primitives |
 | `perf/` (`mod`, `disk`, `gpu`, `sysinfo`), `gpu.rs`, `hw/` (`mod`, `mem`, `disk`, `gpu`), `net.rs` | PDH counters and static system info; GPUs through DXGI/D3DKMT; SMBIOS, disk, NVML; per-process network through an ETW session |
 | `res.rs` | icons, description and publisher of exes (background thread, cached) |
-| `startup/` (`mod`, `sources`, `apps`, `boot_log`) | Run keys, Startup folders, Store apps, scheduled tasks, services, StartupApproved toggle, and boot log impact |
+| `startup/` (`mod`, `sources`, `apps`, `manifest`, `boot_log`) | Run keys, Startup folders, Store apps (`manifest`: the checked read of a package's `AppxManifest.xml`), scheduled tasks, services, StartupApproved toggle, and boot log impact |
 | `boost/` (`mod`, `profiles`, `shell`) | the "Boost" page: Game / Work profiles, memory cache, extra shell processes |
 | `suspect.rs` | hints about suspicious processes: attention hints, not an antivirus |
 | `restart.rs` | "Restart" for the shell's explorer.exe: when it is offered, end and start again in the background |
 | `store.rs` | settings, rules and history as plain text under `%APPDATA%\rtaskmgr`; elevated, that folder is untrusted: link-safe reads and writes only, and the rules come from `trusted.rs` |
 | `trusted.rs` | the files an elevated instance obeys (`profile.txt`, `autopurge.txt`, `rtaskmgr-rules.txt` in `%ProgramData%\WinRust`): read only as administrators' files in an administrators' folder |
-| `sys/` (`mod`, `process`, `launch`, `diag`, `desktops`) | thin Win32 wrappers: services, priority, cores, suspend, elevation/launch, diagnostics, and virtual desktops |
+| `sys/` (`mod`, `process`, `launch`, `run`, `diag`, `desktops`) | thin Win32 wrappers: services, priority, cores, suspend, elevation/launch, diagnostics, and virtual desktops; `run` is "Run new task" (elevated: the session user's token unless administrator rights are asked for in the dialog) |
 | `single.rs`, `typeahead.rs` | one instance only; letter input on a list |
 
 `rs-du.exe` (the disk cleaner, `plugins/rs-du`) is installed next to it.

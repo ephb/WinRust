@@ -117,6 +117,21 @@ pub fn delete(name: &str) -> Result<(), String> {
     unsafe { root()?.DeleteTask(&BSTR::from(name), 0) }.map_err(|e| format!("task {name}: {e}"))
 }
 
+/// HRESULT_FROM_WIN32 of "file not found" / "path not found": what Task Scheduler answers for a task that is not there.
+fn no_such_task(code: u32) -> bool {
+    matches!(code, 0x80070002 | 0x80070003)
+}
+
+/// Removes a task and tells a task that was not there (Ok(false)) from one that could not be removed (Err): the
+/// second is still there, or Task Scheduler could not be asked at all, and the caller has to say so.
+pub fn remove(name: &str) -> Result<bool, String> {
+    match unsafe { root()?.DeleteTask(&BSTR::from(name), 0) } {
+        Ok(()) => Ok(true),
+        Err(e) if no_such_task(e.code().0 as u32) => Ok(false),
+        Err(e) => Err(format!("task {name}: {e}")),
+    }
+}
+
 /// The definition asks for the highest run level: for an administrator's account that is a start with full rights and
 /// no UAC prompt, by anything that may run the task.
 fn asks_highest(xml: &str) -> bool {

@@ -82,6 +82,14 @@ fn block_windows_search(j: &Journal) -> Result<(), String> {
     j.set_reg(SH_KEY, "Debugger", "REG_SZ", &format!("\"{}\" /c exit", winrust_common::launch::system_program("cmd.exe")))?;
     let _ = run("taskkill", &["/f", "/im", "SearchHost.exe"]);
     // cosmetic, and UCPD may deny it (#299)
+    let before = reg_dword(SB_KEY, "SearchboxTaskbarMode");
+    if before.is_none() && !i18n::win11() {
+        // Windows 10 shows the full search box while there is no value, but a taskbar that comes back after the value
+        // was merely deleted again did not always show it. So what "no value" means is written out first: the journal
+        // then holds a real value, and the uninstall puts the box back whatever Explorer remembered meanwhile.
+        let _ = run("reg", &["add", SB_KEY, "/v", "SearchboxTaskbarMode", "/t", "REG_DWORD", "/d", "2", "/f"]);
+    }
+    log(&format!("rust-search: SearchboxTaskbarMode was {before:?} before the taskbar search box was hidden"));
     soft("SearchboxTaskbarMode", j.set_reg(SB_KEY, "SearchboxTaskbarMode", "REG_DWORD", "0"));
     Ok(())
 }

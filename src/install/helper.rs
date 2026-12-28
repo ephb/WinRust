@@ -15,7 +15,7 @@ pub(crate) enum Helper {
 
 /// Runs `exe` with `args` and waits for it.
 pub(crate) fn helper(exe: &Path, args: &[&str]) -> Helper {
-    match Command::new(exe).args(args).creation_flags(0x0800_0000).output() {
+    match elevated_command(exe).args(args).output() {
         Err(e) => Helper::Broken(format!("{}: {e}", exe.display())),
         Ok(o) if o.status.success() => Helper::Done,
         Ok(o) => Helper::Failed(format!("{} {}: {}{}", exe.display(), args.join(" "), String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim())),

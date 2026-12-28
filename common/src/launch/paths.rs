@@ -1,3 +1,4 @@
+use super::folders::{program_files_dir, system32_dir, windows_dir};
 use std::path::{Path, PathBuf};
 
 /// The extensions Explorer, not being the shell, opens as a folder instead of starting the program.
@@ -51,73 +52,6 @@ pub(super) fn exe_target(target: &str) -> String {
     if Path::new(&full).is_file() { full } else { target.to_string() }
 }
 
-/// The Windows folder as Windows itself reports it: the environment of an elevated process comes from whoever
-/// started it, so %SystemRoot% / %ProgramFiles% cannot be trusted to name the system folders. The machine's own
-/// folder is asked for: on a multi-user Remote Desktop host `GetWindowsDirectoryW` may name a private one of the user.
-pub fn windows_dir() -> String {
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let mut buf = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        if n == 0 || n >= buf.len() { return r"C:\Windows".into(); }
-        String::from_utf16_lossy(&buf[..n])
-    }).clone()
-}
-
-pub fn system32_dir() -> String {
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let mut buf = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        if n == 0 || n >= buf.len() { return format!(r"{}\System32", windows_dir()); }
-        String::from_utf16_lossy(&buf[..n])
-    }).clone()
-}
-
-pub fn syswow64_dir() -> Option<String> {
-    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        let mut buf = [0u16; 260];
-        let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWow64DirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
-    }).clone()
-}
-
-fn known_folder_opt(id: &windows_sys::core::GUID) -> Option<String> {
-    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::SHGetKnownFolderPath};
-    let mut p: *mut u16 = std::ptr::null_mut();
-    if unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) } != 0 || p.is_null() {
-        return None;
-    }
-    let n = unsafe { (0..).take_while(|&i| *p.add(i) != 0).count() };
-    let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
-    unsafe { CoTaskMemFree(p as *mut _) };
-    Some(s)
-}
-
-fn known_folder(id: &windows_sys::core::GUID, fallback: &str) -> String {
-    known_folder_opt(id).unwrap_or_else(|| fallback.into())
-}
-
-pub fn program_files_dir() -> String {
-    use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| known_folder(&FOLDERID_ProgramFiles, r"C:\Program Files")).clone()
-}
-
-pub fn program_files_x86_dir() -> Option<String> {
-    use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFilesX86;
-    static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| known_folder_opt(&FOLDERID_ProgramFilesX86)).clone()
-}
-
-/// `%ProgramData%` as Windows reports it, not as the launcher environment says.
-pub fn program_data_dir() -> String {
-    use windows_sys::Win32::UI::Shell::FOLDERID_ProgramData;
-    static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| known_folder(&FOLDERID_ProgramData, r"C:\ProgramData")).clone()
-}
-
 /// The full path of a Windows tool for a caller that may run elevated: CreateProcess searches the caller's own
 /// folder first, so a `reg.exe` dropped next to the installer or the bar would run instead of the real one.
 /// A name that already carries a path is left alone. The path is not checked to exist: see [`system_tool`].
@@ -134,38 +68,6 @@ pub fn system_tool(name: &str) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(system_program(name))).filter(|p| p.is_file())
-}
-
-/// `p` lies inside `base` (or is it): compared by components, whatever the case, and never across a `..`.
-pub(super) fn within(p: &Path, base: &Path) -> bool {
-    use std::path::Component;
-    let plain = |x: &Path| x.is_absolute() && !x.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir));
-    let parts = |x: &Path| x.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-    let (p_parts, base_parts) = (parts(p), parts(base));
-    plain(p) && plain(base) && p_parts.len() >= base_parts.len() && p_parts[..base_parts.len()] == base_parts[..]
-}
-
-/// A folder of the user's profile. A normal process takes it as its environment says (its own business, and how a
-/// redirected or test profile is found; None when the variable is not set, as before). An elevated one must not: its environment is whatever started it or what
-/// `HKCU\Environment` says, and the shell-folder registry values are the user's to change too. It takes the folder
-/// Windows reports only when that lies inside the account's profile folder, and the standard place otherwise.
-fn user_dir(env: &str, id: &windows_sys::core::GUID, standard: &str) -> Option<PathBuf> {
-    if !crate::secure::elevated() {
-        return std::env::var_os(env).filter(|v| !v.is_empty()).map(PathBuf::from);
-    }
-    let profile = super::profile_dir()?;
-    Some(known_folder_opt(id).map(PathBuf::from).filter(|p| within(p, &profile)).unwrap_or_else(|| profile.join(standard)))
-}
-
-/// `%APPDATA%` (the roaming application data folder) of the account this process runs as; see `user_dir` for why
-/// an elevated process does not ask the environment. Use it instead of `std::env::var("APPDATA")`.
-pub fn roaming_app_data_dir() -> Option<PathBuf> {
-    user_dir("APPDATA", &windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData, r"AppData\Roaming")
-}
-
-/// `%LOCALAPPDATA%` of the account this process runs as. Use it instead of `std::env::var("LOCALAPPDATA")`.
-pub fn local_app_data_dir() -> Option<PathBuf> {
-    user_dir("LOCALAPPDATA", &windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData, r"AppData\Local")
 }
 
 /// The folders are passed in (and only asked for when a name needs them) so the rule can be tested without Windows.

@@ -71,6 +71,48 @@ fn in_store_package(exe: &str, windir: &str) -> bool {
     windir.get(..2).and_then(|drive| exe.strip_prefix(drive)).is_some_and(|e| e.starts_with(r"\program files\windowsapps\"))
 }
 
+/// The folders below the Windows folder whose programs are taken for Windows' own (lower case).
+const OWN_DIRS: [&str; 12] = [
+    "system32", "syswow64", "sysarm32", "winsxs", "systemapps", "immersivecontrolpanel", "microsoft.net", "servicing", "shellexperiences", "shellcomponents",
+    "printdialog", "uus",
+];
+
+/// Folders below those that a normal user can put a file into on a default Windows (lower case, as components).
+const WRITABLE: [&[&str]; 9] = [
+    &["tasks"], &["tasks_migrated"], &["fxstmp"], &["com", "dmp"], &["spool", "printers"], &["spool", "servers"], &["spool", "drivers", "color"],
+    &["microsoft", "crypto", "rsa", "machinekeys"], &["logfiles", "wmi"],
+];
+
+/// `exe` is a program of Windows itself: directly in the Windows folder `windir`, or below one of its `OWN_DIRS`
+/// and not in a folder there that users can write to. Compared by whole components, whatever the case or the
+/// direction of the slashes: `C:\Windows.old`, `C:\Windows2` and `C:\Windows\Temp` are not it, nor is a path with `..`.
+/// Such a file is signed through a catalogue and is not checked; anything else under the Windows folder is treated
+/// like a file anywhere else.
+pub fn windows_own(exe: &str, windir: &str) -> bool {
+    let sep = |c: char| c == '\\' || c == '/';
+    let mut parts = exe.split(sep).filter(|p| !p.is_empty());
+    if !windir.split(sep).filter(|p| !p.is_empty()).all(|w| parts.next().is_some_and(|p| p.eq_ignore_ascii_case(w))) {
+        return false;
+    }
+    let mut rest = [""; 6];
+    let mut n = 0;
+    for p in parts {
+        if p == ".." || p == "." {
+            return false;
+        }
+        if n < rest.len() {
+            rest[n] = p;
+        }
+        n += 1;
+    }
+    match n {
+        0 => false,
+        1 => true,
+        _ => OWN_DIRS.iter().any(|d| rest[0].eq_ignore_ascii_case(d))
+            && !WRITABLE.iter().any(|w| w.len() + 2 <= n && w.iter().zip(&rest[1..]).all(|(a, b)| b.eq_ignore_ascii_case(a))),
+    }
+}
+
 pub fn assess(f: &Facts) -> Vec<Reason> {
     let mut out = vec![];
     let mut add = |sev: u8, text: String| out.push(Reason { sev, text });
@@ -83,7 +125,7 @@ pub fn assess(f: &Facts) -> Vec<Reason> {
         if !windir_prefix.ends_with('\\') {
             windir_prefix.push('\\');
         }
-        let in_windows = e.starts_with(&windir_prefix);
+        let in_windows = windows_own(exe, f.windir);
         if SYSTEM_NAMES.contains(&name.as_str()) && !in_windows {
             add(3, tf!("Имя совпадает с системным процессом «{}», но файл лежит не в папке Windows: {}", "The name matches the system process '{}' but the file is not in the Windows folder: {}", ja: "名前がシステム プロセス '{}' と一致しますが、ファイルが Windows フォルダーにありません: {}", pt: "O nome coincide com o do processo do sistema '{}', mas o arquivo não está na pasta do Windows: {}", zh: "名称与系统进程「{}」相同，但文件不在 Windows 文件夹中：{}", es: "El nombre coincide con el proceso del sistema «{}», pero el archivo no está en la carpeta de Windows: {}", de: "Der Name entspricht dem Systemprozess „{}“, aber die Datei liegt nicht im Windows-Ordner: {}", fr: "Le nom correspond au processus système '{}', mais le fichier ne se trouve pas dans le dossier Windows : {}", tr: "Adı '{}' sistem işlemiyle aynı ama dosya Windows klasöründe değil: {}", tw: "名稱與系統處理程序「{}」相同，但檔案不在 Windows 資料夾中：{}", uk: "Ім'я збігається із системним процесом «{}», але файл лежить не в теці Windows: {}", f.name, short(exe)));
         }
@@ -153,37 +195,92 @@ fn verdict(rc: u32) -> Sig {
     }
 }
 
-/// Кэш проверок подписи: проверка идёт в фоновом потоке, чтобы не тормозить интерфейс.
+/// What a file is, however it is named: the volume, the file's number on it, its size and when it was last written.
+/// A file put in another one's place differs in at least one of them.
+type FileId = (u32, u64, u64, u64);
+
+fn file_id(path: &str) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use winapi::um::fileapi::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let file = std::fs::File::open(path).ok()?;
+    let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &mut i) } == 0 {
+        return None;
+    }
+    let wide = |high: u32, low: u32| (high as u64) << 32 | low as u64;
+    Some((i.dwVolumeSerialNumber, wide(i.nFileIndexHigh, i.nFileIndexLow), wide(i.nFileSizeHigh, i.nFileSizeLow), wide(i.ftLastWriteTime.dwHighDateTime, i.ftLastWriteTime.dwLowDateTime)))
+}
+
+/// A process as the list knows it: its number and when it started (a number is used again by a later process).
+pub type ProcKey = (u32, u64);
+
+/// The results kept by file are dropped when there are this many: nothing here may grow for as long as the program runs.
+const MAX_FILES: usize = 4096;
+
+/// The signature of a file as `known` has it for the file's identity, or checked now with `check` and kept. A result
+/// is kept only when it is a definite one and the file was the same before and after the check: a file that could
+/// not be read is asked about again by the next process, and one replaced meanwhile is not filed under the old one.
+fn signature(path: &str, known: &mut HashMap<FileId, Sig>, id: impl Fn(&str) -> Option<FileId>, check: impl FnOnce(&str) -> Sig) -> Sig {
+    let before = id(path);
+    if let Some(sig) = before.and_then(|b| known.get(&b)) {
+        return *sig;
+    }
+    let sig = check(path);
+    if let Some(b) = before.filter(|b| sig != Sig::Unknown && id(path) == Some(*b)) {
+        if known.len() >= MAX_FILES {
+            known.clear();
+        }
+        known.insert(b, sig);
+    }
+    sig
+}
+
+/// Signature checks, done on a background thread so that the window does not wait for them.
+///
+/// The result is kept per process (number and start time), so every newly started process is looked at again, and
+/// by the file's identity, not its path, so the same file is verified once and a file put in its place is verified
+/// anew. Processes that ended are forgotten (`retain`).
 pub struct SigCache {
-    map: Arc<Mutex<HashMap<String, Sig>>>,
-    tx: mpsc::Sender<String>,
+    procs: Arc<Mutex<HashMap<ProcKey, Sig>>>,
+    tx: mpsc::Sender<(ProcKey, String)>,
 }
 
 impl SigCache {
     pub fn new() -> Self {
-        let map = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = mpsc::channel::<String>();
-        let m = map.clone();
+        let procs: Arc<Mutex<HashMap<ProcKey, Sig>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = mpsc::channel::<(ProcKey, String)>();
+        let m = procs.clone();
         std::thread::spawn(move || {
-            for p in rx {
-                let s = verify(&p);
+            let mut files = HashMap::new();
+            for (key, path) in rx {
+                let sig = signature(&path, &mut files, file_id, verify);
                 if let Ok(mut g) = m.lock() {
-                    g.insert(p, s);
+                    // only for a process that is still listed: `retain` may have dropped it meanwhile
+                    if let Some(slot) = g.get_mut(&key) {
+                        *slot = sig;
+                    }
                 }
             }
         });
-        Self { map, tx }
+        Self { procs, tx }
     }
 
-    /// Сразу возвращает известный результат; для нового файла ставит проверку в очередь и отдаёт Unknown.
-    pub fn get(&self, path: &str) -> Sig {
-        let Ok(mut g) = self.map.lock() else { return Sig::Unknown };
-        if let Some(s) = g.get(path) {
+    /// The known result at once; for a process not seen before the check is queued and the answer is Unknown.
+    pub fn get(&self, proc: ProcKey, path: &str) -> Sig {
+        let Ok(mut g) = self.procs.lock() else { return Sig::Unknown };
+        if let Some(s) = g.get(&proc) {
             return *s;
         }
-        g.insert(path.to_string(), Sig::Unknown);
-        let _ = self.tx.send(path.to_string());
+        g.insert(proc, Sig::Unknown);
+        let _ = self.tx.send((proc, path.to_string()));
         Sig::Unknown
+    }
+
+    /// Forgets the processes `keep` does not name.
+    pub fn retain(&self, keep: impl Fn(&ProcKey) -> bool) {
+        if let Ok(mut g) = self.procs.lock() {
+            g.retain(|k, _| keep(k));
+        }
     }
 }
 
@@ -274,6 +371,79 @@ mod tests {
         assert!(matches!(s, Sig::Signed | Sig::Unsigned | Sig::Invalid | Sig::Unknown));
         // несуществующий файл не должен считаться подписанным
         assert_ne!(verify(r"C:\no\such\file.exe"), Sig::Signed);
+    }
+
+    #[test]
+    fn windows_own_is_a_narrow_rule() {
+        let w = r"C:\Windows";
+        for own in [r"C:\Windows\explorer.exe", r"c:\windows\SYSTEM32\svchost.exe", r"C:/Windows/System32/wbem/WmiPrvSE.exe", r"C:\Windows\SysWOW64\cmd.exe", r"C:\Windows\WinSxS\amd64_x\TiWorker.exe", r"C:\Windows\SystemApps\Microsoft.Windows.Search_cw5n1h2txyewy\SearchApp.exe", r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe", r"C:\Windows\System32\spool\drivers\x64\3\a.exe", r"C:\Windows\System32\Tasksmgr\a.exe"] {
+            assert!(windows_own(own, w) && windows_own(own, r"C:\Windows\"), "{own}");
+        }
+        // a sibling folder, the folder itself, folders users can write to, and anything not written out plainly
+        for other in [
+            r"C:\Windows.old\System32\svchost.exe", r"C:\Windows2\explorer.exe", r"C:\Windows", r"C:\Windows\", r"D:\Windows\System32\svchost.exe",
+            r"C:\Windows\Temp\a.exe", r"C:\Windows\Tasks\a.exe", r"C:\Windows\tracing\a.exe", r"C:\Windows\debug\WIA\a.exe", r"C:\Windows\NewFolder\a.exe",
+            r"C:\Windows\System32\spool\drivers\color\dwm.exe", r"C:\Windows\System32\Tasks\a.exe", r"C:\Windows\System32\Tasks\Microsoft\Windows\SyncCenter\a.exe", r"C:\Windows\SysWOW64\com\dmp\a.exe",
+            r"C:\Windows\System32\Microsoft\Crypto\RSA\MachineKeys\a.exe", r"C:\Windows\System32\FxsTmp\a.exe", r"C:\Windows\System32\..\Temp\a.exe", r"C:\Windows\Temp\..\System32\cmd.exe", "",
+        ] {
+            assert!(!windows_own(other, w), "{other}");
+        }
+        // a system name there is flagged, and the signature counts like anywhere else
+        assert_eq!(sev(&assess(&facts("dwm.exe", r"C:\Windows\System32\spool\drivers\color\dwm.exe", None, true, Sig::Signed))), 3);
+        assert_eq!(sev(&assess(&facts("conhost.exe", r"C:\Windows\Tasks\conhost.exe", None, true, Sig::Unsigned))), 3);
+        assert_eq!(sev(&assess(&facts("tool.exe", r"C:\Windows\Tasks\tool.exe", None, true, Sig::Unsigned))), 1);
+        assert_eq!(sev(&assess(&facts("tool.exe", r"C:\Windows\tracing\tool.exe", None, true, Sig::Invalid))), 2);
+    }
+
+    #[test]
+    fn a_signature_is_kept_by_what_the_file_is() {
+        use std::cell::{Cell, RefCell};
+        let ids: RefCell<HashMap<&str, FileId>> = RefCell::new(HashMap::from([("a.exe", (1, 10, 100, 1000)), ("copy.exe", (1, 10, 100, 1000))]));
+        let id = |path: &str| ids.borrow().get(path).copied();
+        let checks = Cell::new(0);
+        let check = |sig: Sig| { let checks = &checks; move |_: &str| { checks.set(checks.get() + 1); sig } };
+        let mut known = HashMap::new();
+        assert_eq!(signature("a.exe", &mut known, id, check(Sig::Signed)), Sig::Signed);
+        assert_eq!(signature("a.exe", &mut known, id, check(Sig::Invalid)), Sig::Signed, "the same file is not checked twice");
+        assert_eq!(signature("copy.exe", &mut known, id, check(Sig::Invalid)), Sig::Signed, "another name of the same file");
+        assert_eq!(checks.get(), 1);
+        // another file under the old name: checked anew
+        ids.borrow_mut().insert("a.exe", (1, 11, 90, 2000));
+        assert_eq!(signature("a.exe", &mut known, id, check(Sig::Unsigned)), Sig::Unsigned);
+        assert_eq!(checks.get(), 2);
+        // nothing definite is not kept, nor is a file that cannot be identified
+        ids.borrow_mut().insert("busy.exe", (1, 12, 5, 5));
+        assert_eq!(signature("busy.exe", &mut known, id, check(Sig::Unknown)), Sig::Unknown);
+        assert_eq!(signature("busy.exe", &mut known, id, check(Sig::Signed)), Sig::Signed);
+        assert_eq!(signature("gone.exe", &mut known, id, check(Sig::Unsigned)), Sig::Unsigned);
+        assert_eq!(signature("gone.exe", &mut known, id, check(Sig::Unsigned)), Sig::Unsigned);
+        assert_eq!(checks.get(), 6);
+        // replaced while it was being checked: the answer is given, not kept
+        ids.borrow_mut().insert("swap.exe", (1, 13, 5, 5));
+        let swapped = signature("swap.exe", &mut known, id, |_| { ids.borrow_mut().insert("swap.exe", (1, 14, 5, 5)); Sig::Signed });
+        assert_eq!(swapped, Sig::Signed);
+        assert!(!known.contains_key(&(1, 13, 5, 5)) && !known.contains_key(&(1, 14, 5, 5)));
+        // and the list does not grow without end
+        for n in 0..(MAX_FILES as u64 + 10) {
+            signature("a.exe", &mut known, |_| Some((2, n, 0, 0)), |_| Sig::Signed);
+        }
+        assert!(known.len() <= MAX_FILES);
+    }
+
+    #[test]
+    fn every_new_process_is_looked_at_and_ended_ones_are_forgotten() {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        assert!(file_id(&exe).is_some() && file_id(r"C:\no\such\file.exe").is_none());
+        let cache = SigCache::new();
+        assert_eq!(cache.get((1, 5), &exe), Sig::Unknown);
+        assert_eq!(cache.get((1, 9), &exe), Sig::Unknown, "the same number, started later: another process");
+        assert_eq!(cache.procs.lock().unwrap().len(), 2);
+        cache.retain(|k| *k == (1, 9));
+        assert_eq!(cache.procs.lock().unwrap().keys().copied().collect::<Vec<_>>(), [(1, 9)]);
+        // the check arrives for the process that is still there
+        let done = (0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(25)); cache.get((1, 9), &exe) != Sig::Unknown });
+        assert!(done, "the test binary is unsigned: a definite answer");
+        assert_eq!(cache.procs.lock().unwrap().len(), 1);
     }
 
     #[test]
