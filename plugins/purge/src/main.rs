@@ -242,6 +242,8 @@ fn apply(od: bool, edge: bool) -> Result<(), String> {
 fn main() {
     // runs elevated: no DLL from the program's own folder
     winrust_common::secure::system_dlls_only();
+    // and nothing from the environment of whoever started it: system folders as Windows reports them, no loader variables
+    winrust_common::launch::clean_own_env();
     winrust_common::utf8_console();
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let has = |f: &str| a.iter().any(|x| x == f);
