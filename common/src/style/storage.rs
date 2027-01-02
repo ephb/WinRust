@@ -1,17 +1,30 @@
-//! Shared %ProgramData%\WinRust file paths and atomic ACL-preserving reads/writes.
+//! Shared %ProgramData%\WinRust file paths, link-safe reads and writes there, and atomic writes elsewhere.
+//!
+//! The folder is the whole machine's: the installer (and any elevated WinRust program before its first write) makes
+//! it an administrators' folder that users can read (`harden_data_dir`). The look and bar settings in `SHARED_FILES`
+//! are the exception on purpose: every local user may rewrite those files, so that the unelevated settings programs
+//! work. That makes their text untrusted input for every reader, elevated ones included: it is read with a size
+//! limit, never through a link, and only ever parsed into bounded values (names, numbers, colours).
+use crate::secure::{Dir, MachineDir};
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
 };
 
-/// Every shared file under %ProgramData%\WinRust that non-elevated settings apps may update.
+/// Every file under %ProgramData%\WinRust that normal users may rewrite (not create, delete or rename): the shared look
+/// and bar settings. Nothing else in that folder is writable without administrator rights. Add a name here only for a
+/// setting that unelevated programs must change, and never for a file whose content privileged code acts on.
 pub const SHARED_FILES: &[&str] = &[
     "style.txt", "colors.txt", "side.txt", "autohide.txt", "bar-size.txt", "icon-size.txt",
     "bar-opacity.txt", "align-left.txt", "start-left.txt", "floating.txt", "themes.txt",
     "lang.txt", "glass.txt", "dock-apps.txt", "oxid-welcome.txt", "icons.txt",
     "windows-looks.txt", "tray-all.txt", "alttab-monitor.txt", "ui-font.txt", "corners.txt",
+    "dock-seen.txt",
 ];
+
+/// No shared settings file is anywhere near this long; a longer one is not read.
+const MAX_SHARED: u64 = 1 << 20;
 
 /// %ProgramData%\WinRust, where shared look and bar settings live.
 pub fn data_dir() -> Option<PathBuf> {
@@ -23,12 +36,61 @@ pub fn data_file(name: &str) -> Option<PathBuf> {
     data_dir().map(|d| d.join(name))
 }
 
+/// Makes %ProgramData%\WinRust an administrators' folder (see `secure::MachineDir::harden`): owner Administrators,
+/// a protected permission list (SYSTEM and Administrators full control, Users read), no links or foreign files inside,
+/// and every `SHARED_FILES` entry present and writable by Users. A folder somebody else created is replaced. Needs an
+/// elevated caller. The installer calls it on install and update; elevated code that writes there is routed through
+/// it by this module.
+pub fn harden_data_dir() -> io::Result<()> {
+    let parent = PathBuf::from(crate::launch::program_data_dir());
+    MachineDir { parent: &parent, name: "WinRust", users_read: true, user_writable: SHARED_FILES }.harden()?;
+    HARDENED.store(true, Relaxed);
+    Ok(())
+}
+
+/// %ProgramData%\WinRust is in the state `harden_data_dir` leaves: a real folder that belongs to administrators and
+/// that no normal user can create, delete or rename anything in (see `secure::MachineDir::trusted`). The text of the
+/// `SHARED_FILES` in it is still any user's to write.
+pub fn data_dir_trusted() -> bool {
+    let parent = PathBuf::from(crate::launch::program_data_dir());
+    MachineDir { parent: &parent, name: "WinRust", users_read: true, user_writable: SHARED_FILES }.trusted()
+}
+
+static HARDENED: AtomicBool = AtomicBool::new(false);
+
+/// Before an elevated or SYSTEM process writes into the shared folder, the folder is made safe; when that fails the
+/// write does not happen. A normal process changes nothing here.
+fn prepared(dir: &Path) -> io::Result<()> {
+    if !HARDENED.load(Relaxed) && crate::secure::elevated() && data_dir().as_deref() == Some(dir) {
+        harden_data_dir()?;
+    }
+    Ok(())
+}
+
+/// `dir` opened for work on the files in it: its parent as Windows resolves it (%ProgramData% for the shared folder),
+/// `dir` itself and everything below never through a link.
+pub(crate) fn open_dir(dir: &Path, create: bool) -> io::Result<Dir> {
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a folder path")) };
+    if create && !crate::secure::elevated() && !parent.exists() {
+        let _ = std::fs::create_dir_all(parent); // a normal process in a folder of its own choosing
+    }
+    Dir::open_trusted(parent)?.dir(name, create)
+}
+
+/// The text of `dir\name`: None when it is missing, empty (a shared file that was only ever pre-created), not UTF-8,
+/// oversized or a link.
 pub(super) fn read_file_in(dir: Option<&Path>, name: &str) -> Option<String> {
-    std::fs::read_to_string(dir?.join(name)).ok()
+    let bytes = open_dir(dir?, false).ok()?.read(name, MAX_SHARED).ok()?;
+    String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
 }
 
 pub(crate) fn read_file(name: &str) -> Option<String> {
     read_file_in(data_dir().as_deref(), name)
+}
+
+/// The shared file `name` exists and holds something (see `read_file_in`).
+pub(crate) fn has_file(name: &str) -> bool {
+    data_dir().and_then(|d| open_dir(&d, false).ok()?.info(name).ok()).is_some_and(|i| !i.is_dir() && !i.is_link() && i.size > 0)
 }
 
 /// The file's text, "" when there is no file. Any other error is returned: a caller that writes the file back must not
@@ -38,35 +100,6 @@ pub fn read_or_missing(path: &Path) -> io::Result<String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         r => r,
     }
-}
-
-#[cfg(windows)]
-fn replace_preserving_acl(target: &Path, tmp: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
-    let to_wide = |p: &Path| -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-    };
-    let t = to_wide(target);
-    let r = to_wide(tmp);
-    let ok = unsafe {
-        ReplaceFileW(
-            t.as_ptr(),
-            r.as_ptr(),
-            std::ptr::null(),
-            REPLACEFILE_IGNORE_MERGE_ERRORS,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
-#[cfg(windows)]
-pub(super) fn keep_tmp_on_replace_error(err: &io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2};
-    // With lpBackupFileName = null, 1176 leaves tmp as the only copy and 1177 leaves the original under a temp name.
-    matches!(err.raw_os_error().map(|c| c as u32), Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2))
 }
 
 pub(super) fn split_atomic_target(path: &Path) -> io::Result<(&Path, &std::ffi::OsStr)> {
@@ -90,9 +123,13 @@ pub(super) fn write_tmp(dir: &Path, name: &std::ffi::OsStr, bytes: &[u8]) -> io:
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(name);
-    tmp_name.push(format!(".{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Relaxed)));
+    // not a name anybody can plant a link under in advance; and should one be there, it is not followed to make its target
+    tmp_name.push(format!(".{}.{}.{}.tmp", std::process::id(), SEQ.fetch_add(1, Relaxed), crate::secure::random_hex()));
     let tmp = dir.join(tmp_name);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mut f = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT).open(&tmp)?
+    };
     if let Err(e) = f.write_all(bytes) {
         drop(f);
         let _ = std::fs::remove_file(&tmp);
@@ -109,9 +146,14 @@ pub(super) fn rename_or_cleanup(tmp: &Path, target: &Path) -> io::Result<()> {
     res
 }
 
-/// Writes `bytes` to `path` via a unique sibling temp file and replaces it atomically with `rename`.
+/// Writes `bytes` to `path` via a unique sibling temp file and replaces it atomically with `rename`. For the files of
+/// the user's own profile: from an elevated process the write is link-safe instead (`secure::write`: no folder on the
+/// way may be a link), since that profile is writable by the unelevated user.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (dir, name) = split_atomic_target(path)?;
+    if crate::secure::elevated() {
+        return crate::secure::write(&absolute(path)?, bytes);
+    }
     if path.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -119,45 +161,80 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     rename_or_cleanup(&tmp, path)
 }
 
-/// Writes `text` to `dir/name` via a unique sibling temp file and replaces it atomically with `rename`.
+/// `path` made absolute against the current folder, without resolving any link.
+fn absolute(path: &Path) -> io::Result<PathBuf> {
+    if path.is_absolute() { Ok(path.to_path_buf()) } else { std::path::absolute(path) }
+}
+
+/// Writes `text` to `dir/name` via a unique sibling temp file and replaces it atomically with `rename`; link-safe from
+/// an elevated process, like `write_atomic_bytes`.
 pub(crate) fn write_atomic(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    if crate::secure::elevated() {
+        return crate::secure::write(&absolute(&dir.join(name))?, text.as_bytes());
+    }
     std::fs::create_dir_all(dir)?;
     let tmp = write_tmp(dir, std::ffi::OsStr::new(name), text.as_bytes())?;
     rename_or_cleanup(&tmp, &dir.join(name))
 }
 
+/// Writes a file of the shared folder: `dir\name` opened through the folder's handle, never through a link or a
+/// second hard link. A file that exists is overwritten in place, which keeps its owner and the write access users
+/// were given on it (and is all a normal user may do in the hardened folder); a missing one is created in one step.
+/// There is no fallback to a plain write by path.
 pub(super) fn write_file_in(dir: Option<&Path>, name: &str, text: &str) -> io::Result<()> {
     let dir = dir.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
-    std::fs::create_dir_all(dir)?;
-    let target = dir.join(name);
-    let res = write_tmp(dir, std::ffi::OsStr::new(name), text.as_bytes()).and_then(|tmp| {
-        #[cfg(windows)]
-        {
-            // Preserve the target file's existing per-file ACL when replacing a shared file.
-            match replace_preserving_acl(&target, &tmp) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => rename_or_cleanup(&tmp, &target),
-                Err(e) => {
-                    if !keep_tmp_on_replace_error(&e) {
-                        let _ = std::fs::remove_file(&tmp);
-                    }
-                    Err(e)
-                }
-            }
-        }
-        #[cfg(not(windows))]
-        rename_or_cleanup(&tmp, &target)
-    });
-    match res {
-        Ok(()) => Ok(()),
-        // Non-elevated settings apps may have ACL write access to an existing shared file without directory-create permission.
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => std::fs::write(&target, text),
-        Err(e) => Err(e),
+    prepared(dir)?;
+    let open = open_dir(dir, true)?;
+    if shared_for_users(dir, name) && open.info(name).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        // an elevated process must not create a shared file with the folder's own permissions (administrators only):
+        // the repair makes it, writable by users, and the text then goes into that file
+        harden_data_dir()?;
     }
+    open.write_in_place(name, text.as_bytes())
+}
+
+/// An elevated process is about to touch one of the `SHARED_FILES` of the real shared folder: the file has to stay
+/// (and stay writable by users) for the unelevated settings programs.
+fn shared_for_users(dir: &Path, name: &str) -> bool {
+    crate::secure::elevated() && data_dir().as_deref() == Some(dir) && SHARED_FILES.iter().any(|f| f.eq_ignore_ascii_case(name))
 }
 
 pub(crate) fn write_file(name: &str, text: &str) -> io::Result<()> {
     write_file_in(data_dir().as_deref(), name, text)
+}
+
+/// Writes a file of the shared folder that only privileged code writes (`update-state.txt`): replaced in one step,
+/// link-safe, the folder hardened first when the caller is elevated.
+pub(crate) fn write_private_file(name: &str, bytes: &[u8]) -> io::Result<()> {
+    let dir = data_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ProgramData"))?;
+    prepared(&dir)?;
+    open_dir(&dir, true)?.write(name, bytes)
+}
+
+/// Back to "no value": `dir\name` is deleted, or emptied where the folder does not let this user delete (an empty
+/// shared file reads as a missing one). Link-safe like `write_file_in`.
+pub(super) fn clear_file_in(dir: Option<&Path>, name: &str) -> io::Result<()> {
+    let Some(dir) = dir else { return Ok(()) };
+    prepared(dir)?;
+    let shared = shared_for_users(dir, name);
+    let dir = match open_dir(dir, false) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        r => r?,
+    };
+    if shared {
+        // an administrator could delete it, but no normal user could make it again in the hardened folder: the
+        // setting would be out of reach of the unelevated settings programs. It is emptied, as they do it.
+        return match dir.info(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => dir.write_in_place(name, b""),
+        };
+    }
+    match dir.remove_file(name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !crate::secure::is_link_refusal(&e) => dir.write_in_place(name, b""),
+        r => r,
+    }
 }
 
 pub(super) fn is_writable_in(dir: Option<&Path>, name: &str) -> bool {

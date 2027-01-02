@@ -20,7 +20,20 @@ use std::{
     time::Duration,
 };
 
+/// An `ms-settings:` address and nothing else: the scheme, then only what such an address is made of. The text comes
+/// from pinned items and menus the user's files hold, and ends up as an argument of explorer.exe.
+pub fn is_settings_uri(uri: &str) -> bool {
+    let u = uri.trim();
+    u.len() <= 512
+        && u.get(..12).is_some_and(|s| s.eq_ignore_ascii_case("ms-settings:"))
+        && u[12..].bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~?=&%+:/!,;@".contains(&b))
+}
+
 fn run(uri: &str) {
+    if !is_settings_uri(uri) {
+        return;
+    }
+    let uri = uri.trim();
     kill_stale();
     let mut started = false;
     let mut lent = std::ptr::null_mut();
@@ -41,8 +54,10 @@ fn run(uri: &str) {
     }
     // through explorer.exe: the page opens with the user's normal token even when this process is elevated
     // Explorer that never became the shell would take the address for a folder and show a file window (#328)
+    let explorer = crate::launch::system_program("explorer.exe");
     for _ in 0..if settings_shell() { 2 } else { 0 } {
-        let _ = Command::new(r"C:\Windows\explorer.exe").arg(uri).status();
+        // via `launch`: from an elevated caller Explorer is started with the session user's token, never with ours
+        crate::launch::executable_args(std::path::Path::new(&explorer), &[uri]);
         wait(80, || !proc::pids(SETTINGS).is_empty());
         // a cold start takes several seconds to make its window: raise it once it is there, not at a fixed moment
         wait(100, || proc::pids(SETTINGS).into_iter().any(showing));
@@ -128,7 +143,7 @@ pub(crate) fn own_exe() -> Option<std::path::PathBuf> {
 /// `%APPDATA%\winrust-settings-native.txt`: when it exists, Win+I and every `ms-settings:` address open Windows' own
 /// Settings instead of rust-settings (the bar's "Win+I opens" choice).
 fn native_marker() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("winrust-settings-native.txt"))
+    crate::launch::roaming_app_data_dir().map(|a| a.join("winrust-settings-native.txt"))
 }
 
 /// True when Windows' own Settings is chosen over rust-settings.
@@ -138,7 +153,7 @@ pub fn native() -> bool {
 
 pub fn set_native(on: bool) {
     if let Some(f) = native_marker() {
-        let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
+        let _ = if on { crate::secure::user_write(&f, b"1") } else { crate::secure::user_remove_file(&f) };
     }
 }
 
@@ -188,6 +203,9 @@ fn open_own_with(
 }
 
 fn open_with(uri: &str, own: bool) {
+    if !is_settings_uri(uri) {
+        return;
+    }
     // with the desktop user's normal token: topbar runs elevated, and an elevated rust-settings would skip UAC on
     // security changes, leak elevation to its children, and break drag-and-drop via UIPI (#2822)
     if open_own_with(uri, own, own_exe, crate::launch::executable_args) {
@@ -228,6 +246,17 @@ pub fn default_apps_uri(app: &str) -> String {
 mod tests {
     use super::{Own, explorer::should_wait_for_explorer, open_own_with, own_page};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_a_settings_address_is_handed_to_explorer() {
+        for ok in ["ms-settings:", "MS-Settings:display", " ms-settings:network-wifi ", "ms-settings:defaultapps?registeredAppMachine=WinRust%20Notepad", &super::default_apps_uri("A b&c")] {
+            assert!(super::is_settings_uri(ok), "{ok}");
+        }
+        for bad in ["", "ms-settings", "ms-settings:x y", "ms-settings:x\" /select,C:\\", "ms-settings:\\\\server\\share", "http://x", r"C:\Windows\System32\cmd.exe", "ms-settings:x\ny", "shell:ms-settings:", "ms-settings:é"] {
+            assert!(!super::is_settings_uri(bad), "{bad:?}");
+        }
+        assert!(!super::is_settings_uri(&format!("ms-settings:{}", "a".repeat(600))));
+    }
 
     #[test]
     fn default_apps_page_escapes_the_registered_name() {

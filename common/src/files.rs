@@ -48,7 +48,7 @@ impl Target {
 pub fn windows_explorer(exe: &str) -> bool {
     exe.eq_ignore_ascii_case("explorer")
         || exe.eq_ignore_ascii_case("explorer.exe")
-        || std::env::var("windir").is_ok_and(|dir| exe.eq_ignore_ascii_case(&format!(r"{dir}\explorer.exe")))
+        || exe.eq_ignore_ascii_case(&crate::launch::system_program("explorer.exe"))
 }
 
 /// Windows' sort key of a name: comparing two keys gives Explorer's own name order, where numbers count by value, so "2"
@@ -82,24 +82,44 @@ fn reparse(m: &fs::Metadata) -> bool {
 /// Younger files in a Temp folder may belong to an installer that is running or waits for a reboot.
 pub const TEMP_AGE: Duration = Duration::from_secs(24 * 3600);
 
+/// `old_enough` for the two dates an open handle reports (100 ns units since 1601), with `now` in the same units.
+fn old_enough_at(modified: u64, created: u64, now: u64, min_age: Duration) -> bool {
+    let age = min_age.as_nanos() / 100;
+    [modified, created].into_iter().all(|t| t <= now && (now - t) as u128 >= age)
+}
+
+/// Now as a FILETIME: 100 ns units since 1601.
+fn now_filetime() -> u64 {
+    const TO_1970: u64 = 11_644_473_600;
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| (d.as_secs() + TO_1970) * 10_000_000 + d.subsec_nanos() as u64 / 100)
+}
+
 /// Deletes the files under `dir` that are at least `min_age` old, and folders of that age once they are empty; files in use,
 /// links and junctions are left alone. Returns (bytes freed, files deleted).
+///
+/// The walk goes down through directory handles and every file is judged and deleted through its own handle
+/// (`secure::Dir`): a folder swapped for a junction while this runs is not entered, so nothing outside `dir` can be
+/// deleted. An elevated caller also refuses a `dir` that is itself reached through a link.
 pub fn clean_dir(dir: &Path, min_age: Duration) -> (u64, u32) {
+    use crate::secure::Dir;
+    let top = if crate::secure::elevated() { Dir::open_nolinks(dir, false) } else { Dir::open_trusted(dir) };
+    top.map_or((0, 0), |d| clean(&d, min_age, 0))
+}
+
+fn clean(dir: &crate::secure::Dir, min_age: Duration, depth: usize) -> (u64, u32) {
     let (mut bytes, mut files) = (0u64, 0u32);
-    let Ok(rd) = fs::read_dir(dir) else { return (0, 0) };
-    for e in rd.flatten() {
-        let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-        if reparse(&m) {
-            continue;
-        }
-        if m.is_dir() {
-            let (b, f) = clean_dir(&e.path(), min_age);
-            (bytes, files) = (bytes + b, files + f);
-            if old_enough(&m, min_age) {
-                let _ = fs::remove_dir(e.path()); // only succeeds when empty
+    let Ok(entries) = dir.entries() else { return (0, 0) };
+    for e in entries.iter().filter(|e| !e.is_link()) {
+        let old = |i: &crate::secure::Info| old_enough_at(i.modified, i.created, now_filetime(), min_age);
+        if e.is_dir() {
+            // `dir` refuses a link, also one that took the folder's place after the listing
+            if let (true, Ok(sub)) = (depth < 64, dir.dir(&e.name, false)) {
+                let (b, f) = clean(&sub, min_age, depth + 1);
+                (bytes, files) = (bytes + b, files + f);
             }
-        } else if old_enough(&m, min_age) && fs::remove_file(e.path()).is_ok() {
-            (bytes, files) = (bytes + m.len(), files + 1);
+            let _ = dir.remove_empty_dir_if(&e.name, old); // only succeeds when empty
+        } else if let Ok(Some(gone)) = dir.remove_file_if(&e.name, old) {
+            (bytes, files) = (bytes + gone.size, files + 1);
         }
     }
     (bytes, files)
@@ -152,6 +172,37 @@ mod tests {
         assert_eq!(clean_dir(&d, Duration::ZERO), (15, 2));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir(&d).unwrap();
+    }
+
+    #[test]
+    fn cleaning_does_not_go_through_a_junction() {
+        let d = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("rs-clean-junction-{}", std::process::id()));
+        let _ = crate::secure::remove_dir_all(&d);
+        let (temp, outside) = (d.join("temp"), d.join("outside"));
+        std::fs::create_dir_all(temp.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), [0u8; 7]).unwrap();
+        std::fs::write(temp.join("real").join("old.tmp"), [0u8; 3]).unwrap();
+        let plain = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        let made = std::process::Command::new(crate::launch::system_program("cmd")).args(["/C", "mklink", "/J", &plain(&temp.join("link")), &plain(&outside)]).output().is_ok_and(|o| o.status.success());
+        assert!(made);
+        assert_eq!(dir_bytes(&temp, Duration::ZERO), 3);
+        assert_eq!(clean_dir(&temp, Duration::ZERO), (3, 1));
+        assert!(outside.join("keep.txt").is_file(), "what a junction points to is not cleaned");
+        assert!(temp.join("link").exists() && !temp.join("real").exists());
+        crate::secure::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ages_are_told_from_both_dates() {
+        let day = Duration::from_secs(24 * 3600);
+        let (unit, now) = (10_000_000u64, 500_000 * 10_000_000u64);
+        assert!(old_enough_at(now - 90_000 * unit, now - 90_000 * unit, now, day));
+        assert!(!old_enough_at(now - 90_000 * unit, now - 60 * unit, now, day), "made a minute ago");
+        assert!(!old_enough_at(now - 60 * unit, now - 90_000 * unit, now, day));
+        assert!(!old_enough_at(now + unit, now - 90_000 * unit, now, day), "a date in the future is not old");
+        assert!(old_enough_at(now, now, now, Duration::ZERO));
+        assert!(now_filetime() > 133_000_000_000_000_000, "after 2022");
     }
 
     #[test]
