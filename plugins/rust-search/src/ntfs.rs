@@ -202,15 +202,51 @@ pub(crate) fn maintain(drive: char, sh: Arc<Mutex<Shared>>) {
     }
 }
 
-/// Per-drive snapshot path. Under the account's own LOCALAPPDATA: for the SYSTEM service that is its private
+/// Who the server runs as decides where its snapshot may live.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Runner {
+    /// The boot task: SYSTEM's own profile, which only SYSTEM and administrators can write to.
+    System,
+    /// An administrator's own elevated run: the profile is also written by that person's normal programs.
+    Elevated,
+    Normal,
+}
+
+pub(crate) fn runner() -> Runner {
+    if winrust_common::secure::is_system() {
+        Runner::System
+    } else if winrust_common::secure::elevated() {
+        Runner::Elevated
+    } else {
+        Runner::Normal
+    }
+}
+
+/// The folder of the snapshots. The server runs as SYSTEM or elevated, so the folder is never what the environment
+/// says (`%LOCALAPPDATA%` is whatever started the program): SYSTEM's profile is under the Windows folder as Windows
+/// names it, anyone else's is asked of Windows (`launch::local_app_data_dir`).
+pub(crate) fn snapshot_dir(who: Runner, local_app_data: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    match who {
+        Runner::System => Some(system_cache_dir()),
+        _ => local_app_data().filter(|p| p.is_absolute()).map(|p| p.join("rs-search")),
+    }
+}
+
+/// Per-drive snapshot path. Under the account's own profile: for the SYSTEM service that is its private
 /// profile, so other users cannot read a listing of every file name on the disk.
 pub(crate) fn index_path(drive: char) -> Option<PathBuf> {
-    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("rs-search").join(format!("index-{drive}.bin")))
+    Some(snapshot_dir(runner(), winrust_common::launch::local_app_data_dir)?.join(format!("index-{drive}.bin")))
 }
+
+/// A snapshot is some 80 MB; nothing near this is one.
+const SNAPSHOT_MAX: u64 = 4 << 30;
 
 /// The saved index and the journal position to resume from, if it still fits this volume's journal.
 pub(crate) fn load_saved(drive: char, j: &USN_JOURNAL_DATA_V0) -> Option<(Index, i64)> {
-    let (idx, jid, usn) = Index::read_from(&fs::read(index_path(drive)?).ok()?)?;
+    let path = index_path(drive)?;
+    // an elevated run reads from a profile that normal programs write to: never through a link put there
+    let bytes = if runner() == Runner::Elevated { winrust_common::secure::read(&path, SNAPSHOT_MAX).ok()? } else { fs::read(path).ok()? };
+    let (idx, jid, usn) = Index::read_from(&bytes)?;
     (jid == j.UsnJournalID && usn >= j.FirstUsn && usn <= j.NextUsn).then_some((idx, usn))
 }
 
@@ -235,6 +271,11 @@ pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::R
 pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
     let Some(path) = index_path(drive) else { return };
     let r = save_with(sh, |bytes| {
+        if runner() == Runner::Elevated {
+            // the folder is in a profile that normal programs write to: no folder on the way may be a link, and the
+            // file is replaced through handles (`secure::write`), not by a path that can be pointed elsewhere
+            return winrust_common::secure::write(&path, bytes);
+        }
         let tmp = path.with_extension("tmp");
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&tmp, bytes)?;

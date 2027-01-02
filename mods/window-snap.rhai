@@ -1,7 +1,7 @@
 // name: Window snapper
 // author: Resolutefemi
 // description: Global hotkeys to snap the active window left, right, or full screen
-// permissions: windows
+// permissions: windows, hotkeys
 
 hotkey "Win+Alt+Left" {
     active().snap("left");

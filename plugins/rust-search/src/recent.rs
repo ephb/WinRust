@@ -11,7 +11,7 @@ pub const MAX: usize = 30;
 type Entry = (u64, String);
 
 fn history_file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("WinRust").join("search-history.tsv"))
+    winrust_common::launch::local_app_data_dir().map(|p| p.join("WinRust").join("search-history.tsv"))
 }
 
 fn read_file(f: &Path) -> Vec<Entry> {
@@ -27,15 +27,11 @@ fn read_file(f: &Path) -> Vec<Entry> {
     out
 }
 
-/// Temp file + rename, so a crash never leaves a torn history behind.
+/// Temp file + rename, so a crash never leaves a torn history behind (`secure::user_write_atomic`: should the card
+/// ever run elevated, not through a link somebody put into the profile).
 fn write_file(f: &Path, list: &[Entry]) {
-    let Some(dir) = f.parent() else { return };
-    let _ = std::fs::create_dir_all(dir);
-    let tmp = f.with_extension("tmp");
     let body: String = list.iter().map(|(t, p)| format!("{t}\t{p}\n")).collect();
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, f);
-    }
+    let _ = winrust_common::secure::user_write_atomic(f, body.as_bytes());
 }
 
 fn remember_in(f: &Path, path: &str) {

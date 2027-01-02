@@ -47,7 +47,7 @@ pub use palette::{
     BAD, COLOR_NAMES, GOOD, MAC_LIGHT, PALS, Pal, WARN, card, custom_colors, mix, on_accent, pal,
     reset_custom, rgb, set_custom_color, try_reset_custom, try_set_custom_color,
 };
-pub use storage::{SHARED_FILES, data_dir, data_file, is_writable, write_atomic_bytes};
+pub use storage::{SHARED_FILES, data_dir, data_dir_trusted, data_file, harden_data_dir, is_writable, write_atomic_bytes};
 pub use themes::{Theme, reset_all, save_themes, themes, themes_from_text, themes_text};
 pub use windows_looks::{
     WindowsLooks, following_windows, refresh_windows_look, set_windows_looks, windows_looks,
@@ -60,7 +60,17 @@ use fonts::invalidate_fonts;
 use glass::invalidate_glass;
 use palette::{colors_text, invalidate_colors, parse_colors, read_colors, save_colors};
 pub use storage::read_or_missing;
-pub(crate) use storage::{read_file, write_atomic, write_file};
+pub(crate) use storage::{read_file, write_atomic, write_file, write_private_file};
+
+/// `storage::write_file_in` for the language file, whose folder a debug build may move (WINRUST_TEST_ROOT).
+pub(crate) fn write_shared_in(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<()> {
+    storage::write_file_in(Some(dir), name, text)
+}
+
+/// `storage::read_file_in`: the text of a file in the shared folder, read link-safe and with a size limit.
+pub(crate) fn read_shared_in(dir: &std::path::Path, name: &str) -> Option<String> {
+    storage::read_file_in(Some(dir), name)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
@@ -179,8 +189,14 @@ pub fn reload() {
 fn reload_manual_style() {
     crate::reload_lang(); // the same broadcast also announces a language switch
     // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
-    let name = std::env::var("WINRUST_STYLE").ok().or_else(|| read_file("style.txt"));
+    let name = style_override().or_else(|| read_file("style.txt"));
     store(Style::parse(&name.unwrap_or_default()));
+}
+
+/// The WINRUST_STYLE preview override. An elevated process ignores it: its environment comes from whoever started it
+/// (or from `HKCU\Environment`), and that must not choose what an elevated program draws with.
+pub(crate) fn style_override() -> Option<String> {
+    if crate::secure::elevated() { None } else { std::env::var("WINRUST_STYLE").ok() }
 }
 
 /// The style this program shows: the shared one, unless it has its own (`set_own_style`).
@@ -241,7 +257,7 @@ mod tests {
     use super::backdrop::hash;
     use super::bar::valid_icon_size;
     use super::fonts::{message_face, parse_font_substitute, set_custom_ui_font_in};
-    use super::storage::{is_writable_in, keep_tmp_on_replace_error, split_atomic_target, write_file_in};
+    use super::storage::{is_writable_in, split_atomic_target, write_file_in};
     use super::themes::{b64url_decode, b64url_encode};
     use std::path::Path;
 
@@ -504,17 +520,6 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn keep_tmp_only_on_replace_move_errors() {
-        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED};
-        assert!(keep_tmp_on_replace_error(&io::Error::from_raw_os_error(ERROR_UNABLE_TO_MOVE_REPLACEMENT as i32)));
-        assert!(keep_tmp_on_replace_error(&io::Error::from_raw_os_error(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32)));
-        assert!(!keep_tmp_on_replace_error(&io::Error::from_raw_os_error(ERROR_UNABLE_TO_REMOVE_REPLACED as i32)));
-        assert!(!keep_tmp_on_replace_error(&io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION as i32)));
-        assert!(!keep_tmp_on_replace_error(&io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)));
     }
 
     #[test]

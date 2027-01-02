@@ -74,7 +74,7 @@ pub fn expand(s: &str) -> String {
 
 fn history_file() -> Option<PathBuf> {
     // per user (it is what this person typed), not the shared ProgramData
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("WinRust").join("run-history.txt"))
+    winrust_common::launch::local_app_data_dir().map(|p| p.join("WinRust").join("run-history.txt"))
 }
 
 pub fn history() -> Vec<String> {
@@ -93,8 +93,7 @@ pub fn remember(line: &str) {
     let mut h = history();
     remember_in(&mut h, line);
     if let Some(f) = history_file() {
-        let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, h.join("\n"));
+        let _ = winrust_common::secure::user_write(&f, h.join("\n").as_bytes()); // makes the folder; link-safe if elevated
     }
 }
 
@@ -164,8 +163,7 @@ const POPULAR: usize = 8;
 /// the System32 path does not.
 pub fn past_alias(file: &str) -> String {
     if file.eq_ignore_ascii_case("notepad") || file.eq_ignore_ascii_case("notepad.exe") {
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        return format!(r"{root}\System32\notepad.exe");
+        return winrust_common::launch::system_program("notepad.exe"); // the folder Windows names, not %SystemRoot%
     }
     file.to_string()
 }

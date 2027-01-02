@@ -20,13 +20,14 @@ pub(super) fn windows_of(pids: &[u32]) -> Vec<(isize, u32)> {
 }
 
 /// Asks `windows` to close and waits up to 3 s for their processes to end: Notepad may hold unsaved text. Processes without
-/// a window are ended. None is started again: which of the tools were open is not known.
-pub(super) fn close(pids: &[u32], windows: &[(isize, u32)]) {
+/// a window are ended by `end` (which checks that the process still is the one that was listed). None is started
+/// again: which of the tools were open is not known.
+pub(super) fn close(pids: &[u32], windows: &[(isize, u32)], end: impl Fn(u32)) {
     for &(w, _) in windows {
         unsafe { PostMessageW(w as HWND, WM_CLOSE, 0, 0) };
     }
     for pid in pids.iter().filter(|pid| !windows.iter().any(|(_, p)| p == *pid)) {
-        crate::proc::kill(*pid);
+        end(*pid);
     }
     for _ in 0..15 {
         std::thread::sleep(std::time::Duration::from_millis(200));
