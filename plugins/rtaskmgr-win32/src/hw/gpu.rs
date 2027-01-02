@@ -1,5 +1,5 @@
 use std::ptr::null_mut;
-use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryW};
+use winapi::um::libloaderapi::{FreeLibrary, GetProcAddress, LoadLibraryExW};
 use super::wide;
 
 // ======================= GPU: реестр и NVML =======================
@@ -65,9 +65,14 @@ struct NvmlMemory {
 impl Nvml {
     pub fn new() -> Option<Nvml> {
         unsafe {
-            let mut lib = LoadLibraryW(wide("nvml.dll").as_ptr());
+            // System32 only, then NVIDIA's own folder by its full path: the default search would go on through the
+            // current folder and PATH, where anyone can put an nvml.dll for an elevated task manager to load
+            const SEARCH_DLL_LOAD_DIR: u32 = 0x100;
+            const SEARCH_SYSTEM32: u32 = 0x800;
+            let mut lib = LoadLibraryExW(wide("nvml.dll").as_ptr(), std::ptr::null_mut(), SEARCH_SYSTEM32);
             if lib.is_null() {
-                lib = LoadLibraryW(wide(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll").as_ptr());
+                let nvsmi = format!(r"{}\NVIDIA Corporation\NVSMI\nvml.dll", winrust_common::launch::program_files_dir());
+                lib = LoadLibraryExW(wide(&nvsmi).as_ptr(), std::ptr::null_mut(), SEARCH_DLL_LOAD_DIR | SEARCH_SYSTEM32);
             }
             if lib.is_null() {
                 return None;

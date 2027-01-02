@@ -9,6 +9,8 @@ use std::{cmp::Reverse, time::{Duration, SystemTime, UNIX_EPOCH}};
 use windows_sys::Win32::System::Console::{ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode};
 
 pub(super) const QUAR_DAYS: u64 = 30;
+/// How many of an item's folders the list names before it says "and N more".
+const SHOWN_PATHS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Risk { Safe, Rebuild, Ask }
@@ -21,14 +23,15 @@ pub(super) fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or
 
 /// The known places. Paths that do not exist are dropped later, so rules for software you do not have cost nothing.
 fn rules() -> Vec<Item> {
-    let var = |k: &str| env::var_os(k).map(PathBuf::from);
-    let (local, roam, home, win, pdata) = (var("LOCALAPPDATA"), var("APPDATA"), var("USERPROFILE"), var("SystemRoot"), var("ProgramData"));
+    // from Windows and the account's own profile, never from the environment of this elevated process (see `places`)
+    let Places { local, roam, home, temp, win, pdata } = places();
+    let (win, pdata) = (Some(win), Some(pdata));
     let at = |b: &Option<PathBuf>, rel: &[&str]| -> Vec<PathBuf> { b.iter().flat_map(|b| rel.iter().map(move |r| b.join(r))).collect() };
     let mut v: Vec<Item> = vec![];
     let mut add = |risk, label: &str, note, paths: Vec<PathBuf>| v.push(Item { risk, how: How::Wipe, label: label.into(), note, paths, bytes: 0, min_age: Duration::ZERO });
 
     add(Risk::Safe, t!("Временные файлы", "Temporary files", ja: "一時ファイル", pt: "Arquivos temporários", zh: "临时文件", es: "Archivos temporales", de: "Temporäre Dateien", fr: "Fichiers temporaires", tr: "Geçici dosyalar", tw: "暫存檔", uk: "Тимчасові файли"), t!("Мусор от программ и установщиков. Программы создадут нужное заново.", "Junk left by programs and installers. Programs will recreate what they need.", ja: "プログラムやインストーラーが残した不要ファイルです。必要なものはプログラムが再作成します。", pt: "Lixo deixado por programas e instaladores. Os programas recriam o que precisarem.", zh: "程序和安装程序留下的垃圾文件。程序会重新创建所需内容。", es: "Restos que dejan los programas y los instaladores. Los programas vuelven a crear lo que necesitan.", de: "Überreste von Programmen und Installationsprogrammen. Programme erstellen bei Bedarf neu, was sie brauchen.", fr: "Fichiers inutiles laissés par les programmes et les installeurs. Les programmes recréeront ce dont ils ont besoin.", tr: "Programların ve kurucuların bıraktığı kalıntılar. Gerekeni yeniden oluştururlar.", tw: "程式與安裝程式留下的垃圾檔案。程式需要時會自行重新建立。", uk: "Залишки від програм та інсталяторів. Програми створять потрібне знову."),
-        [var("TEMP").into_iter().collect::<Vec<_>>(), at(&win, &["Temp"])].concat());
+        [temp.into_iter().collect::<Vec<_>>(), at(&win, &["Temp"])].concat());
     add(Risk::Safe, t!("Отчёты об ошибках и дампы падений", "Error reports and crash dumps", ja: "エラーレポートとクラッシュダンプ", pt: "Relatórios de erros e despejos de falhas", zh: "错误报告和崩溃转储", es: "Informes de errores y volcados de bloqueo", de: "Fehlerberichte und Absturzabbilder", fr: "Rapports d’erreurs et vidages sur incident", tr: "Hata raporları ve çökme dökümleri", tw: "錯誤報告與損毀傾印", uk: "Звіти про помилки та дампи збоїв"), t!("Данные о сбоях программ для разработчиков. Вам они не нужны.", "Program crash data for developers. You do not need it.", ja: "開発者向けのプログラムのクラッシュデータです。通常は不要です。", pt: "Dados de falhas de programas para desenvolvedores. Você não precisa deles.", zh: "供开发者使用的程序崩溃数据。你不需要它。", es: "Datos de bloqueos de programas para sus desarrolladores. No los necesitas.", de: "Absturzdaten von Programmen für Entwickler. Sie brauchen sie nicht.", fr: "Données de plantage des programmes destinées aux développeurs. Vous n’en avez pas besoin.", tr: "Geliştiriciler için program çökme verileri. Bunlara ihtiyacın yok.", tw: "供開發人員使用的程式當機資料。您不需要這些檔案。", uk: "Дані про збої програм для розробників. Вам вони не потрібні."),
         [at(&pdata, &["Microsoft/Windows/WER/ReportArchive", "Microsoft/Windows/WER/ReportQueue"]), at(&local, &["CrashDumps"]), at(&win, &["Minidump"])].concat());
     add(Risk::Safe, t!("Кеш обновлений Windows", "Windows Update cache", ja: "Windows Update のキャッシュ", pt: "Cache do Windows Update", zh: "Windows 更新缓存", es: "Caché de Windows Update", de: "Windows-Update-Cache", fr: "Cache de Windows Update", tr: "Windows Update önbelleği", tw: "Windows Update 快取", uk: "Кеш оновлень Windows"), t!("Уже установленные обновления. Что понадобится, Windows скачает заново.", "Updates that are already installed. Windows re-downloads what it needs.", ja: "インストール済みの更新プログラムです。必要なものは Windows が再ダウンロードします。", pt: "Atualizações já instaladas. O Windows baixa de novo o que precisar.", zh: "已安装的更新。Windows 会重新下载所需内容。", es: "Actualizaciones que ya están instaladas. Windows vuelve a descargar lo que necesite.", de: "Bereits installierte Updates. Was benötigt wird, lädt Windows erneut herunter.", fr: "Mises à jour déjà installées. Windows retéléchargera ce dont il a besoin.", tr: "Zaten yüklenmiş güncellemeler. Gerekeni Windows yeniden indirir.", tw: "已安裝的更新。Windows 需要時會重新下載。", uk: "Уже встановлені оновлення. Усе потрібне Windows завантажить повторно."),
@@ -82,6 +85,8 @@ fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> V
         let low = path.to_lowercase();
         if low.contains("\\appdata\\") || low[3..].starts_with("program files") || low[3..].starts_with("windows") { continue; }
         let p = PathBuf::from(path);
+        // a folder that is only called `target` may hold anything: cargo's own marker has to be in it
+        if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target")) && !cargo_output(&p) { continue; }
         if !idle(&p, 30) { continue; } // still being built or installed into: somebody is working here
         out.push((p, tot.get(&id).copied().unwrap_or(0)));
     }
@@ -91,7 +96,7 @@ fn projects(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) -> V
 /// Old installers and archives lying in Downloads (top level only).
 fn old_downloads(drive: char) -> Option<Item> {
     const EXT: [&str; 7] = ["exe", "msi", "msix", "iso", "zip", "rar", "7z"];
-    let dl = env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).filter(|p| on_drive(p, drive))?;
+    let dl = home().map(|h| h.join("Downloads")).filter(|p| on_drive(p, drive))?;
     let paths: Vec<PathBuf> = fs::read_dir(&dl).ok()?.flatten().filter(|e| {
         let p = e.path();
         e.metadata().is_ok_and(|m| m.is_file() && quiet_for(&m, 90)) && p.extension().is_some_and(|x| EXT.contains(&x.to_string_lossy().to_lowercase().as_str()))
@@ -103,7 +108,7 @@ fn old_downloads(drive: char) -> Option<Item> {
 /// Biggest forgotten videos/archives/installers in the user's own folders (not cloud folders, not AppData).
 fn big_old(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, skip: &[PathBuf]) -> Vec<Item> {
     const EXT: [&str; 10] = ["mp4", "mkv", "avi", "mov", "iso", "zip", "rar", "7z", "exe", "msi"];
-    let Some(me) = env::var("USERPROFILE").ok().filter(|h| on_drive(Path::new(h), drive)).map(|h| h.to_lowercase() + "\\") else { return vec![] };
+    let Some(me) = home().filter(|h| on_drive(h, drive)).map(|h| h.to_string_lossy().to_lowercase() + "\\") else { return vec![] };
     const NO: [&str; 6] = ["\\appdata\\", "\\programdata\\", "onedrive", "google drive", "dropbox", "yandex"];
     let mut c: Vec<(u64, u32)> = recs.iter()
         .filter(|(id, r)| !r.dir && tot.get(*id).is_some_and(|&s| s >= 1 << 30) && r.name.rsplit_once('.').is_some_and(|(_, e)| EXT.contains(&e.to_lowercase().as_str())))
@@ -146,12 +151,13 @@ fn select(s: &str, sel: &mut [bool]) {
 }
 
 
+mod moving;
 mod own_bin;
 mod paths;
 mod quarantine;
 mod system;
 use own_bin::own_bin;
-use paths::{idle, in_profile, linked, on_drive, quiet_for, size_of, subdirs};
+use paths::{Places, cargo_output, home, idle, in_profile, linked, on_drive, places, quiet_for, size_of, subdirs};
 use system::{free_space, measure, records_access, system_items, system_tool};
 
 pub use quarantine::{purge, quarantined, restore};
@@ -203,6 +209,11 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
         }
         let fate = match (i.risk, i.how) { (Risk::Ask, How::Quarantine) => t!(" Уйдёт в карантин на 30 дней, можно вернуть (rs-du --restore).", " It goes to quarantine for 30 days and can be restored (rs-du --restore).", ja: "30 日間は隔離され、復元できます (rs-du --restore)。", pt: " Vai para a quarentena por 30 dias e pode ser restaurado (rs-du --restore).", zh: " 会进入隔离区保留 30 天，可以恢复（rs-du --restore）。", es: " Va a cuarentena durante 30 días y se puede restaurar (rs-du --restore).", de: " Es kommt für 30 Tage in die Quarantäne und kann wiederhergestellt werden (rs-du --restore).", fr: " Il est mis en quarantaine pendant 30 jours et peut être restauré (rs-du --restore).", tr: " 30 gün karantinada tutulur ve geri yüklenebilir (rs-du --restore).", tw: " 將移至隔離區保留 30 天，可透過 rs-du --restore 還原。", uk: " Переміститься до карантину на 30 днів, можна відновити (rs-du --restore)."), (Risk::Ask, How::Wipe | How::Remove) => t!(" Удалится навсегда.", " It is deleted permanently.", ja: "完全に削除されます。", pt: " É excluído permanentemente.", zh: " 将永久删除。", es: " Se elimina de forma permanente.", de: " Es wird dauerhaft gelöscht.", fr: " Il est SUPPRIMÉ DÉFINITIVEMENT.", tr: " Kalıcı olarak silinir.", tw: " 將永久刪除。", uk: " Буде видалено назавжди."), _ => "" };
         println!("{:>3}. {:>9}  {}\n{:>16}{}{fate}", n + 1, if i.how == How::Components { "?".into() } else { human(i.bytes) }, i.label, "", i.note);
+        // where it really is: what will be emptied or removed is shown before the question, not only logged after it
+        if matches!(i.how, How::Wipe | How::Remove) {
+            for p in i.paths.iter().take(SHOWN_PATHS) { println!("{:>16}{}", "", p.display()); }
+            if i.paths.len() > SHOWN_PATHS { println!("{:>16}... +{}", "", i.paths.len() - SHOWN_PATHS); }
+        }
     }
     let mut sel: Vec<bool> = items.iter().map(|i| all || if safe_only { i.risk == Risk::Safe } else { i.risk != Risk::Ask }).collect();
     let sum = |sel: &[bool]| -> u64 { items.iter().zip(sel).filter(|(_, s)| **s).map(|(i, _)| i.bytes).sum() };
@@ -215,11 +226,11 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     if !sel.contains(&true) { if ask { line(t!("Ничего не удалено. Нажмите Enter, чтобы закрыть.", "Nothing was deleted. Press Enter to close.", ja: "何も削除されませんでした。Enter キーを押すと閉じます。", pt: "Nada foi excluído. Pressione Enter para fechar.", zh: "未删除任何内容。按 Enter 关闭。", es: "No se eliminó nada. Pulsa Enter para cerrar.", de: "Es wurde nichts gelöscht. Drücken Sie Enter zum Schließen.", fr: "Aucun élément n’a été supprimé. Appuyez sur Entrée pour fermer.", tr: "Hiçbir şey silinmedi. Kapatmak için Enter'a basın.", tw: "未刪除任何項目。按 Enter 鍵關閉。", uk: "Нічого не видалено. Натисніть Enter, щоб закрити.")); } return; }
 
     purge(drive, false);
-    let log = env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("rs-du")).unwrap_or_default();
-    let _ = fs::create_dir_all(&log);
-    if !linked(&log) && let Ok(mut f) = fs::File::create(log.join("clean-log.txt")) {
-        for (i, _) in items.iter().zip(&sel).filter(|(_, s)| **s) { for p in &i.paths { let _ = writeln!(f, "{}\t{}", i.bytes, p.display()); } }
-    }
+    // the list of what goes, in the user's profile: written without following a link when this runs elevated
+    let log = places().local.map(|l| l.join("rs-du").join("clean-log.txt"));
+    let mut text = String::new();
+    for (i, _) in items.iter().zip(&sel).filter(|(_, s)| **s) { for p in &i.paths { text += &format!("{}\t{}\n", i.bytes, p.display()); } }
+    let logged = log.as_ref().is_some_and(|f| winrust_common::secure::user_write(f, text.as_bytes()).is_ok());
     let (stamp, mut seq, mut freed, mut held) = (now(), 0, 0u64, 0u64);
     for (i, _) in items.iter().zip(&sel).filter(|(_, s)| **s) {
         if matches!(i.how, How::Components | How::Hibernation) {
@@ -248,7 +259,7 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
         if left > 0 && i.how != How::Quarantine { println!("{}", tf!("частично осталось {} (занято программой или нет прав): {}", "partially left {} (in use by a program or no rights): {}", ja: "{} が残りました (プログラムが使用中、または権限がありません): {}", pt: "{} restaram parcialmente (em uso por um programa ou sem permissão): {}", zh: "部分残留 {}（被程序占用或没有权限）：{}", es: "quedó en parte {} (en uso por un programa o sin permisos): {}", de: "teilweise übrig geblieben: {} (von einem Programm verwendet oder keine Rechte): {}", fr: "{} partiellement conservé (utilisé par un programme ou droits insuffisants) : {}", tr: "{} kısmen kaldı (program kullanıyor veya izin yok): {}", tw: "部分殘留 {}（正被程式使用中或權限不足）：{}", uk: "частково залишилося {} (зайнято програмою або немає прав): {}", human(left), i.label)); }
     }
     println!("{}", tf!("\nОсвобождено: {}. В карантине: {} (место вернётся через {QUAR_DAYS} дней или после rs-du --purge).", "\nFreed: {}. In quarantine: {} (the space returns in {QUAR_DAYS} days or after rs-du --purge).", ja: "\n解放: {}。隔離中: {} ({QUAR_DAYS} 日後、または rs-du --purge の後に容量が戻ります)。", pt: "\nLiberado: {}. Em quarentena: {} (o espaço volta em {QUAR_DAYS} dias ou após rs-du --purge).", zh: "已释放：{}。隔离区中：{}（这部分空间将在 {QUAR_DAYS} 天后或执行 rs-du --purge 后收回）。", es: "\nLiberado: {}. En cuarentena: {} (el espacio vuelve en {QUAR_DAYS} días o tras rs-du --purge).", de: "\nFreigegeben: {}. In Quarantäne: {} (der Platz wird in {QUAR_DAYS} Tagen oder nach rs-du --purge frei).", fr: "\nEspace libéré : {}. En quarantaine : {} (l’espace sera récupéré dans {QUAR_DAYS} jours ou après rs-du --purge).", tr: "\nAçılan alan: {}. Karantinada: {} (alan {QUAR_DAYS} gün sonra veya rs-du --purge ile geri alınır).", tw: "\n已釋放：{}。隔離區中：{}（空間將於 {QUAR_DAYS} 天後或執行 rs-du --purge 後釋出）。", uk: "\nЗвільнено: {}. У карантині: {} (місце повернеться через {QUAR_DAYS} днів або після rs-du --purge).", human(freed), human(held)));
-    println!("{}", tf!("Список: {}", "List: {}", ja: "一覧: {}", pt: "Lista: {}", zh: "列表：{}", es: "Lista: {}", de: "Liste: {}", fr: "Liste : {}", tr: "Liste: {}", tw: "清單：{}", uk: "Список: {}", log.join("clean-log.txt").display()));
+    if let Some(f) = log.filter(|_| logged) { println!("{}", tf!("Список: {}", "List: {}", ja: "一覧: {}", pt: "Lista: {}", zh: "列表：{}", es: "Lista: {}", de: "Liste: {}", fr: "Liste : {}", tr: "Liste: {}", tw: "清單：{}", uk: "Список: {}", f.display())); }
     if ask { line(t!("Нажмите Enter, чтобы закрыть.", "Press Enter to close.", ja: "Enter キーを押すと閉じます。", pt: "Pressione Enter para fechar.", zh: "按 Enter 关闭。", es: "Pulsa Enter para cerrar.", de: "Drücken Sie Enter zum Schließen.", fr: "Appuyez sur Entrée pour fermer.", tr: "Kapatmak için Enter'a basın.", tw: "按 Enter 鍵關閉。", uk: "Натисніть Enter, щоб закрити.")); }
 }
 
@@ -293,7 +304,7 @@ mod tests {
         assert_eq!(on_same[0].bytes, 1 << 20);
         assert!(on_same[1].how == How::Components);
         assert_eq!(on_same[1].paths, vec![winsxs.clone()]);
-        if let Some(home) = env::var_os("USERPROFILE").map(PathBuf::from) {
+        if let Some(home) = home() {
             let home_drive = home.to_string_lossy().chars().next().unwrap().to_ascii_uppercase();
             let diff = if home_drive == 'Z' { 'Y' } else { 'Z' };
             assert!(old_downloads(diff).is_none());
@@ -310,7 +321,7 @@ mod tests {
 
     #[test]
     fn windows_items_are_offered_only_on_its_own_drive_and_never_by_default() {
-        let win = env::var("SystemRoot").unwrap().chars().next().unwrap();
+        let win = winrust_common::launch::windows_dir().chars().next().unwrap();
         assert!(system_items(win).iter().all(|i| i.risk == Risk::Ask) && !system_items(win).is_empty());
         assert!(system_items(if win.eq_ignore_ascii_case(&'Z') { 'Y' } else { 'Z' }).is_empty());
     }

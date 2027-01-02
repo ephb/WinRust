@@ -13,8 +13,8 @@ mod launch;
 mod process;
 
 pub use diag::{Spi, cpu_times_each, core_load, dpc_share, fold_cpu_times, hung_windows, private_working_sets, totals, window_titles};
-pub use launch::{is_admin, relaunch_as_admin, run_elevated_task, run_task, run_unelevated, start_real_taskmgr, taskmgr_args};
-pub use process::{PRIORITIES, end, end_and_wait, ensure_priority, kill, priority_name, process_cpu_time, process_user, set_affinity, set_efficiency, set_priority, suspend};
+pub use launch::{HANDOVER, is_admin, relaunch_as_admin, run_task, run_unelevated, start_real_taskmgr, taskmgr_args};
+pub use process::{PRIORITIES, end, end_and_wait, ensure_priority, image_path, is_critical, kill_named, priority_name, process_cpu_time, process_user, set_affinity, set_efficiency, set_priority, suspend};
 
 pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -248,6 +248,25 @@ mod tests {
         let all = private_working_sets();
         assert!(all.len() > 20);
         assert!(all[&std::process::id()] > 0);
+    }
+
+    #[test]
+    fn this_process_has_a_path_and_is_not_critical() {
+        let me = std::process::id();
+        assert_eq!(image_path(me).map(std::path::PathBuf::from), std::env::current_exe().ok());
+        assert!(!is_critical(me));
+        assert_eq!(image_path(u32::MAX - 3), None);
+        assert!(!is_critical(u32::MAX - 3), "no such PID");
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_ended_under_the_old_name() {
+        use std::os::windows::process::CommandExt;
+        let cmd = winrust_common::launch::system_program("cmd");
+        let mut child = std::process::Command::new(&cmd).args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().unwrap();
+        assert!(!kill_named(child.id(), "onedrive.exe"), "another program has the number now");
+        assert!(kill_named(child.id(), "CMD.EXE"));
+        child.wait().unwrap();
     }
 
     #[test]
