@@ -14,7 +14,7 @@ const FILE: &str = "topbar-usage.txt";
 const RECHECK: Duration = Duration::from_secs(1);
 
 pub fn file() -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(FILE)
+    crate::launch::roaming_app_data_dir().unwrap_or_default().join(FILE)
 }
 
 /// The counts in the file's text; lines that do not parse are skipped.

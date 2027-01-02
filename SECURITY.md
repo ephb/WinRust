@@ -1,19 +1,19 @@
 # Security Policy
+This is the fork [ephb/WinRust](https://github.com/ephb/WinRust): upstream commit `b9cbbdd7` plus security fixes, built from
+source by whoever runs it. It is not affiliated with the upstream WinRust project.
 ## Supported versions
-Security fixes are provided for the latest published release of WinRust.
-Older releases are unsupported; please update to the latest release before reporting an issue.
+Only the current head of the `hardened` branch. The fork publishes no binaries and has no automatic updates
+(see [CODE_SIGNING.md](CODE_SIGNING.md)); a fix reaches a machine when a newer commit is built and run there.
 ## Reporting a vulnerability
-Please report security vulnerabilities privately using GitHub's **Report a vulnerability** feature:
-https://github.com/HuhDept/WinRust/security/advisories/new
-Do not report undisclosed vulnerabilities in public Issues, Discussions, pull requests, or Discord.
-If that page is unavailable, message Lemxy privately on Discord: https://discord.gg/5H4r7kBsxP
+Please report security vulnerabilities in this fork privately using GitHub's **Report a vulnerability** feature:
+https://github.com/ephb/WinRust/security/advisories/new
+Do not report undisclosed vulnerabilities in public Issues, Discussions or pull requests.
+A problem that is also present in the upstream project should be reported to that project too, through its own
+security policy; this fork cannot fix upstream's releases.
 Please include, when possible:
-- The affected WinRust version or commit and Windows version.
+- The affected commit and Windows version.
 - The security impact and conditions required to reproduce it.
 - Clear reproduction steps or a minimal proof of concept.
 - Any relevant logs or screenshots, with personal data and secrets removed.
-We aim to acknowledge reports within 7 days and provide an initial assessment within 14 days.
-Please allow time for investigation and a fix before making the report public; we will coordinate disclosure
-with the reporter.
-There is currently no bug bounty program. Please avoid accessing data that is not yours,
-disrupting services, or testing against other people's systems.
+This is a one-person fork: there is no response-time promise and no bug bounty. Please avoid accessing data that is not
+yours, disrupting services, or testing against other people's systems.

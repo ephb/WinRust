@@ -159,13 +159,20 @@ pub fn restart_stale_component(
         }
         let windows = super::close::windows_of(&stale_pids);
         if id == "wintools" {
-            super::close::close(&stale_pids, &windows);
+            // the list is a moment old: only a process that still is that exe, started at that time, is ended
+            let end = |pid: u32| {
+                if let Some((_, _, created)) = procs.iter().find(|(p, ..)| *p == pid) {
+                    crate::proc::kill_if(pid, |now, born| matches_exe_or_old(now, &target) && born == *created);
+                }
+            };
+            super::close::close(&stale_pids, &windows, end);
             killed_any = true;
             continue;
         }
-        for (pid, p, _) in &procs {
+        for (pid, p, created) in &procs {
             if stale_pids.contains(pid) && matches_exe_or_old(p, &target) {
-                crate::proc::kill(*pid);
+                // the list is a moment old: only the process that still is that exe, started at that time, is ended
+                crate::proc::kill_if(*pid, |now, born| matches_exe_or_old(now, &target) && born == *created);
                 killed_any = true;
             }
         }
@@ -207,7 +214,8 @@ pub fn restart_stale_component(
             let pd = crate::launch::program_data_dir();
             let lnk = PathBuf::from(pd).join(r"plugin-launcher\rs-overlay.lnk");
             if lnk.is_file() {
-                let _ = std::process::Command::new(crate::launch::system_program("explorer.exe")).arg(&lnk).spawn();
+                // through `launch`: Explorer gets the desktop user's token, not this (elevated) process's
+                crate::launch::executable_args(Path::new(&crate::launch::system_program("explorer.exe")), &[&lnk.to_string_lossy()]);
             }
         }
     }
@@ -225,12 +233,8 @@ pub fn restart_stale_component(
     for (exe, task) in relaunch {
         let started = task.is_some_and(&run_task);
         if !started {
-            if matches!(task, Some("topbar")) {
-                // Keep topbar elevated if task launch is unavailable (e.g. from Settings helper).
-                let _ = std::process::Command::new(&exe).spawn();
-            } else {
-                let _ = crate::launch::program(&exe.to_string_lossy());
-            }
+            // the bar too: it runs with the desktop user's rights, never with those of an elevated helper that restarts it
+            let _ = crate::launch::program(&exe.to_string_lossy());
         }
     }
     // Verify no stale process survived (e.g. access denied when terminating an elevated process).

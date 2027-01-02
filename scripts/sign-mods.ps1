@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $mods = Join-Path $root 'mods'
 $list = Join-Path $mods 'verified.txt'
-cargo build --release -p winrust-sign --manifest-path (Join-Path $root 'Cargo.toml'); if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
+cargo build --release --locked -p winrust-sign --manifest-path (Join-Path $root 'Cargo.toml'); if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
 $map = @{}
 if (Test-Path $list) {
     Get-Content $list -Encoding UTF8 | Select-Object -Skip 1 | ForEach-Object { $h, $f = $_ -split ' ', 2; if ($f) { $map[$f] = $h } }

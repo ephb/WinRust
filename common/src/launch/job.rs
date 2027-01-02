@@ -3,7 +3,7 @@
 //! CREATE_BREAKAWAY_FROM_JOB (Mod Organizer 2, some game launchers) got "access denied" (#2203). No task setting avoids it,
 //! and CreateProcessWithTokenW stays in the caller's job; a process created as a child of sihost.exe is in none.
 
-use super::{elevated, session::session_donors};
+use super::{donor::session_donors, elevated};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -60,11 +60,18 @@ pub(super) fn start_outside(host: u32, line: &str, app: bool, cwd: Option<&std::
         if parent.is_null() {
             return false;
         }
-        let mut inside = 0;
-        let ok = IsProcessInJob(parent, null_mut(), &mut inside) != 0 && inside == 0 && create_under(parent, line, app, cwd);
+        // any program can be called sihost.exe: only Windows' own becomes the parent
+        let ok = super::donor::real_shell_host(parent) && start_under(parent, line, app, cwd);
         CloseHandle(parent);
         ok
     }
+}
+
+/// [`start_outside`] for a host the caller has open and has checked (with PROCESS_CREATE_PROCESS and
+/// PROCESS_QUERY_LIMITED_INFORMATION).
+pub(super) fn start_under(parent: HANDLE, line: &str, app: bool, cwd: Option<&std::path::Path>) -> bool {
+    let mut inside = 0;
+    unsafe { IsProcessInJob(parent, null_mut(), &mut inside) != 0 && inside == 0 && create_under(parent, line, app, cwd) }
 }
 
 unsafe fn create_under(parent: HANDLE, line: &str, app: bool, cwd: Option<&std::path::Path>) -> bool {

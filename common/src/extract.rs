@@ -44,7 +44,7 @@ const FILTER_TIME: Duration = Duration::from_secs(20);
 /// broken document takes nothing with it. One that crashes it counts as without text until it changes; one that ran out of
 /// time is tried again by the next search.
 fn apart(path: &str) -> Option<String> {
-    let mut c = Command::new(std::env::current_exe().ok()?);
+    let mut c = Command::new(std::env::current_exe().ok().filter(|_| !crate::secure::elevated())?); // other people's parsers, with this process's token: never as administrator
     c.args([FILTER_ARG, path]).creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     run(c, FILTER_TIME)
 }
@@ -86,7 +86,7 @@ pub fn serve_filter() -> bool {
         return false;
     }
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) }; // no crash dialog for a broken file
-    match args.next().and_then(|p| filtered(&p.to_string_lossy())) {
+    match args.next().filter(|_| !crate::secure::elevated()).and_then(|p| filtered(&p.to_string_lossy())) {
         Some(text) => {
             let _ = std::io::stdout().write_all(text.as_bytes());
         }

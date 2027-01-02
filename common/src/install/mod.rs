@@ -15,7 +15,7 @@ pub use stale::{
     running_exe_snapshot, stale_components,
 };
 pub use updates::{
-    RELEASE_BASE, RELEASES_FIT_CPU, check_latest_unelevated, friendly_update_error,
+    RELEASE_BASE, RELEASES_FIT_CPU, UPDATES_ENABLED, updates_disabled, check_latest_unelevated, friendly_update_error,
     is_fullscreen_or_busy, no_release_for_cpu, parse_apply_uri, parse_manifest_version, parse_ver,
 };
 
@@ -83,14 +83,15 @@ pub fn installed_version() -> Option<String> {
 }
 
 /// Whether automatic updates are enabled (`HKLM\...\Uninstall\WinRust\AutoUpdate != 0`). Defaults to `true` when missing.
+/// Always false while `UPDATES_ENABLED` is false: no registry value can switch self-update on in such a build.
 pub fn autoupdate_enabled() -> bool {
-    crate::reg::get_dword(ARP_KEY, "AutoUpdate") != Some(0)
+    UPDATES_ENABLED && crate::reg::get_dword(ARP_KEY, "AutoUpdate") != Some(0)
 }
 
 /// Whether the background watcher should only notify (ask before installing) instead of silently installing updates.
 /// Defaults to `false` so existing `Auto-update` behavior stays unchanged unless the user explicitly enables notify-only.
 pub fn notify_only_enabled() -> bool {
-    crate::reg::get_dword(ARP_KEY, "AutoUpdateNotifyOnly") == Some(1)
+    UPDATES_ENABLED && crate::reg::get_dword(ARP_KEY, "AutoUpdateNotifyOnly") == Some(1)
 }
 
 /// `%ProgramData%\WinRust\update-state.txt` (world-readable status written by `WinRust.exe autoupdate`).
@@ -110,7 +111,8 @@ pub fn parse_update_state(text: &str) -> (Option<u64>, Option<String>, String) {
             let v = v.trim();
             latest = parse_ver(v).map(|_| v.to_string());
         } else if let Some(v) = line.strip_prefix("note=") {
-            note = v.trim().to_string();
+            // shown as a label, whoever wrote the file: one line, and not an endless one
+            note = v.trim().chars().take(300).collect();
         }
     }
     (checked, latest, note)
@@ -118,23 +120,20 @@ pub fn parse_update_state(text: &str) -> (Option<u64>, Option<String>, String) {
 
 /// Last recorded updater check state: `(last_check_unix_secs, latest_version_or_empty, last_result_note)`.
 pub fn read_update_state() -> (Option<u64>, Option<String>, String) {
-    let Ok(text) = fs::read_to_string(update_state_file()) else {
-        return (None, None, String::new());
-    };
-    parse_update_state(&text)
+    // never through a link, and not more than such a file holds
+    let text = update_state_file().parent().and_then(|dir| crate::style::read_shared_in(dir, "update-state.txt"));
+    text.map_or((None, None, String::new()), |t| parse_update_state(&t))
 }
 
-/// Writes the last updater check state under `%ProgramData%\WinRust\update-state.txt`.
-/// Best-effort: standard users may not have write access to a SYSTEM-created folder, in which case callers keep state in memory.
+/// Writes the last updater check state under `%ProgramData%\WinRust\update-state.txt`: a new file renamed over the old
+/// one through the folder's handle, never a write by path (an elevated or SYSTEM caller hardens the folder first, see
+/// `style::harden_data_dir`).
+/// Best-effort: standard users have no write access to that folder, in which case callers keep state in memory.
 pub fn write_update_state(checked_secs: u64, latest: Option<&str>, note: &str) -> std::io::Result<()> {
-    let path = update_state_file();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let clean_latest = latest.filter(|v| parse_ver(v).is_some()).unwrap_or("");
     let clean_note = note.replace(['\r', '\n'], " ");
     let body = format!("checked={checked_secs}\nlatest={clean_latest}\nnote={clean_note}\n");
-    fs::write(path, body)
+    crate::style::write_private_file("update-state.txt", body.as_bytes())
 }
 
 /// Localized display label for a component id (`topbar`, `rust-explorer`, ...).

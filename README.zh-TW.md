@@ -1,3 +1,5 @@
+> **Fork notice (English):** this is the hardened fork ephb/WinRust, not affiliated with upstream. It is self-built from audited commit `b9cbbdd7`; auto-update, standing elevation and the store are disabled, and no binaries are published. This translation is upstream's and still describes upstream behaviour: see [About this fork](README.md#about-this-fork).
+
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>

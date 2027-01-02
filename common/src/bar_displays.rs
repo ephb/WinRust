@@ -7,7 +7,7 @@ use std::{io, path::{Path, PathBuf}};
 use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
 
 fn file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("topbar-hidden-monitors.txt"))
+    crate::launch::roaming_app_data_dir().map(|a| a.join("topbar-hidden-monitors.txt"))
 }
 
 /// The device path of the monitor that GDI display `gdi` (`\\.\DISPLAY2`, NUL-terminated) shows: the first active one, as a
@@ -57,7 +57,7 @@ pub fn set_hidden(key: &str, hidden: bool) -> io::Result<()> {
 
 fn set_hidden_at(f: &Path, key: &str, hidden: bool) -> io::Result<()> {
     match with(&crate::style::read_or_missing(f)?, key, hidden) {
-        s if s.is_empty() => std::fs::remove_file(f).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+        s if s.is_empty() => crate::secure::user_remove_file(f).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         // topbar reads the file once a second: it must see the old list or the new one, never a half-written one
         s => crate::style::write_atomic_bytes(f, s.as_bytes()),
     }

@@ -17,10 +17,17 @@ pub(super) fn sweep() {
     let _ = fs::remove_dir_all(home().join("update")); // legacy fixed staging dir
     // staging dirs of updates that were cut short; ours is made later and the lock keeps others out (not `update-self-*`)
     for e in fs::read_dir(home()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().strip_prefix("update-").is_some_and(|pid| pid.parse::<u32>().is_ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.strip_prefix("update-").is_some_and(|pid| pid.parse::<u32>().is_ok()) {
+            let _ = fs::remove_dir_all(e.path());
+        }
+        // what a version check left when it was killed; a check that is running now is younger than this
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
+        if old && name.starts_with(CHECK_DIR) {
             let _ = fs::remove_dir_all(e.path());
         }
     }
+    own_image::sweep_staged(&home());
 }
 
 pub(super) fn sync_arp_version(version: &str) {
@@ -69,9 +76,12 @@ fn already_running() -> String {
 
 /// Stage 2 invoked synchronously by a freshly swapped `WinRust.exe` so embedded plugins apply right away.
 pub(crate) fn autoupdate_apply() -> Result<String, String> {
+    if !UPDATES_ENABLED {
+        return Err(updates_disabled());
+    }
     // The same lock as `autoupdate`: this swaps plugin exes and writes plugins.txt, so it must not race a check.
     // Return Err on contention so a parent `run_self_apply()` does not treat a skipped Stage 2 as success.
-    let Some(_lock) = UpdateLock::acquire() else {
+    let Some(_lock) = UpdateLock::acquire()? else {
         return Err(already_running());
     };
     let work = home().join(format!("update-{}", std::process::id()));
@@ -89,10 +99,15 @@ pub(crate) fn autoupdate_apply() -> Result<String, String> {
 /// `autoupdate`: one check. Each file is on its own: a failed download leaves the others updated and itself as it was.
 /// Only the version explicitly approved by the user may override the scheduled update preference.
 pub(crate) fn autoupdate(approved: Option<&str>) -> Result<String, String> {
+    if !UPDATES_ENABLED {
+        // nothing is asked of the network and nothing is replaced. A run somebody asked for by hand is told so as a
+        // failure; the scheduled form (a task left by an older install) just ends.
+        return if approved.is_some() { Err(updates_disabled()) } else { Ok(updates_disabled()) };
+    }
     if approved.is_none() && !autoupdate_enabled() {
         return Ok(t!("автообновление отключено", "autoupdate: disabled", ja: "自動更新: 無効", pt: "autoupdate: desativado", zh: "自动更新：已禁用", es: "autoupdate: desactivado", tw: "自動更新：已停用", uk: "автооновлення: вимкнено").into());
     }
-    let Some(lock) = UpdateLock::acquire() else {
+    let Some(lock) = UpdateLock::acquire()? else {
         return Ok(already_running());
     };
     sweep();

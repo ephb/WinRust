@@ -2,8 +2,18 @@
 use super::write_update_state;
 use crate::t;
 
-/// Official signed releases base URL.
-pub const RELEASE_BASE: &str = "https://github.com/HuhDept/WinRust/releases";
+/// Releases base URL of this fork. Nothing is downloaded from, or trusted because of, any other project's releases.
+pub const RELEASE_BASE: &str = "https://github.com/ephb/WinRust/releases";
+
+/// The one switch for self-update in this build. While it is false no update check contacts the network, no update
+/// is downloaded or installed and no update task is to be registered; the commands say `updates_disabled()` instead.
+/// The verification and swap code stays compiled for the day the fork signs its own releases.
+pub const UPDATES_ENABLED: bool = false;
+
+/// What update checks and `autoupdate` commands answer while `UPDATES_ENABLED` is false.
+pub fn updates_disabled() -> String {
+    t!("Обновления отключены в этой сборке.", "Updates are disabled in this build.", ja: "このビルドでは更新が無効になっています。", pt: "As atualizações estão desativadas nesta compilação.", zh: "此版本已禁用更新。", cs: "Aktualizace jsou v tomto sestavení vypnuté.", es: "Las actualizaciones están desactivadas en esta compilación.", de: "Updates sind in diesem Build deaktiviert.", fr: "Les mises à jour sont désactivées dans cette version.", tr: "Bu derlemede güncellemeler devre dışı.", tw: "此組建已停用更新。", ko: "이 빌드에서는 업데이트가 비활성화되어 있습니다.", uk: "Оновлення вимкнено в цій збірці.").into()
+}
 
 /// Releases carry x64 exes only. A build for another CPU must not take them: the updater would replace its native programs
 /// with emulated ones. Such a build is updated by building a newer one and running it.
@@ -208,12 +218,16 @@ pub fn friendly_update_error(raw: &str) -> String {
 /// Full Ed25519 signature + SHA-256 verification still runs in the elevated updater before applying anything.
 pub fn check_latest_unelevated(installed_ver: &str) -> Result<Option<String>, String> {
     use std::os::windows::process::CommandExt;
+    if !UPDATES_ENABLED {
+        return Err(updates_disabled());
+    }
     if !RELEASES_FIT_CPU {
         return Err(no_release_for_cpu());
     }
     let url = format!("{RELEASE_BASE}/latest/download/manifest.txt");
     let out = std::process::Command::new(crate::launch::system_program("curl.exe"))
-        .args(["-sSL", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
+        // -q first: no .curlrc is read. https only, also after a redirect, and never more than a manifest's worth
+        .args(["-q", "-sSL", "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2", "--max-filesize", "1048576", "--retry", "1", "--max-time", "15", "-w", "\n__HTTP__%{http_code}", &url])
         .creation_flags(0x0800_0000)
         .output()
         .map_err(|e| friendly_update_error(&e.to_string()))?;
