@@ -61,7 +61,7 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
                     let sys = match fetch {
                         Some((dir, name, is_dir)) if !desk() => icon_soon(h, &dir, i, &name, is_dir),
                         Some((dir, name, is_dir)) => {
-                            let idx = icon_of(&dir.join(&name), is_dir);
+                            let idx = icon_of(&crate::exact::row_path(&dir, &name), is_dir);
                             store_row_icon(&dir, i, &name, is_dir, idx);
                             idx
                         }
@@ -126,7 +126,8 @@ pub(crate) unsafe fn on_notify(h: HWND, lp: LPARAM) -> LRESULT {
             }
             code if code == LVN_BEGINDRAG || (code == LVN_BEGINRDRAG && !desk()) => {
                 let (_, _, paths) = selected();
-                let paths = match real_paths(&paths) { Ok(p) => p, Err(e) => { warn(h, &e); return 0; } }; // out of a zip: real files first
+                // out of a zip: real files first; a drag given up while they were taken out is no error to report
+                let paths = match dragged_paths(&paths) { Ok(p) => p, Err(e) => { if e != "cancelled" { warn(h, &e); } return 0; } };
                 drag_log(&format!("BEGINDRAG desk={} selected={}", desk(), paths.len()));
                 if desk() && paths.is_empty() { // only the Recycle Bin: no file for OLE (#261)
                     let p = (*(lp as *const NMLISTVIEW)).ptAction;

@@ -65,10 +65,15 @@ fn perform_undo(h: HWND, action: &UndoAction) -> UndoOutcome {
         UndoAction::Move(pairs) => move_back(h, pairs),
         UndoAction::Renames(pairs) => rename_many(h, pairs, true),
         UndoAction::Copy(pairs) => {
-            let before: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_ok()).cloned().collect();
+            // a "copy" that is the source itself under another spelling of its path (a junction, a mapped drive) is none
+            let before: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(src, dst)| fs::symlink_metadata(dst).is_ok() && !jobs::is_itself(src, dst)).cloned().collect();
             if before.is_empty() { return noop(); }
-            let dests: Vec<PathBuf> = before.iter().map(|(_, dst)| dst.clone()).collect();
-            let outcome = jobs::recycle_modal(h as isize, &dests, false).outcome;
+            // What is at the destination now may no longer be the copy: the user worked in it, or another file has its
+            // name. That is not removed without a word; when the user says no, only the untouched copies go.
+            let changed: Vec<PathBuf> = before.iter().filter(|(src, dst)| !jobs::still_the_copy(src, dst)).map(|(_, dst)| dst.clone()).collect();
+            let keep = !changed.is_empty() && !ask_delete::ask(h, &changed);
+            let dests: Vec<PathBuf> = before.iter().map(|(_, dst)| dst.clone()).filter(|dst| !keep || !changed.contains(dst)).collect();
+            let outcome = if dests.is_empty() { sh::Outcome::Cancelled } else { jobs::recycle_modal(h as isize, &dests, false).outcome };
             let completed: Vec<(PathBuf, PathBuf)> = before.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_err()).cloned().collect();
             let remaining: Vec<(PathBuf, PathBuf)> = before.iter().filter(|(_, dst)| fs::symlink_metadata(dst).is_ok()).cloned().collect();
             let error = match outcome { sh::Outcome::Failed(e) => Some(e), _ => None };

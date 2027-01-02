@@ -138,7 +138,9 @@ pub fn take_out(h: isize, archive: PathBuf, names: Vec<String>, out: PathBuf, op
     let what = tf!("Распаковка {}", "Extracting {}", ja: "{} を展開中", pt: "Extraindo {}", zh: "正在解压 {}", es: "Extrayendo {}", de: "{} wird entpackt", fr: "Extraction de {}", tr: "{} çıkarılıyor", tw: "正在解壓縮 {}", uk: "Розпакування {}", archive.file_name().unwrap_or_default().to_string_lossy());
     spawn(h, what, move |p| {
         p.set_current(&archive);
-        let r = crate::zipx::extract_some_with(&archive, &names, &out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() });
+        // what is taken out here is opened next: only where it keeps the mark of a downloaded archive (`zone`)
+        let r = crate::zone::may_open_from(&archive, &out).map_err(|e| format!("Zone.Identifier: {e}"))
+            .and_then(|()| crate::zipx::extract_some_with(&archive, &names, &out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() }));
         if r.is_err() { let _ = fs::remove_dir_all(&out); } // made just now, for this
         if p.cancelled() { return Ok(JobProduct::None); }
         r.map_err(|e| format!("{}: {e}", archive.display()))?;
@@ -157,6 +159,28 @@ impl std::io::Read for Stoppable<'_> {
     }
 }
 
+/// The data of a 7z entry into its new, still empty `file` at `path`, with the times the archive has for it.
+fn write_7z(entry: &sevenz_rust2::ArchiveEntry, data: &mut dyn std::io::Read, file: std::fs::File, path: &Path, zone: Option<&crate::zone::Zone>, budget: &mut crate::zipx::Budget) -> std::io::Result<()> {
+    crate::zone::mark(zone, path)?;
+    let mut w = crate::zipx::Metered::new(std::io::BufWriter::new(file), entry.size(), budget);
+    std::io::copy(data, &mut w)?;
+    let file = w.into_inner().into_inner().map_err(|e| e.into_error())?;
+    // a time the archive does not have stays unset
+    let time = |has: bool, t: sevenz_rust2::NtTime| has.then(|| nt_time(t.into())).flatten();
+    let mut times = std::fs::FileTimes::new();
+    if let Some(t) = time(entry.has_access_date, entry.access_date()) { times = times.set_accessed(t); }
+    if let Some(t) = time(entry.has_last_modified_date, entry.last_modified_date()) { times = times.set_modified(t); }
+    if let Some(t) = time(entry.has_creation_date, entry.creation_date()) { times = std::os::windows::fs::FileTimesExt::set_created(times, t); }
+    let _ = file.set_times(times);
+    Ok(())
+}
+
+/// FILETIME ticks (100 ns since 1601) as a time of day; None for one before 1970 or beyond what can be held.
+fn nt_time(ticks: u64) -> Option<std::time::SystemTime> {
+    let since = ticks.checked_sub(116_444_736_000_000_000)?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(since / 10_000_000, (since % 10_000_000) as u32 * 100))
+}
+
 /// Entry names that would land outside `out` are refused (zip-slip).
 #[cfg(test)]
 pub(super) fn extract_one(archive: &Path, out: &Path) -> Result<(), String> {
@@ -169,16 +193,32 @@ fn extract_with(archive: &Path, out: &Path, p: &Progress) -> Result<(), String> 
     let is7z = archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("7z"));
     if is7z {
         // the library's own path lets a drive letter inside a name ("a/D:/x") leave the folder: take ours, as for ZIP
+        // and the writing is ours too: a new file only, with the archive's mark, and no more bytes than the entry
+        // declares and the disk may take
         let mut made = crate::zipx::Made::default();
         made.add(out);
+        let zone = crate::zone::of(archive);
+        let mut budget = crate::zipx::Budget::for_dir(out);
         let r = sevenz_rust2::decompress_file_with_extract_fn(archive, out, |entry, data, _| {
             if !p.wait() { return Ok(false); }
             let Some(path) = crate::zipx::safe_path(out, entry.name()).map_err(|e| sevenz_rust2::Error::Other(e.into()))? else { return Ok(true) };
-            let path = if entry.is_directory() { path } else { crate::zipx::unused(path) };
             made.add(&path);
-            sevenz_rust2::default_entry_extract_fn(entry, &mut Stoppable(data, p), &path)
+            if entry.is_directory() {
+                fs::create_dir_all(&path)?;
+                return Ok(true);
+            }
+            let path = crate::zipx::unused(path);
+            made.add(&path);
+            if let Some(d) = path.parent() { fs::create_dir_all(d)?; }
+            let file = fs::File::create_new(&path)?;
+            if let Err(e) = write_7z(entry, &mut Stoppable(data, p), file, &path, zone.as_ref(), &mut budget) {
+                let _ = fs::remove_file(&path); // half a file, or one without its mark, does not stay
+                return Err(e.into());
+            }
+            Ok(true)
         });
-        if p.cancelled() { made.remove(); return Err("cancelled".into()); }
+        if p.cancelled() || (r.is_err() && budget.spent()) { made.remove(); }
+        if p.cancelled() { return Err("cancelled".into()); }
         return r.map_err(|e| e.to_string());
     }
     crate::zipx::extract(archive, out, |t| _ = p.total_bytes.fetch_add(t, Relaxed), |n| { p.bytes.fetch_add(n, Relaxed); p.wait() })

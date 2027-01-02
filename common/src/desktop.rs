@@ -229,7 +229,7 @@ fn on_primary(h: HWND) -> bool {
 /// primary monitor's desktop only (the bar's choice). The menu, the bar's corner and the touchpad always use every
 /// monitor.
 fn primary_marker() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("winrust-desktop-primary.txt"))
+    crate::launch::roaming_app_data_dir().map(|a| a.join("winrust-desktop-primary.txt"))
 }
 
 /// True when the Show desktop shortcut works on the primary monitor only.
@@ -248,7 +248,7 @@ fn marked(f: &Path) -> bool {
 }
 
 fn mark(f: &Path, on: bool) {
-    let _ = if on { std::fs::write(f, "1") } else { std::fs::remove_file(f) };
+    let _ = if on { crate::secure::user_write(f, b"1") } else { crate::secure::user_remove_file(f) };
 }
 
 /// What the Show desktop shortcut runs: every monitor, or the primary one only.

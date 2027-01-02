@@ -2,6 +2,8 @@
 
 use crate::shell::{bar_up, find_exe, log, wide};
 use crate::{NO_WINDOW, quiet};
+
+pub(crate) const SINGLETON: &str = "Local\\WinRustRsShellOverlay";
 use std::os::windows::process::CommandExt;
 
 /// One overlay per session: started fast from the user's Run key at logon, while the "rs-overlay" scheduled task
@@ -15,8 +17,14 @@ pub(crate) fn claim_overlay_singleton() -> bool {
     static HELD: OnceLock<isize> = OnceLock::new();
     if HELD.get().is_some() { return true; }
     unsafe {
-        let h = CreateMutexW(std::ptr::null(), 1, wide("Local\\WinRustRsShellOverlay").as_ptr());
-        if h.is_null() { return true; } // cannot create mutex: never block the shell itself from starting
+        let h = CreateMutexW(std::ptr::null(), 1, wide(SINGLETON).as_ptr());
+        // No mutex (the name is taken by something we may not open, or by another kind of object): whether an overlay
+        // runs cannot be told, and two of them would fight over the desktop and each end the Explorer the other
+        // gave back. Not started then; Explorer, which the overlay only replaces once it is up, stays the shell.
+        if h.is_null() {
+            log(&format!("overlay singleton: no mutex (error {})", GetLastError()));
+            return false;
+        }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(h);
             return false;
@@ -26,13 +34,13 @@ pub(crate) fn claim_overlay_singleton() -> bool {
     }
 }
 
-/// Starts the elevated topbar via its registered scheduled task. `rs-shell` runs non-elevated (from HKCU Run), and a
-/// non-elevated `rs-shell` can trigger the user's HighestAvailable task without a UAC prompt (verified on this system).
+/// Starts topbar via its registered scheduled task (a task with the user's normal rights), else from its folder.
 pub(crate) fn start_topbar_fast() {
     if bar_up() { return; }
-    let task_ok = quiet("schtasks.exe").args(["/Run", "/TN", "topbar"]).creation_flags(NO_WINDOW).status().map(|s| s.success()).unwrap_or(false);
+    // schtasks.exe of this Windows, by full path
+    let task_ok = winrust_common::launch::system_tool("schtasks").is_some_and(|schtasks| quiet(schtasks).args(["/Run", "/TN", "topbar"]).creation_flags(NO_WINDOW).status().map(|s| s.success()).unwrap_or(false));
     log(&format!("topbar scheduled task run -> {task_ok}"));
     if !task_ok && !bar_up() {
-        log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ())));
+        log(&format!("topbar spawn -> {}", crate::start(&find_exe("topbar.exe"), &[])));
     }
 }

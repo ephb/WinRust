@@ -1,4 +1,4 @@
-use super::*; use super::pick::chosen; use super::inflate::{bad, inflate}; use super::write::{U32_MAX, from_dos, set_mtime}; use std::{fs, io::{self, BufWriter, Read, Seek, SeekFrom}, path::{Component, Path, PathBuf}, time::{UNIX_EPOCH}};
+use super::*; use super::budget::Metered; use super::pick::chosen; use super::inflate::{bad, inflate}; use super::write::{U32_MAX, from_dos, set_mtime}; use std::{fs, io::{self, BufWriter, Read, Seek, SeekFrom}, path::{Component, Path, PathBuf}, time::{UNIX_EPOCH}};
 // ---------- ZIP container: reading ----------
 
 use std::borrow::Cow;
@@ -32,6 +32,14 @@ fn read_at<F: Read + Seek>(f: &mut F, pos: u64, n: usize) -> io::Result<Vec<u8>>
 
 // Browsing can borrow UTF-8 names directly from the directory buffer. Only extraction
 // needs to keep every entry after the directory has been validated.
+/// Limits of the directory of an archive: beyond them it is refused before anything is read into memory.
+const MAX_DIRECTORY: u64 = 256 << 20;
+const MAX_ENTRIES: u64 = 2_000_000;
+
+fn broken_directory() -> &'static str {
+    winrust_common::t!("Повреждён центральный каталог", "broken central directory", zh: "压缩包中央目录已损坏", tw: "壓縮檔中央目錄已損毀", ja: "中央ディレクトリが破損しています", pt: "Diretório central danificado", cs: "Poškozený centrální adresář", es: "Directorio central dañado", de: "Zentrales Verzeichnis beschädigt", fr: "Répertoire central endommagé", tr: "Merkez dizin bozuk", ko: "중앙 디렉터리 손상", uk: "Центральний каталог пошкоджено")
+}
+
 pub(super) fn central_directory<F: Read + Seek>(f: &mut F, mut visit: impl FnMut(Cow<'_, str>, Entry)) -> io::Result<()> {
     #[cfg(windows)]
     let code_page = unsafe { windows_sys::Win32::Globalization::GetOEMCP() };
@@ -53,8 +61,12 @@ pub(super) fn central_directory<F: Read + Seek>(f: &mut F, mut visit: impl FnMut
             (count, size, start) = (u64_at(&z, 32), u64_at(&z, 40), u64_at(&z, 48));
         }
     }
-    if size > 1 << 30 {
+    if size > MAX_DIRECTORY || count > MAX_ENTRIES {
         return Err(bad(winrust_common::t!("Центральный каталог слишком велик", "central directory is too big", zh: "压缩包中央目录过大", tw: "壓縮檔中央目錄過大", ja: "中央ディレクトリが大きすぎます", pt: "Diretório central muito grande", cs: "Příliš velký centrální adresář", es: "Directorio central demasiado grande", de: "Zentrales Verzeichnis zu groß", fr: "Répertoire central trop volumineux", tr: "Merkez dizin çok büyük", ko: "중앙 디렉터리가 너무 큽니다", uk: "Центральний каталог завеликий")));
+    }
+    // a directory the file is too short to hold is not allocated for
+    if start.checked_add(size).is_none_or(|e| e > end) {
+        return Err(bad(broken_directory()));
     }
     let cd = read_at(f, start, size as usize)?;
     let mut i = 0usize;
@@ -168,6 +180,7 @@ pub fn list_dir(archive: &Path, inner: &str) -> Result<Vec<Item>, String> {
             normalized = name.replace('\\', "/");
             normalized.as_str()
         } else { name.as_ref() };
+        if !listable(name) { return; } // it would be a row that names a file outside the archive
         let Some(rest) = name.trim_start_matches('/').strip_prefix(&prefix) else { return };
         let mut parts = rest.splitn(2, '/');
         let Some(first) = parts.next().filter(|n| !n.is_empty()) else { return };
@@ -202,39 +215,50 @@ pub fn dos_to_filetime(t: (u16, u16)) -> u64 {
 
 /// Unpacks the archive into `out` (created) and gives files and folders their stored times. Stops at the first bad entry.
 /// `total` is told the unpacked size of everything up front; `step` the bytes written in each step (false = stop, "cancelled").
+/// A file that could not be written whole is removed; after a cancel, or when more came out than the disk may take
+/// (`Budget`), so is everything else the extraction made. Files from a marked archive carry its mark (`crate::zone`).
 pub fn extract(archive: &Path, out: &Path, total: impl FnOnce(u64), step: impl FnMut(u64) -> bool) -> Result<(), String> {
-    extract_where(archive, out, |n| Some(n.to_string()), total, step)
+    extract_where(archive, out, |n| Some(n.to_string()), total, step, Budget::for_dir(out))
 }
 
+/// What is taken out of an archive at once, with no progress window and no Cancel, is at most this big in all.
+pub const SYNC_MAX: u64 = 32 << 20;
+/// And at most so many files and folders: a hundred thousand empty files would hold the window as long as gigabytes.
+pub const SYNC_ENTRIES: u64 = 2000;
+
 /// Only the entries under the given archive paths (files or folders, '/' separated): each lands in `out` under its own name,
-/// with the path above it cut off. Used to take a few things out of an archive that is browsed like a folder.
+/// with the path above it cut off. Used to take a few things out of an archive that is browsed like a folder. Nobody can
+/// stop this one, so it writes `SYNC_MAX` bytes and makes `SYNC_ENTRIES` files and folders at most, whatever the
+/// archive declares.
 pub fn extract_some(archive: &Path, names: &[String], out: &Path) -> Result<(), String> {
-    extract_some_with(archive, names, out, |_| {}, |_| true)
+    extract_where(archive, out, chosen(names), |_| {}, |_| true, Budget::fixed(SYNC_MAX, SYNC_ENTRIES))
 }
 
 /// `extract_some` with progress: `total` gets the unpacked size once, `step` every chunk (false cancels).
 pub fn extract_some_with(archive: &Path, names: &[String], out: &Path, total: impl FnOnce(u64), step: impl FnMut(u64) -> bool) -> Result<(), String> {
-    extract_where(archive, out, chosen(names), total, step)
+    extract_where(archive, out, chosen(names), total, step, Budget::for_dir(out))
 }
 
-fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), step: impl FnMut(u64) -> bool) -> Result<(), String> {
+pub(super) fn extract_where(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), step: impl FnMut(u64) -> bool, mut budget: Budget) -> Result<(), String> {
     let mut made = Made::default();
-    let r = unpack(archive, out, pick, total, step, &mut made);
-    if r.as_ref().is_err_and(|e| e == "cancelled") { made.remove(); }
+    let r = unpack(archive, out, pick, total, step, &mut made, &mut budget);
+    if r.as_ref().is_err_and(|e| e == "cancelled") || (r.is_err() && budget.spent()) { made.remove(); }
     r
 }
 
-fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), mut step: impl FnMut(u64) -> bool, made: &mut Made) -> Result<(), String> {
+fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, total: impl FnOnce(u64), mut step: impl FnMut(u64) -> bool, made: &mut Made, budget: &mut Budget) -> Result<(), String> {
     let mut f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let zone = crate::zone::of(archive);
     let mut entries = vec![];
     central_directory(&mut f, |name, e| entries.push((name.into_owned(), e))).map_err(|e| e.to_string())?;
     made.add(out);
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    total(entries.iter().filter(|(name, _)| pick(name).is_some()).map(|(_, e)| e.usize).sum());
+    total(entries.iter().filter(|(name, _)| pick(name).is_some()).map(|(_, e)| e.usize).fold(0u64, u64::saturating_add));
     let mut dirs = vec![];
     for (name, e) in entries {
         let Some(rel) = pick(&name) else { continue };
         let Some(path) = safe_path(out, &rel)? else { continue };
+        budget.take_entry().map_err(|x| format!("{name}: {x}"))?;
         if name.ends_with('/') || name.ends_with('\\') {
             made.add(&path);
             fs::create_dir_all(&path).map_err(|x| format!("{name}: {x}"))?;
@@ -243,6 +267,10 @@ fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, tot
         }
         if e.flags & 1 != 0 {
             return Err(format!("{name}: {}", winrust_common::t!("Зашифрованные файлы не поддерживаются", "encrypted entries are not supported", zh: "暂不支持加密文件", tw: "不支援加密檔案", ja: "暗号化ファイルはサポートされていません", pt: "Entradas criptografadas não são aceitas", cs: "Šifrované položky nejsou podporovány", es: "No se admiten entradas cifradas", de: "Verschlüsselte Einträge werden nicht unterstützt", fr: "Entrées chiffrées non prises en charge", tr: "Şifreli girdiler desteklenmiyor", ko: "암호화된 항목은 지원되지 않습니다", uk: "Зашифровані файли не підтримуються")));
+        }
+        if !matches!(e.method, 0 | 8) {
+            let m = e.method;
+            return Err(format!("{name}: {}", winrust_common::tf!("Метод сжатия {m} не поддерживается", "compression method {m} is not supported", zh: "不支持压缩方法 {m}", tw: "不支援壓縮方法 {m}", ja: "圧縮方式 {m} はサポートされていません", pt: "Método de compressão {m} não aceito", cs: "Metoda komprese {m} není podporována", es: "Método de compresión {m} no admitido", de: "Kompressionsmethode {m} wird nicht unterstützt", fr: "Méthode de compression {m} non prise en charge", tr: "{m} sıkıştırma yöntemi desteklenmiyor", ko: "압축 방식 {m}은 지원되지 않습니다", uk: "Метод стиснення {m} не підтримується")));
         }
         let ctx = |x: io::Error| if x.kind() == io::ErrorKind::Interrupted { "cancelled".to_string() } else { format!("{name}: {x}") };
         let lh = read_at(&mut f, e.offset, 30).map_err(ctx)?;
@@ -256,36 +284,11 @@ fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, tot
         if let Some(d) = path.parent() {
             fs::create_dir_all(d).map_err(ctx)?;
         }
-        let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(&path).map_err(ctx)?);
-        let src = io::BufReader::with_capacity(1 << 16, (&mut f).take(e.csize));
-        let (crc, size) = match e.method {
-            0 => {
-                let mut src = src;
-                let (mut crc, mut n, mut buf) = (0u32, 0u64, vec![0u8; 1 << 16]);
-                loop {
-                    let k = src.read(&mut buf).map_err(ctx)?;
-                    if k == 0 {
-                        break;
-                    }
-                    crc = crc32(crc, &buf[..k]);
-                    n += k as u64;
-                    w.write_all(&buf[..k]).map_err(ctx)?;
-                    if !step(k as u64) {
-                        return Err("cancelled".into());
-                    }
-                }
-                (crc, n)
-            }
-            8 => inflate(src, &mut w, &mut step).map_err(ctx)?,
-            m => return Err(format!("{name}: {}", winrust_common::tf!("Метод сжатия {m} не поддерживается", "compression method {m} is not supported", zh: "不支持压缩方法 {m}", tw: "不支援壓縮方法 {m}", ja: "圧縮方式 {m} はサポートされていません", pt: "Método de compressão {m} não aceito", cs: "Metoda komprese {m} není podporována", es: "Método de compresión {m} no admitido", de: "Kompressionsmethode {m} wird nicht unterstützt", fr: "Méthode de compression {m} non prise en charge", tr: "{m} sıkıştırma yöntemi desteklenmiyor", ko: "압축 방식 {m}은 지원되지 않습니다", uk: "Метод стиснення {m} не підтримується"))),
-        };
-        let file = w.into_inner().map_err(|x| ctx(x.into_error()))?;
-        if let Some(t) = from_dos(e.time) {
-            let _ = file.set_modified(t);
-        }
-        drop(file);
-        if crc != e.crc || size != e.usize {
-            return Err(format!("{name}: {}", winrust_common::t!("Данные повреждены (не совпадает контрольная сумма или размер)", "the data is damaged (checksum or size differs)", zh: "数据已损坏（校验和或大小不符）", tw: "資料已損毀（總和檢查碼或大小不符）", ja: "データが破損しています（チェックサムまたはサイズが不一致）", pt: "Dados danificados (soma de verificação ou tamanho incorreto)", cs: "Poškozená data (nesouhlasí kontrolní součet nebo velikost)", es: "Datos dañados (suma de comprobación o tamaño distinto)", de: "Daten beschädigt (Prüfsumme oder Größe weicht ab)", fr: "Données endommagées (somme de contrôle ou taille incorrecte)", tr: "Veri bozuk (sağlama toplamı veya boyut farklı)", ko: "데이터 손상(체크섬 또는 크기 불일치)", uk: "Дані пошкоджено (контрольна сума або розмір не збігається)")));
+        // a new file only: never written through a link or onto a file that appeared under this name meanwhile
+        let file = crate::exact::File::create_new(&path).map_err(ctx)?;
+        if let Err(x) = write_entry(&mut f, &e, file, &path, zone.as_ref(), budget, &mut step) {
+            let _ = crate::exact::remove_file(&path); // half a file, or one without its mark, does not stay
+            return Err(ctx(x));
         }
     }
     for (p, t) in dirs.into_iter().rev().filter_map(|(p, t)| Some((p, t?))) {
@@ -293,3 +296,5 @@ fn unpack(archive: &Path, out: &Path, pick: impl Fn(&str) -> Option<String>, tot
     }
     Ok(())
 }
+
+mod write_entry; use write_entry::write_entry;

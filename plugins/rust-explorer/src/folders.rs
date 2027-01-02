@@ -270,9 +270,16 @@ pub(super) fn remember_view(from: HWND, dir: &Path, view: (bool, i32)) {
     edit_entry(from, dir, today(), |v, i| v[i].view = Some(view));
 }
 
+/// Whether opening `dir` is remembered. Not when Windows is told to keep no recent items (its privacy switches, the
+/// policy): the list is a dated record of where the user was. And never for a server, a removable drive or an archive.
+fn may_score(dir: &Path) -> bool {
+    let removable = || unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&dir.components().take(2).collect::<PathBuf>().to_string_lossy()).as_ptr()) } == 2; // DRIVE_REMOVABLE
+    !remote(dir) && !removable() && zipx::split_zip(dir).is_none() && recent_allowed()
+}
+
 /// `dir` was opened: score it in memory and write back after a pause.
 pub(super) fn visited(dir: &Path) {
-    if this_pc(dir) { return; }
+    if this_pc(dir) || !may_score(dir) { return; }
     let mut c = synced();
     let key = norm(&dir.to_string_lossy());
     let i = match c.index.get(&key) {

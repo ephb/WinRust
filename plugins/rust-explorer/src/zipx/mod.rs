@@ -103,17 +103,19 @@ fn rev_bits(mut c: u32, n: u32) -> u32 {
 mod deflate;
 mod huffman;
 mod inflate;
+mod budget;
+pub use budget::{Budget, Metered};
 mod made;
 pub use made::Made;
 mod pick;
-pub use pick::size_of;
+pub use pick::fits_sync;
 mod read;
 mod write;
 #[cfg(test)]
 use deflate::{deflate, CHUNK};
 #[cfg(test)]
 use inflate::{copy_match, inflate};
-pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with};
+pub use read::{list_dir, safe_path, split_zip, dos_to_filetime, extract, extract_some, extract_some_with, SYNC_ENTRIES, SYNC_MAX};
 pub(crate) use write::set_mtime;
 pub use write::{Prepared, prepare, Writer, dos_time};
 #[cfg(test)]
@@ -126,8 +128,20 @@ fn plain_name(name: &str) -> String {
         s.pop();
         s.push('_');
     }
-    if winrust_common::files::is_device_name(&s) { s.insert(0, '_'); }
+    // `nul.txt`, `COM1.log`, `aux .h`: up to Windows 10 the part before the first dot alone makes it the device
+    if winrust_common::files::is_device_name(s.split('.').next().unwrap_or(&s).trim_end()) { s.insert(0, '_'); }
     s
+}
+
+/// Whether an entry is shown when an archive is browsed: every part of its path is a plain name. One with `..`, `.`
+/// or a colon (a drive, a stream) is never unpacked (`safe_path`), and as a row it would name a file outside the archive.
+pub(crate) fn listable(name: &str) -> bool {
+    name.split(['/', '\\']).all(|c| c != "." && c != ".." && !c.contains(':') && !c.chars().any(char::is_control))
+}
+
+/// What is said of an entry whose data is not what the archive declared.
+pub(crate) fn damaged() -> &'static str {
+    winrust_common::t!("Данные повреждены (не совпадает контрольная сумма или размер)", "the data is damaged (checksum or size differs)", zh: "数据已损坏（校验和或大小不符）", tw: "資料已損毀（總和檢查碼或大小不符）", ja: "データが破損しています（チェックサムまたはサイズが不一致）", pt: "Dados danificados (soma de verificação ou tamanho incorreto)", cs: "Poškozená data (nesouhlasí kontrolní součet nebo velikost)", es: "Datos dañados (suma de comprobación o tamaño distinto)", de: "Daten beschädigt (Prüfsumme oder Größe weicht ab)", fr: "Données endommagées (somme de contrôle ou taille incorrecte)", tr: "Veri bozuk (sağlama toplamı veya boyut farklı)", ko: "데이터 손상(체크섬 또는 크기 불일치)", uk: "Дані пошкоджено (контрольна сума або розмір не збігається)")
 }
 
 /// Entries that differ only in case, repeat or were renamed to one name must not overwrite each other.
@@ -137,6 +151,9 @@ pub(crate) fn unused(path: std::path::PathBuf) -> std::path::PathBuf {
         _ => path,
     }
 }
+
+#[cfg(test)]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {
@@ -556,14 +573,21 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let mut w = Writer::new(fs::File::create(d.join("o.zip")).unwrap());
         fs::write(d.join("x"), "x").unwrap();
-        for n in ["NUL", "q?.txt", "q*.txt", "dir./foo.", "aux.h", "ok.txt"] {
+        for n in ["NUL", "q?.txt", "q*.txt", "dir./foo.", "aux.h", "ok.txt", "nul.txt", "COM1.tar.gz", "con .x", "auxiliary.h"] {
             w.add_prepared(prepare(n.into(), &d.join("x")).unwrap()).unwrap();
         }
         w.finish().unwrap();
         extract(&d.join("o.zip"), &d.join("out"), |_| {}, |_| true).unwrap();
-        for n in ["_NUL", "q_.txt", "q_ (2).txt", "dir_/foo_", "aux.h", "ok.txt"] {
+        // up to Windows 10 `aux.h` and `nul.txt` are the devices themselves: what was written there would be gone
+        for n in ["_NUL", "q_.txt", "q_ (2).txt", "dir_/foo_", "_aux.h", "ok.txt", "_nul.txt", "_COM1.tar.gz", "_con .x", "auxiliary.h"] {
             assert_eq!(fs::read_to_string(d.join("out").join(n)).unwrap(), "x", "{n}");
         }
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn names_that_point_out_of_the_archive_are_not_rows() {
+        for n in ["a.txt", "dir/a.txt", "dir/", "a b/c d.txt", "..x/y", "x../y"] { assert!(listable(n), "{n}"); }
+        for n in ["../a.txt", "dir/../a.txt", "C:/x", "C:", "a/./b", "x:stream", r"..\a", "a/b\u{7}c"] { assert!(!listable(n), "{n}"); }
     }
 }

@@ -65,7 +65,8 @@ fn run_address_cmd(h: HWND, raw: &str, dir: &Path) -> bool {
             return true;
         }
     }
-    let (verb, file, params) = (w("open"), w(exe), w(args));
+    let Some(program) = command::resolve(exe, dir) else { return false }; // by its full path, never one lying in the folder shown
+    let (verb, file, params) = (w("open"), w(&program.to_string_lossy()), w(args));
     let cwd_w = cwd.as_deref().map(|d| w(&d.to_string_lossy()));
     let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -181,7 +182,7 @@ fn row_icon_with(cell: &RefCell<State>, i: usize, resolve: impl FnOnce(&PathBuf,
         Some(Err(idx)) => return idx,
         None => return -1,
     };
-    let idx = resolve(&dir.join(&name), is_dir);
+    let idx = resolve(&crate::exact::row_path(&dir, &name), is_dir);
     if let Ok(mut st) = cell.try_borrow_mut() {
         apply_row_icon(&mut st, &dir, i, &name, is_dir, idx);
     }
@@ -277,6 +278,7 @@ pub(super) fn col(list: HWND, i: i32, text: &str, width: i32) {
 
 
 mod closed;
+mod command;
 mod tabs;
 mod view;
 pub(super) use closed::{Closed, tab_open_front, tab_put_back, tab_reopen};

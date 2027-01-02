@@ -42,7 +42,8 @@ pub(crate) fn shares_of(server: &str) -> std::io::Result<Vec<String>> {
                     let ty = it.shi1_type;
                     if ty & STYPE_MASK != STYPE_DISKTREE || ty & STYPE_SPECIAL != 0 || it.shi1_netname.is_null() { continue; }
                     let n = wstr(it.shi1_netname);
-                    if !n.is_empty() && !n.ends_with('$') { out.push(n); }
+                    // a name that is no plain name would, as a row of \\server, be a path elsewhere
+                    if !n.is_empty() && !n.ends_with('$') && !n.contains(':') && crate::exact::one_name(&n) { out.push(n); }
                 }
             }
             unsafe { NetApiBufferFree(buf as _); }

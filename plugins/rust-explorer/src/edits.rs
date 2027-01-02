@@ -36,10 +36,9 @@ pub(super) fn search_focus() {
 }
 
 /// Trace of the icon drags (%TEMP%\rx-drag.log), to find out where one stops working. Cheap: a few lines per drag.
+/// It starts anew once it is 256 KiB long, and an elevated window writes it without following a link.
 pub(super) fn drag_log(s: &str) {
-    use std::io::Write;
-    let p = std::env::temp_dir().join("rx-drag.log");
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{s}"); }
+    let _ = winrust_common::secure::user_append(&std::env::temp_dir().join("rx-drag.log"), format!("{s}\n").as_bytes(), 256 << 10);
 }
 
 /// Rename box subclass: Ctrl+Backspace plus layered-desktop refresh while typing.
@@ -55,7 +54,7 @@ pub(super) unsafe extern "system" fn label_proc(h: HWND, m: u32, wp: WPARAM, lp:
         }
         if m == WM_LABEL_FULL {
             // the thumbnail view shows a shortened label: replace what the list put in the box with the whole name
-            let (name, sel) = wm::LABEL_FULL.take(wp);
+            let Some((name, sel)) = wm::LABEL_FULL.take(wp) else { return 0 };
             SetWindowTextW(h, name.as_ptr());
             SendMessageW(h, EM_SETSEL, 0, sel as isize);
             return 1;

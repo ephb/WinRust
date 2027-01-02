@@ -79,9 +79,8 @@ fn quote_arg(s: &str, batch_target: bool) -> String {
         else if c == '"' { clean.push_str("\\\""); }
         else { clean.push(c); }
     }
-    let needs_quote = clean.is_empty()
-        || clean.contains([' ', '\t', '"', '&', '|', '<', '>', '^', '%', '!']);
-    if !needs_quote { return clean; }
+    // Always in quotes: a file name may hold `;`, `,`, `=`, `(`, `)`, `'` or `$`, which mean something to the program
+    // that reads the line even where they mean nothing to Windows.
     // Escape trailing backslashes so a path ending in `\` doesn't escape the closing quote.
     let trailing_bs = clean.chars().rev().take_while(|&c| c == '\\').count();
     let mut out = String::with_capacity(clean.len() + trailing_bs + 2);
@@ -204,7 +203,7 @@ target = Image Compress | C:\\bin\\opt.exe | {path} | png, .jpg
     fn expands_placeholders_single_pass_with_safe_quoting_and_batch_escaping() {
         let paths = vec![PathBuf::from(r"C:\My Docs\hello world.pdf"), PathBuf::from(r"C:\My Docs\b.txt")];
         assert_eq!(expand_placeholders("--send {paths}", &paths, false), "--send \"C:\\My Docs\\hello world.pdf\" \"C:\\My Docs\\b.txt\"");
-        assert_eq!(expand_placeholders("{name}|{stem}|{ext}", &paths, false), "\"hello world.pdf\"|\"hello world\"|pdf");
+        assert_eq!(expand_placeholders("{name}|{stem}|{ext}", &paths, false), "\"hello world.pdf\"|\"hello world\"|\"pdf\"");
 
         // No double expansion when a path itself contains placeholder syntax
         let tricky = vec![PathBuf::from(r"C:\{dir}\{name}&calc.txt")];

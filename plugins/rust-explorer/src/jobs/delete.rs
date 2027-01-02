@@ -1,5 +1,5 @@
 use super::*;
-use super::copy::{remove_entry};
+use super::below::Below;
 use super::volume::{io_threads};
 use super::walk::{JobError, JobProduct, begin, complete, outermost, spawn, walk_in};
 use std::{path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}}};
@@ -8,11 +8,14 @@ use crate::undo::UndoAction;
 
 /// Deletes files and folders on the background thread instead of blocking the UI on a huge tree. Files are removed
 /// on several threads, then the empty folders are removed deepest-first. Folder links are removed
-/// as links, never followed. Used for permanent deletes of large trees.
+/// as links, never followed, and a folder that became a link after it was listed is not entered either (`Below`).
+/// Used for permanent deletes of large trees.
 pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
     let what = t!("Удаление", "Deleting", ja: "削除中", pt: "Excluindo", zh: "正在删除", es: "Eliminando", de: "Löschen", fr: "Suppression", tr: "Siliniyor", tw: "正在刪除", uk: "Видалення").to_string();
     spawn(h, what, move |p| {
         let from = outermost(&from); // else what is inside a chosen folder is listed twice and reported as not deleted
+        // where the chosen items are, before anything is listed: what is removed later has to be below that very place
+        let below = Below::of(from.iter().map(PathBuf::as_path)).map_err(|e| JobError { message: format!("{}: {e}", from.first().map(|p| p.display().to_string()).unwrap_or_default()), invalidate_undo: false })?;
         let mut entries = vec![];
         for src in &from {
             if !p.wait() { return Ok(JobProduct::Invalidate); }
@@ -35,7 +38,7 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
                         let Some((path, len)) = files.get(next.fetch_add(1, Relaxed) as usize) else { break; };
                         if !p.wait() { break; }
                         p.set_current(path);
-                        match p.run_item(path, || remove_entry(path, false)) {
+                        match p.run_item(path, || below.remove(path)) {
                             Ok(true) => {
                                 p.bytes.fetch_add(*len, Relaxed);
                                 p.files.fetch_add(1, Relaxed);
@@ -62,7 +65,7 @@ pub fn delete(h: isize, from: Vec<PathBuf>) -> bool {
             if !p.wait() { return Ok(JobProduct::Invalidate); }
             if keep.contains(dir) { continue; }
             p.set_current(dir);
-            match p.run_item(dir, || remove_entry(dir, true)) {
+            match p.run_item(dir, || below.remove(dir)) {
                 Ok(false) => keep.extend(dir.ancestors().skip(1).map(Path::to_owned)),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     errors.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", dir.display()));

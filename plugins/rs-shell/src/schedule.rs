@@ -5,9 +5,7 @@
 //! (a manual toggle inside the window stands until then) and once at start when the registry says something else.
 
 use crate::shell::{dir, log};
-use crate::{NO_WINDOW, quiet};
 use std::{
-    os::windows::process::CommandExt,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -81,18 +79,14 @@ pub(crate) fn apply() {
     let applied = reg::get_dword(KEY, APPLIED).map(|v| v == 1);
     let last = reg::get_dword(KEY, LAST);
     let Some(k) = next_kelvin(now_minutes(), from, to, applied, last) else { return };
-    match quiet(settings_exe()).arg("--nightset").arg(k.to_string()).creation_flags(NO_WINDOW).spawn() {
-        Ok(p) => {
-            log(&format!("night light schedule -> {k} K (pid {})", p.id()));
-            reg::set_dword(KEY, APPLIED, u32::from(k > 0));
-            FAILED.store(false, Ordering::Relaxed);
-        }
+    // the times come from values any program of the user can write: the helper never gets more rights than the desktop has
+    if crate::start(&settings_exe(), &["--nightset", &k.to_string()]) {
+        log(&format!("night light schedule -> {k} K"));
+        reg::set_dword(KEY, APPLIED, u32::from(k > 0));
+        FAILED.store(false, Ordering::Relaxed);
+    } else if !FAILED.swap(true, Ordering::Relaxed) {
         // logged once: the tick runs every 3 s and a bare folder has no rust-settings.exe to run
-        Err(e) => {
-            if !FAILED.swap(true, Ordering::Relaxed) {
-                log(&format!("night light schedule: rust-settings --nightset {k} failed: {e}"));
-            }
-        }
+        log(&format!("night light schedule: rust-settings --nightset {k} was not started"));
     }
 }
 

@@ -1,0 +1,150 @@
+//! The repair of a machine-wide folder, run as a normal user: the owner is left alone, the tester gets an entry of
+//! their own in every permission list, and "not an administrators'" is played by the hidden attribute.
+use super::*;
+use crate::secure::{elevated, remove_dir_all, tests::{junction, scratch}, user_sid};
+use std::os::windows::ffi::OsStrExt;
+use windows_sys::Win32::{
+    Security::{DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetSecurityDescriptorControl},
+    Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW},
+};
+
+const SHARED: &[&str] = &["style.txt", "lang.txt"];
+
+fn hide(p: &Path) {
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    assert_ne!(unsafe { SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_HIDDEN) }, 0);
+}
+
+fn run(parent: &Path) -> io::Result<()> {
+    let me = format!("(A;OICI;FA;;;{})", user_sid().unwrap());
+    let not_hidden = |h: &Handle| nt::info(h).is_ok_and(|i| i.attributes & FILE_ATTRIBUTE_HIDDEN == 0);
+    MachineDir { parent, name: "WinRust", users_read: true, user_writable: SHARED }.harden_with(&Rules { set_owner: false, trusted: &not_hidden, more: &me })
+}
+
+/// The permission list of `path` takes nothing from the folder above (SE_DACL_PROTECTED).
+fn protected(path: &Path) -> bool {
+    let dir = Dir::open_trusted(path.parent().unwrap()).unwrap();
+    let (h, _) = nt::open(Some(&dir.h), &wide(path.file_name().unwrap()), nt::READ_CONTROL, nt::OPEN, 0, null()).unwrap();
+    let (mut buf, mut need, mut control, mut revision) = ([0u64; 128], 0u32, 0u16, 0u32);
+    unsafe {
+        assert_ne!(GetKernelObjectSecurity(h.0, DACL_SECURITY_INFORMATION, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32, &mut need), 0);
+        assert_ne!(GetSecurityDescriptorControl(buf.as_mut_ptr().cast(), &mut control, &mut revision), 0);
+    }
+    control & 0x1000 != 0
+}
+
+#[test]
+fn a_new_folder_is_made_with_its_shared_files() {
+    let d = scratch("machine-new");
+    run(&d).unwrap();
+    let dir = d.join("WinRust");
+    assert!(dir.is_dir() && protected(&dir));
+    for f in SHARED {
+        assert_eq!(std::fs::read(dir.join(f)).unwrap(), b"", "{f}");
+        assert!(protected(&dir.join(f)), "{f}");
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), SHARED.len());
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn an_administrators_folder_is_kept_and_cleaned() {
+    let d = scratch("machine-keep");
+    let (dir, victim) = (d.join("WinRust"), d.join("victim"));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("keep.txt"), "keep").unwrap();
+    std::fs::write(dir.join("style.txt"), "glass").unwrap();
+    std::fs::write(dir.join("update-state.txt"), "checked=1").unwrap();
+    std::fs::write(dir.join("sub").join("deep.txt"), "deep").unwrap();
+    // what somebody else put there: a link out of the folder, a second name for a file elsewhere, their own files
+    junction(&dir.join("out"), &victim);
+    junction(&dir.join("sub").join("out"), &victim);
+    std::fs::hard_link(victim.join("keep.txt"), dir.join("profile.txt")).unwrap();
+    std::fs::write(dir.join("autopurge.txt"), "").unwrap();
+    hide(&dir.join("autopurge.txt"));
+    std::fs::create_dir_all(dir.join("theirs")).unwrap();
+    std::fs::write(dir.join("theirs").join("x.txt"), "x").unwrap();
+    hide(&dir.join("theirs"));
+    std::fs::write(dir.join("lang.txt"), "uk").unwrap();
+    hide(&dir.join("lang.txt")); // a shared file is the users' anyway: kept whoever owns it
+    assert!(!protected(&dir));
+
+    run(&d).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["lang.txt", "style.txt", "sub", "update-state.txt"]);
+    assert_eq!(std::fs::read_to_string(dir.join("style.txt")).unwrap(), "glass");
+    assert_eq!(std::fs::read_to_string(dir.join("lang.txt")).unwrap(), "uk");
+    assert_eq!(std::fs::read_to_string(dir.join("update-state.txt")).unwrap(), "checked=1");
+    assert_eq!(std::fs::read_dir(dir.join("sub")).unwrap().count(), 1, "the link in the subfolder went");
+    assert_eq!(std::fs::read_to_string(victim.join("keep.txt")).unwrap(), "keep", "nothing behind a link was touched");
+    for p in [dir.clone(), dir.join("style.txt"), dir.join("update-state.txt"), dir.join("sub"), dir.join("sub").join("deep.txt")] {
+        assert!(protected(&p), "{}", p.display());
+    }
+    run(&d).unwrap(); // and again: nothing left to do, nothing lost
+    assert_eq!(std::fs::read_to_string(dir.join("style.txt")).unwrap(), "glass");
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_folder_somebody_else_made_is_replaced() {
+    let d = scratch("machine-replace");
+    let (dir, victim) = (d.join("WinRust"), d.join("victim"));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("keep.txt"), "keep").unwrap();
+    std::fs::write(dir.join("style.txt"), "glass").unwrap();
+    std::fs::write(dir.join("update-state.txt"), "latest=v9.9.9").unwrap();
+    std::fs::write(dir.join("sub").join("deep.txt"), "deep").unwrap();
+    junction(&dir.join("out"), &victim);
+    std::fs::hard_link(victim.join("keep.txt"), dir.join("lang.txt")).unwrap(); // a shared name aimed at another file
+    hide(&dir);
+
+    run(&d).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["lang.txt", "style.txt"], "only the shared settings came along");
+    assert_eq!(std::fs::read_to_string(dir.join("style.txt")).unwrap(), "glass");
+    assert_eq!(std::fs::read_to_string(dir.join("lang.txt")).unwrap(), "", "the hard link was not read");
+    assert_eq!(std::fs::read_to_string(victim.join("keep.txt")).unwrap(), "keep");
+    assert!(protected(&dir) && protected(&dir.join("style.txt")));
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "no leftover beside the folder and the victim");
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_link_in_the_folders_place_is_removed() {
+    let d = scratch("machine-link");
+    let victim = d.join("victim");
+    std::fs::create_dir_all(&victim).unwrap();
+    std::fs::write(victim.join("style.txt"), "theirs").unwrap();
+    junction(&d.join("WinRust"), &victim);
+    run(&d).unwrap();
+    assert!(!Dir::open_trusted(&d).unwrap().info("WinRust").unwrap().is_link());
+    assert_eq!(std::fs::read_to_string(d.join("WinRust").join("style.txt")).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(victim.join("style.txt")).unwrap(), "theirs");
+    assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 1);
+    // a file under that name goes the same way
+    remove_dir_all(&d.join("WinRust")).unwrap();
+    std::fs::write(d.join("WinRust"), "not a folder").unwrap();
+    run(&d).unwrap();
+    assert!(d.join("WinRust").join("lang.txt").is_file());
+    remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn hardening_needs_an_administrator() {
+    if elevated() {
+        return;
+    }
+    let d = scratch("machine-user");
+    let m = MachineDir { parent: &d, name: "WinRust", users_read: true, user_writable: SHARED };
+    assert_eq!(m.harden().unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(!m.path().exists() && !m.trusted());
+    std::fs::create_dir_all(m.path()).unwrap();
+    assert!(!m.trusted(), "a folder a normal user made");
+    let bad = MachineDir { parent: &d, name: r"a\b", users_read: true, user_writable: SHARED };
+    assert!(!bad.trusted());
+    remove_dir_all(&d).unwrap();
+}
