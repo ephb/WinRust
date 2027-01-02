@@ -29,8 +29,8 @@ pub(super) fn with_kv_line(text: &str, key: &str, val: &str) -> String {
 fn open_notepad(name: &str, template: &str) {
     let Some(dir) = appdata_dir() else { return };
     let path = dir.join(name);
-    if !path.is_file() { let _ = std::fs::write(&path, template); }
-    let notepad = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join(r"System32\notepad.exe");
+    if !path.is_file() { let _ = winrust_common::secure::user_write(&path, template.as_bytes()); }
+    let notepad = std::path::PathBuf::from(winrust_common::launch::system_program("notepad.exe"));
     let _ = winrust_common::launch::executable_args(&notepad, &[&path.to_string_lossy()]);
 }
 
@@ -97,7 +97,7 @@ pub(super) fn extra_choose(id: u8, i: usize) -> bool {
 pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
     match id {
         0 => {
-            if let Some(d) = appdata_dir() { let _ = std::fs::remove_file(d.join("topbar-barmenu.txt")); }
+            if let Some(d) = appdata_dir() { let _ = winrust_common::secure::user_remove_file(&d.join("topbar-barmenu.txt")); }
             Some(t!("Меню панели сброшено к порядку Windows 10", "Bar menu reset to Windows 10 order", zh: "任务栏菜单已恢复 Windows 10 顺序", tw: "工作列選單已恢復 Windows 10 順序", es: "Menú de la barra restablecido al orden de Windows 10", ja: "バーメニューを Windows 10 の順序に戻しました", pt: "Menu da barra restaurado para a ordem do Windows 10", uk: "Меню панелі скинуто до порядку Windows 10", fr: "Menu de la barre remis dans l’ordre de Windows 10", de: "Leistenmenü auf Windows-10-Reihenfolge zurückgesetzt", tr: "Çubuk menüsü Windows 10 sırasına döndürüldü").into())
         }
         2 => { open_notepad("topbar-shot.txt", SHOT_TEMPLATE); None }
@@ -107,8 +107,15 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
             if let Some(folder) = sys::pick_folder(hwnd) {
                 if let Some(d) = appdata_dir() {
                     let f = d.join("topbar-shot.txt");
-                    let cur = std::fs::read_to_string(&f).unwrap_or_else(|_| SHOT_TEMPLATE.into());
-                    let _ = std::fs::write(&f, with_kv_line(&cur, "folder", &folder));
+                    // what is read here is written back into the user's folder: as administrator never through a link
+                    // to a file only administrators can read
+                    let cur = if winrust_common::secure::elevated() {
+                        winrust_common::secure::read(&f, 64 * 1024).ok().and_then(|b| String::from_utf8(b).ok())
+                    } else {
+                        std::fs::read_to_string(&f).ok()
+                    }
+                    .unwrap_or_else(|| SHOT_TEMPLATE.into());
+                    let _ = winrust_common::secure::user_write(&f, with_kv_line(&cur, "folder", &folder).as_bytes());
                 }
                 return Some(tf!("Папка снимков: {}", "Screenshot folder: {}", zh: "截图文件夹：{}", tw: "截圖資料夾：{}", es: "Carpeta de capturas: {}", ja: "保存先: {}", pt: "Pasta de capturas: {}", uk: "Тека знімків: {}", fr: "Dossier des captures d’écran : {}", de: "Ordner für Bildschirmfotos: {}", tr: "Ekran görüntüsü klasörü: {}", folder));
             }
@@ -123,7 +130,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
         }
         6 => {
             if let Some(d) = appdata_dir() {
-                for &(_, f, _) in FLAGS { let _ = std::fs::remove_file(d.join(f)); }
+                for &(_, f, _) in FLAGS { let _ = winrust_common::secure::user_remove_file(&d.join(f)); }
                 for f in [
                     "topbar-island.txt", "topbar-island-quiet.txt", "topbar-island-notch.txt", "topbar-island-rest.txt",
                     "topbar-island-slim.txt", "topbar-island-keep-open.txt", "topbar-island-alert-size.txt", "topbar-island-speed.txt",
@@ -138,7 +145,7 @@ pub(crate) fn run_action(hwnd: HWND, id: u8) -> Option<String> {
                     "topbar-second-no-widgets.txt", "topbar-island-all-screens.txt", "topbar-alttab-pointer.txt",
                     "topbar-record-mic.txt", "topbar-start-program.txt", "topbar-flat.txt",
                 ] {
-                    let _ = std::fs::remove_file(d.join(f));
+                    let _ = winrust_common::secure::user_remove_file(&d.join(f));
                 }
             }
             st::reset_all();

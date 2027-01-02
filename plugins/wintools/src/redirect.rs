@@ -243,12 +243,12 @@ pub fn pass_through(program: &str) {
         }
         let mut error = GetLastError();
         if error == ERROR_ELEVATION_REQUIRED {
-            // ask UAC for ourselves with the same arguments; elevated, the start above succeeds
-            if let Ok(me) = std::env::current_exe() {
-                match run_and_wait("runas", &me.display().to_string(), tail, SW_SHOW) {
-                    Ok(code) => std::process::exit(code as i32),
-                    Err(e) => error = e,
-                }
+            // UAC is asked for the Windows program itself, so its prompt names Registry Editor or the Management
+            // Console and their publisher, not wintools with the real command hidden in the details. Windows then
+            // starts us in its place again (IFEO), elevated, and the start above succeeds.
+            match run_and_wait("runas", &resolved, self::tail(tail), SW_SHOW) {
+                Ok(code) => std::process::exit(code as i32),
+                Err(e) => error = e,
             }
         }
         if error != ERROR_CANCELLED { // "No" in the UAC prompt needs no message
@@ -428,5 +428,8 @@ mod tests {
         assert_eq!(r("wmplayer.exe", &[]), To::Tool("player", None));
         assert_eq!(tail(r#""C:\a b\wintools.exe"  "C:\x\mmc.exe" gpedit.msc"#), r#""C:\x\mmc.exe" gpedit.msc"#);
         assert_eq!(tail("w.exe"), "");
+        // twice: what the Windows program itself was given
+        assert_eq!(tail(tail(r#""C:\a b\wintools.exe"  "C:\x\regedit.exe" /s "a b.reg""#)), r#"/s "a b.reg""#);
+        assert_eq!(tail(tail("wintools.exe regedit.exe")), "");
     }
 }

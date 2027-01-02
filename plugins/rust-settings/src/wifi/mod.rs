@@ -309,6 +309,9 @@ mod tests {
         assert!(eap_user_xml("bob", "x").contains("<MsChapV2:LogonDomain></MsChapV2:LogonDomain>"));
         let p = eap_profile_xml("corp", b"corp", "WPA2", false);
         assert!(p.contains("<useOneX>true</useOneX>") && p.contains("<authentication>WPA2</authentication>") && p.contains("<hex>636F7270</hex>"));
+        // the server's certificate is checked and Windows asks about it: never a profile with the question switched off
+        assert!(p.contains("<msPeap:ServerValidation><msPeap:DisableUserPromptForServerValidation>false</msPeap:DisableUserPromptForServerValidation>"));
+        assert!(!p.contains("DisableUserPromptForServerValidation>true") && !eap_profile_xml("x", b"x", "WPA", true).contains("DisableUserPromptForServerValidation>true"));
         assert_eq!(eap_of(true, DOT11_AUTH_ALGO_RSNA), Some("WPA2"));
         assert_eq!(eap_of(true, DOT11_AUTH_ALGO_RSNA_PSK), None);
     }
@@ -343,6 +346,9 @@ mod tests {
         assert!(x.contains("<nonBroadcast>true</nonBroadcast>") && x.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
         let o = profile_xml("open", b"open", Sec::Open, "", "", false);
         assert!(!o.contains("sharedKey") && !o.contains("nonBroadcast") && o.contains("<encryption>none</encryption>"));
+        // an open network is not joined by itself later; one with a password is
+        assert!(o.contains("<connectionMode>manual</connectionMode>") && x.contains("<connectionMode>auto</connectionMode>"));
+        assert!(profile_xml("owe", b"owe", Sec::Owe, "", "", false).contains("<connectionMode>manual</connectionMode>"));
     }
 
     #[test]

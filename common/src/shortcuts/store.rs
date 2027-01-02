@@ -16,29 +16,70 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-pub fn file() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("WINRUST_SHORTCUTS") {
-        return Some(p.into());
+/// The longest `shortcuts.txt` that is read: every line set by hand, with comments, stays far below it.
+const MAX_FILE: u64 = 64 * 1024;
+
+/// The test hook `WINRUST_SHORTCUTS` counts only in an unelevated debug build: the environment of an elevated
+/// process is the user's to set, and the file named there is written and deleted.
+fn test_file() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) || crate::secure::elevated() {
+        return None;
     }
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()));
+    std::env::var_os("WINRUST_SHORTCUTS").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+pub fn file() -> Option<PathBuf> {
+    if let Some(p) = test_file() {
+        return Some(p);
+    }
+    let base = crate::launch::roaming_app_data_dir().unwrap_or_else(|| PathBuf::from(crate::launch::program_data_dir()));
     Some(base.join("WinRust").join("shortcuts.txt"))
 }
 
 fn legacy_launcher_file() -> Option<PathBuf> {
-    if std::env::var_os("WINRUST_SHORTCUTS").is_some() {
+    if test_file().is_some() {
         return None;
     }
-    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("launcher-hotkey.txt"))
+    crate::launch::roaming_app_data_dir().map(|p| p.join("launcher-hotkey.txt"))
+}
+
+/// The text of the shortcut file, `""` when there is none. Only a plain file of at most `MAX_FILE` bytes is read;
+/// an elevated process also refuses a link in the file's place or in a folder on the way.
+pub(super) fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, Read};
+    let bytes = if crate::secure::elevated() {
+        match crate::secure::read(path, MAX_FILE) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+            r => r?,
+        }
+    } else {
+        let f = match std::fs::File::open(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+            r => r?,
+        };
+        let m = f.metadata()?;
+        if !m.is_file() || m.len() > MAX_FILE {
+            return Err(Error::new(ErrorKind::InvalidData, "not a shortcut file"));
+        }
+        let mut v = Vec::new();
+        f.take(MAX_FILE + 1).read_to_end(&mut v)?;
+        if v.len() as u64 > MAX_FILE {
+            return Err(Error::new(ErrorKind::InvalidData, "not a shortcut file"));
+        }
+        v
+    };
+    String::from_utf8(bytes).map_err(|_| Error::new(ErrorKind::InvalidData, "not UTF-8"))
 }
 
 /// Migrates `%APPDATA%\launcher-hotkey.txt` (including `off`) into `shortcuts.txt` once, then removes the old file.
+/// The launcher that owned the old file runs with the user's rights and moves it; an elevated program only reads.
 pub(super) fn migrate_legacy_launcher_hotkey(shortcuts_path: &std::path::Path, legacy_path: &std::path::Path) {
-    if !legacy_path.is_file() {
+    if crate::secure::elevated() || !legacy_path.is_file() {
         return;
     }
-    let Ok(raw) = std::fs::read_to_string(legacy_path) else { return };
+    let Ok(raw) = read_text(legacy_path) else { return };
     let val = raw.trim().trim_start_matches('\u{FEFF}').trim();
-    let Ok(existing) = crate::style::read_or_missing(shortcuts_path) else { return };
+    let Ok(existing) = read_text(shortcuts_path) else { return };
     let has_explicit = existing.lines().any(|l| {
         let l = l.trim().trim_start_matches('\u{FEFF}');
         !l.starts_with('#')
@@ -75,8 +116,8 @@ pub fn reload() {
     if let (Some(f), Some(leg)) = (file(), legacy_launcher_file()) {
         migrate_legacy_launcher_hotkey(&f, &leg);
     }
-    match file().map(std::fs::read_to_string) {
-        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {} // unreadable: keep the table, not the defaults
+    match file().map(|f| read_text(&f)) {
+        Some(Err(_)) => READ_AT.store(now_ms(), Relaxed), // unreadable: keep the table, not the defaults
         r => store(&parse_table(&r.and_then(Result::ok).unwrap_or_default())),
     }
 }
@@ -134,13 +175,13 @@ pub(super) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), Str
 
 fn save(t: &Table) -> Result<(), String> {
     let f = file().ok_or("no APPDATA")?;
-    if let Err(e) = std::fs::read_to_string(&f) {
-        if e.kind() != std::io::ErrorKind::NotFound { return Err(format!("{}: {e}", f.display())); }
+    if let Err(e) = read_text(&f) {
+        return Err(format!("{}: {e}", f.display()));
     }
     let text = format_table(t);
     if text.is_empty() {
         // a file another program holds open cannot go: saying "reset" then would bring the old keys back (#2613)
-        if let Err(e) = std::fs::remove_file(&f) {
+        if let Err(e) = crate::secure::user_remove_file(&f) {
             if e.kind() != std::io::ErrorKind::NotFound { return Err(format!("{}: {e}", f.display())); }
         }
     } else {
@@ -194,7 +235,7 @@ pub fn open_tool(tool: Option<&str>) -> bool {
 
 /// Missing or empty. A file that cannot be read is the user's: Notepad opens it as it is.
 pub(super) fn needs_seed(path: &std::path::Path) -> bool {
-    crate::style::read_or_missing(path).is_ok_and(|s| s.trim().is_empty())
+    read_text(path).is_ok_and(|s| s.trim().is_empty())
 }
 
 /// Opens `shortcuts.txt` in Notepad with normal user rights, seeding a commented reference if missing or empty.
@@ -203,8 +244,7 @@ pub fn open_file_in_notepad() -> bool {
     if needs_seed(&f) && write_atomic(&f, &template_text(&snapshot())).is_err() {
         return false;
     }
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let notepad = PathBuf::from(root).join(r"System32\notepad.exe");
+    let notepad = PathBuf::from(crate::launch::system_program("notepad.exe"));
     let arg = f.to_string_lossy();
     crate::launch::executable_args(&notepad, &[&arg])
 }

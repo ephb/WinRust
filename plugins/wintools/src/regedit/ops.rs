@@ -153,11 +153,11 @@ pub(super) fn new_value(h: HWND, ty: u32) {
 
 /// `reg export` of the key before anything in it is deleted. false = no backup, so do not delete.
 pub(super) fn backup(h: HWND, path: &str) -> bool {
-    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"WinRust\regedit-backups")) else { return false };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let file = dir.join(format!("{stamp}.reg"));
-    let ok = std::fs::create_dir_all(&dir).is_ok()
-        && reg_exe(&["export".as_ref(), path.as_ref(), file.as_os_str(), "/y".as_ref()]);
+    // an administrator's copies go where only administrators write: reg.exe follows a link planted in the profile
+    let ok = crate::userdata::backup_dir().is_ok_and(|dir| {
+        let file = dir.join(crate::userdata::backup_name("reg"));
+        reg_exe(&["export".as_ref(), path.as_ref(), file.as_os_str(), "/y".as_ref()])
+    });
     if !ok {
         info(h, t!("Не удалось сохранить копию, ничего не удалено", "Could not save a backup, nothing was deleted", tw: "無法儲存備份，未刪除任何項目", uk: "Не вдалося зберегти копію, нічого не видалено", es: "No se pudo guardar una copia de seguridad, no se eliminó nada", fr: "Impossible d’enregistrer une sauvegarde, rien n’a été supprimé", de: "Es konnte keine Sicherung gespeichert werden, nichts wurde gelöscht", tr: "Yedek kaydedilemedi, hiçbir şey silinmedi"));
     }

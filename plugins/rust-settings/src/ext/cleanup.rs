@@ -15,8 +15,19 @@ pub(super) const BIN_BUSY: u64 = u64::MAX - 1;
 /// BIN_UNSET: not measured yet; BIN_BUSY: query in flight off the UI thread (#720).
 pub static BIN_BYTES: AtomicU64 = AtomicU64::new(BIN_UNSET);
 
-fn temp_dir() -> std::path::PathBuf {
-    std::env::temp_dir()
+/// A folder that is safe to empty of old files: its name says it is a temp folder. `GetTempPath` falls back to the
+/// profile folder and then to the Windows folder when `TMP`/`TEMP` are missing, and some people point them at a data
+/// folder; everything older than a day below such a place would be deleted for good.
+pub(super) fn is_temp_folder(dir: &std::path::Path) -> bool {
+    dir.is_absolute() && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("temp") || n.eq_ignore_ascii_case("tmp"))
+}
+
+/// The user's temp folder, or None when there is nothing that is safely one. An elevated Settings does not ask the
+/// environment (the user's to set): it takes the usual `%LOCALAPPDATA%\Temp` of its own account.
+fn temp_dir() -> Option<std::path::PathBuf> {
+    let usual = || winrust_common::launch::local_app_data_dir().map(|d| d.join("Temp"));
+    let named = if winrust_common::secure::elevated() { None } else { Some(std::env::temp_dir()).filter(|d| is_temp_folder(d)) };
+    named.or_else(usual).filter(|d| is_temp_folder(d) && d.is_dir())
 }
 
 const TEMP_EVERY: Duration = Duration::from_secs(600);
@@ -37,7 +48,7 @@ pub fn measure_temp(done: impl FnOnce() + Send + 'static) {
         *at = Some(Instant::now());
     }
     std::thread::spawn(move || {
-        TEMP_BYTES.store(dir_bytes(&temp_dir(), TEMP_AGE), Relaxed);
+        TEMP_BYTES.store(temp_dir().map_or(0, |d| dir_bytes(&d, TEMP_AGE)), Relaxed);
         done();
     });
 }
@@ -45,8 +56,9 @@ pub fn measure_temp(done: impl FnOnce() + Send + 'static) {
 /// Deletes the user's temp files older than a day, in a thread; `done` gets the message to show.
 pub fn clean_temp(done: impl FnOnce(String) + Send + 'static) {
     std::thread::spawn(move || {
-        let (b, n) = clean_dir(&temp_dir(), TEMP_AGE);
-        TEMP_BYTES.store(dir_bytes(&temp_dir(), TEMP_AGE), Relaxed);
+        let dir = temp_dir();
+        let (b, n) = dir.as_deref().map_or((0, 0), |d| clean_dir(d, TEMP_AGE));
+        TEMP_BYTES.store(dir.map_or(0, |d| dir_bytes(&d, TEMP_AGE)), Relaxed);
         done(tf!("Удалено файлов: {} ({})", "Files deleted: {} ({})", ja: "削除したファイル: {} ({})", pt: "Arquivos excluídos: {} ({})", zh: "已删除文件：{}（{}）", es: "Archivos eliminados: {} ({})", de: "Gelöschte Dateien: {} ({})", fr: "Fichiers supprimés : {} ({})", tr: "Silinen dosyalar: {} ({})", tw: "已刪除檔案：{}（{}）", uk: "Видалено файлів: {} ({})", n, crate::power::size(b)));
     });
 }
@@ -121,6 +133,21 @@ pub fn empty_bin(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod temp_tests {
     use super::*;
+
+    #[test]
+    fn only_a_folder_named_temp_is_emptied() {
+        use std::path::Path;
+        for ok in [r"C:\Users\me\AppData\Local\Temp", r"C:\Users\me\AppData\Local\Temp\", r"D:\TMP", r"C:\Windows\temp"] {
+            assert!(is_temp_folder(Path::new(ok)), "{ok}");
+        }
+        // where GetTempPath lands without TMP/TEMP, and a data folder somebody pointed TEMP at
+        for bad in [r"C:\Users\me", r"C:\Windows", r"C:\", r"D:\Work", r"D:\Work\Temp files", "Temp", r"..\Temp", ""] {
+            assert!(!is_temp_folder(Path::new(bad)), "{bad}");
+        }
+        if let Some(d) = temp_dir() {
+            assert!(is_temp_folder(&d) && d.is_dir());
+        }
+    }
 
     #[test]
     fn temp_is_measured_again_only_after_ten_minutes() {

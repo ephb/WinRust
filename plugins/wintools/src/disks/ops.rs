@@ -31,9 +31,20 @@ pub fn mount_point(s: &str) -> Option<String> {
     (s.len() == 1 && ('C'..='Z').contains(&c)).then(|| format!("{c}:\\"))
 }
 
+/// "C:" of the Windows folder, as Windows itself reports it: the `SystemDrive` variable of an elevated process is
+/// whatever the user's environment says, and these guards must not be talked out of the real drive.
+pub(super) fn system_drive() -> String {
+    drive_of(&winrust_common::launch::windows_dir()).unwrap_or_else(|| "C:".into())
+}
+
+pub fn drive_of(path: &str) -> Option<String> {
+    let b = path.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| format!("{}:", b[0].to_ascii_uppercase() as char))
+}
+
 pub(super) fn letter(h: HWND) {
     let Some(v) = current(h) else { return };
-    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + "\\";
+    let system = system_drive() + "\\";
     if v.mount.eq_ignore_ascii_case(&system) {
         return info(h, t!("Букву системного диска менять нельзя", "The system drive keeps its letter", tw: "無法變更系統磁碟機的代號", uk: "Літеру системного диска змінювати не можна", es: "La unidad del sistema conserva su letra", fr: "Le lecteur système garde sa lettre", de: "Das Systemlaufwerk behält seinen Buchstaben", tr: "Sistem sürücüsü harfini korur"));
     }
@@ -72,9 +83,16 @@ pub(super) fn letter(h: HWND) {
 
 pub(super) fn open(h: HWND) {
     let Some(v) = current(h) else { return };
-    if !v.mount.is_empty() {
-        unsafe { ShellExecuteW(h, w("open").as_ptr(), w(&v.mount).as_ptr(), null(), null(), SW_SHOW) };
+    if v.mount.is_empty() {
+        return;
     }
+    if winrust_common::secure::elevated() {
+        // which program opens a folder is the user's to register: as administrator it is started with the desktop
+        // user's rights, or not at all
+        let _ = winrust_common::launch::program(&v.mount);
+        return;
+    }
+    unsafe { ShellExecuteW(h, w("open").as_ptr(), w(&v.mount).as_ptr(), null(), null(), SW_SHOW) };
 }
 
 /// The letter of a volume that may be formatted, deleted or resized: "D:\\" that is neither the system drive
@@ -87,7 +105,7 @@ pub fn destructible(mount: &str, system: &str, exe: &str) -> Option<char> {
 
 pub(super) fn target(h: HWND) -> Option<(Volume, char)> {
     let v = current(h)?;
-    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let system = system_drive();
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     match destructible(&v.mount, &system, &exe) {
         Some(c) => Some((v, c)),

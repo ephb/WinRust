@@ -2,6 +2,11 @@
 #![allow(non_snake_case)]
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::HDC};
 
+/// The RichEdit library by its full path in System32: a bare name is searched for, the program's own folder first.
+pub fn msftedit() -> String {
+    winrust_common::launch::system_program("Msftedit.dll")
+}
+
 const WM_USER: u32 = 0x400;
 pub const EM_CANPASTE: u32 = WM_USER + 50;
 pub const EM_EXGETSEL: u32 = WM_USER + 52;

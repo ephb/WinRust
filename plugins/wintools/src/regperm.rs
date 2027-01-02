@@ -7,19 +7,12 @@ use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
     ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE,
 };
+use crate::regperm_guard as guard;
 use winrust_common::{t, tf};
 
 /// The path as the security functions spell it.
-fn object(path: &str) -> Vec<u16> {
-    let (root, sub) = path.split_once('\\').unwrap_or((path, ""));
-    let root = match root {
-        "HKEY_CLASSES_ROOT" => "CLASSES_ROOT",
-        "HKEY_CURRENT_USER" => "CURRENT_USER",
-        "HKEY_LOCAL_MACHINE" => "MACHINE",
-        "HKEY_USERS" => "USERS",
-        _ => "CONFIG",
-    };
-    w(&if sub.is_empty() { root.to_string() } else { format!("{root}\\{sub}") })
+fn object(path: &str) -> Result<Vec<u16>, u32> {
+    guard::object_name(path).map(|o| w(&o)).ok_or(ERROR_NOT_SUPPORTED)
 }
 
 fn account(sid: PSID) -> String {
@@ -44,7 +37,7 @@ impl Drop for Dacl {
 
 fn read(path: &str) -> Result<Dacl, u32> {
     let mut d = Dacl { acl: null_mut(), descriptor: null_mut() };
-    let e = unsafe { GetNamedSecurityInfoW(object(path).as_ptr(), SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut d.acl, null_mut(), &mut d.descriptor) };
+    let e = unsafe { GetNamedSecurityInfoW(object(path)?.as_ptr(), SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), &mut d.acl, null_mut(), &mut d.descriptor) };
     if e == 0 { Ok(d) } else { Err(e) }
 }
 
@@ -204,8 +197,9 @@ fn to_explicit_acl(acl: *mut ACL, drop_sid: PSID, drop_all_for_sid: bool) -> Res
 }
 
 fn build_dacl(old: *mut ACL, sid: PSID, mode: ACCESS_MODE, mask: u32) -> Result<BuiltDacl, u32> {
-    if old.is_null() && mode == REVOKE_ACCESS {
-        return Err(ERROR_INVALID_PARAMETER);
+    // no list at all means everyone may do everything: a list of this one entry would shut everyone else out
+    if old.is_null() {
+        return Err(if mode == REVOKE_ACCESS { ERROR_INVALID_PARAMETER } else { ERROR_INVALID_ACL });
     }
     let protect = needs_protect(old, sid, mode, mask);
     let mut converted = if protect { Some(to_explicit_acl(old, sid, mode == REVOKE_ACCESS)?) } else { None };
@@ -223,12 +217,39 @@ fn build_dacl(old: *mut ACL, sid: PSID, mode: ACCESS_MODE, mask: u32) -> Result<
     Ok(BuiltDacl { acl: LocalAcl(new), protect })
 }
 
-fn change(path: &str, user: &str, mode: ACCESS_MODE, mask: u32) -> Result<(), u32> {
+/// What a change would do, worked out without changing anything.
+struct Plan {
+    /// Inheritance from the parent key is switched off by it.
+    protect: bool,
+    /// It takes rights from an account Windows runs on.
+    refused: bool,
+}
+
+fn plan(path: &str, user: &str, mode: ACCESS_MODE, mask: u32) -> Result<Plan, u32> {
     let d = read(path)?;
     let sid = lookup_sid(user)?;
     let built = build_dacl(d.acl, sid.as_ptr() as PSID, mode, mask)?;
+    let refused = guard::sid_text(sid.as_ptr() as PSID).is_none_or(|s| guard::refused(path, &s, mode, mask));
+    Ok(Plan { protect: built.protect, refused })
+}
+
+/// `agreed_protect`: the user was told that inheritance goes. The list is read again here, and a change that would
+/// now switch inheritance off without that is not made.
+fn change(path: &str, user: &str, mode: ACCESS_MODE, mask: u32, agreed_protect: bool) -> Result<(), u32> {
+    let object = object(path)?;
+    let d = read(path)?;
+    let sid = lookup_sid(user)?;
+    if guard::sid_text(sid.as_ptr() as PSID).is_none_or(|s| guard::refused(path, &s, mode, mask)) {
+        return Err(ERROR_ACCESS_DENIED);
+    }
+    let built = build_dacl(d.acl, sid.as_ptr() as PSID, mode, mask)?;
+    if built.protect && !agreed_protect {
+        return Err(ERROR_RETRY);
+    }
+    // the permissions as they are go to the backup folder first: without that copy nothing is changed
+    guard::save_descriptor(path, &object)?;
     let info = DACL_SECURITY_INFORMATION | if built.protect { PROTECTED_DACL_SECURITY_INFORMATION } else { 0 };
-    let e = unsafe { SetNamedSecurityInfoW(object(path).as_ptr(), SE_REGISTRY_KEY, info, null_mut(), null_mut(), built.acl.0, null()) };
+    let e = unsafe { SetNamedSecurityInfoW(object.as_ptr(), SE_REGISTRY_KEY, info, null_mut(), null_mut(), built.acl.0, null()) };
     if e == 0 { Ok(()) } else { Err(e) }
 }
 
@@ -252,10 +273,23 @@ pub fn dialog(h: HWND, path: &str) {
         _ => return,
     };
     let ask = tf!("Изменить права «{user}» на этот раздел?\n{path}", "Change what '{user}' may do with this key?\n{path}", tw: "要變更「{user}」對此機碼的權限嗎？\n{path}", uk: "Змінити права «{user}» на цей розділ?\n{path}", es: "¿Cambiar lo que «{user}» puede hacer con esta clave?\n{path}", fr: "Modifier ce que « {user} » peut faire avec cette clé ?\n{path}", de: "Ändern, was „{user}“ mit diesem Schlüssel tun darf?\n{path}", tr: "\"{user}\" hesabının bu anahtarda yapabilecekleri değiştirilsin mi?\n{path}");
+    let plan = match plan(path, &user, mode, mask) {
+        Ok(p) => p,
+        Err(ERROR_INVALID_ACL) => return info(h, t!("У этого раздела нет списка прав (у всех полный доступ). Здесь он не меняется: одна запись закрыла бы доступ всем остальным.", "This key has no permission list (everyone has full control). It is not changed here: one entry would lock everyone else out.", tw: "此機碼沒有權限清單（所有人皆有完全控制權）。此處不會變更：加入一個項目就會把其他人都擋在外面。", uk: "Цей розділ не має списку прав (усі мають повний доступ). Тут він не змінюється: один запис закрив би доступ усім іншим.", es: "Esta clave no tiene lista de permisos (todos tienen control total). Aquí no se cambia: una sola entrada dejaría fuera a todos los demás.", fr: "Cette clé n’a pas de liste d’autorisations (tout le monde a le contrôle total). Elle n’est pas modifiée ici : une seule entrée exclurait tous les autres.", de: "Dieser Schlüssel hat keine Berechtigungsliste (jeder hat Vollzugriff). Er wird hier nicht geändert: Ein einzelner Eintrag würde alle anderen aussperren.", tr: "Bu anahtarın izin listesi yok (herkes tam denetime sahip). Burada değiştirilmez: tek bir girdi diğer herkesi dışarıda bırakırdı.")),
+        Err(e) => return os_error(h, path, e),
+    };
+    if plan.refused {
+        return info(h, t!("Права SYSTEM, администраторов и TrustedInstaller здесь не урезаются: без них Windows может перестать работать.", "The rights of SYSTEM, Administrators and TrustedInstaller are not reduced here: Windows may stop working without them.", tw: "此處不會縮減 SYSTEM、Administrators 與 TrustedInstaller 的權限：少了這些權限，Windows 可能無法運作。", uk: "Права SYSTEM, адміністраторів і TrustedInstaller тут не урізаються: без них Windows може перестати працювати.", es: "Aquí no se reducen los derechos de SYSTEM, Administradores ni TrustedInstaller: sin ellos Windows puede dejar de funcionar.", fr: "Les droits de SYSTEM, des Administrateurs et de TrustedInstaller ne sont pas réduits ici : sans eux, Windows peut cesser de fonctionner.", de: "Die Rechte von SYSTEM, Administratoren und TrustedInstaller werden hier nicht verringert: Ohne sie funktioniert Windows womöglich nicht mehr.", tr: "SYSTEM, Yöneticiler ve TrustedInstaller hakları burada azaltılmaz: bunlar olmadan Windows çalışmayabilir."));
+    }
+    let ask = if plan.protect {
+        format!("{ask}\n\n{}", t!("Наследование прав от родительского раздела будет отключено: унаследованные записи станут собственными, в том числе для подразделов. Копия нынешних прав сохраняется.", "Inheritance from the parent key will be switched off for this key: the inherited entries become its own, for its subkeys too. A copy of the present permissions is saved first.", tw: "此機碼將停止從上層機碼繼承權限：繼承的項目會變成它自己的項目，子機碼也一樣。會先儲存目前權限的副本。", uk: "Успадкування прав від батьківського розділу буде вимкнено: успадковані записи стануть власними, зокрема для підрозділів. Копію нинішніх прав буде збережено.", es: "Se desactivará la herencia de permisos de la clave superior: las entradas heredadas pasarán a ser propias, también para las subclaves. Antes se guarda una copia de los permisos actuales.", fr: "L’héritage des autorisations de la clé parente sera désactivé : les entrées héritées deviennent les siennes, pour ses sous-clés aussi. Une copie des autorisations actuelles est enregistrée avant.", de: "Die Vererbung vom übergeordneten Schlüssel wird für diesen Schlüssel abgeschaltet: Die geerbten Einträge werden zu eigenen, auch für die Unterschlüssel. Vorher wird eine Kopie der jetzigen Berechtigungen gespeichert.", tr: "Bu anahtar için üst anahtardan devralma kapatılacak: devralınan girdiler, alt anahtarlar için de, anahtarın kendi girdileri olur. Önce şimdiki izinlerin bir kopyası kaydedilir."))
+    } else {
+        ask
+    };
     if !confirm(h, &ask) {
         return;
     }
-    match change(path, &user, mode, mask) {
+    match change(path, &user, mode, mask, plan.protect) {
         Ok(()) => info(h, &list(path).unwrap_or_default()),
         Err(e) => os_error(h, path, e),
     }
@@ -320,6 +354,8 @@ mod tests {
     fn null_dacl_refuses_revoke() {
         let users = well_known_sid(WinBuiltinUsersSid);
         assert_eq!(build_dacl(null_mut(), users.as_ptr() as PSID, REVOKE_ACCESS, 0).err(), Some(ERROR_INVALID_PARAMETER));
+        // nor a list of one entry in place of "everyone may do everything"
+        assert_eq!(build_dacl(null_mut(), users.as_ptr() as PSID, SET_ACCESS, KEY_READ).err(), Some(ERROR_INVALID_ACL));
     }
 
     #[test]

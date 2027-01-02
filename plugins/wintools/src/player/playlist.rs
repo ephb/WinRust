@@ -32,9 +32,24 @@ pub fn srt(text: &str) -> Vec<Cue> {
     }).collect()
 }
 
-/// The entries of an .m3u list; relative ones start at the list's folder.
+/// A path on another computer (`\\server\share`, also spelled with `/` or as `\\?\UNC\`). Opening one signs the user
+/// in to that server, so a list may only name such files on the share it lies on itself.
+pub fn remote(p: &str) -> Option<String> {
+    let s = p.replace('/', "\\").to_lowercase();
+    let rest = match s.strip_prefix("\\\\?\\unc\\").or_else(|| s.strip_prefix("\\\\.\\unc\\")) {
+        Some(r) => r,
+        None if s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\") => return None, // a local device path
+        None => s.strip_prefix("\\\\")?,
+    };
+    let mut parts = rest.split('\\').filter(|x| !x.is_empty());
+    Some(format!("{}\\{}", parts.next().unwrap_or(""), parts.next().unwrap_or("")))
+}
+
+/// The entries of an .m3u list; relative ones start at the list's folder. Links and files on other computers are left out.
 pub fn m3u(text: &str, dir: &Path) -> Vec<PathBuf> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("://")).map(|l| { let p = dir.join(l); if p.is_absolute() { std::path::absolute(&p).unwrap_or(p) } else { p } }).collect() // `..` resolved, as `open` does
+    let home = remote(&dir.to_string_lossy());
+    let here = |l: &str| remote(l).is_none_or(|share| home.as_deref() == Some(share.as_str()));
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("://") && here(l)).map(|l| { let p = dir.join(l); if p.is_absolute() { std::path::absolute(&p).unwrap_or(p) } else { p } }).collect() // `..` resolved, as `open` does
 }
 
 

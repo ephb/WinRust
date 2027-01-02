@@ -31,9 +31,11 @@
 
 ## Install
 
+In this build the widget is opt-in: the WinRust setup neither installs nor starts it. It is installed from this folder of the source tree, for your own account only, and nothing is downloaded.
+
 1. Install WinRust.
-2. Download `View-Bar-Spotify.zip` from [Releases](https://github.com/jefimdev/view-bar-spotify/releases) and extract it. Nothing else is needed.
-3. Open PowerShell in the extracted folder and run:
+2. Have [Rust](https://rustup.rs) with the Visual Studio C++ build tools (the script builds the program from `src`), or run `pack.ps1` first.
+3. Open PowerShell in this folder and run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -48,7 +50,7 @@ WinRust starts the widget every time you sign in. To open or close it yourself, 
 | `viewbar` | Open the widget and, if enabled, the backdrop |
 | `viewbar off` | Close everything |
 
-To update, also from version 1, download the latest version and run the script again. Your settings are kept.
+To update, also from version 1, run the script again from the updated source tree. Your settings are kept.
 
 <details>
 <summary>Build it yourself</summary>
@@ -103,7 +105,7 @@ Track details come from the Windows media controls, so no Spotify login is neede
 
 The full video is shown by Windows itself, like an Alt+Tab thumbnail: nothing is recorded. To find it, the mod reads the layout of the Spotify window through Windows accessibility, and presses its miniplayer and **Switch to video** buttons the same way.
 
-The mod goes online only for the previews. While the backdrop is on and Spotify is not showing a video, it sends the title, the artist and your Windows region to Apple's search. If there is a preview, Windows plays it straight from Apple, about 20 MB per track. Turn **Music video** off to stop this.
+The mod goes online only for the previews. While the backdrop is on and Spotify is not showing a video, it sends the title, the artist and your Windows region to Apple's search. If there is a preview, Windows plays it straight from Apple (only from an address under `itunes.apple.com`), about 20 MB per track. Turn **Music video** off to stop this.
 
 It saves only its own settings and a small `errors.log` with error types and no track names. Like any website, Apple sees your IP address.
 

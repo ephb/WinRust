@@ -1,7 +1,7 @@
 //! Windows' own popup menus in the light or dark of the style.
 use std::sync::LazyLock;
 use windows_sys::Win32::{
-    System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
     UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
         WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
@@ -20,7 +20,8 @@ pub fn menus() {
     type SetMode = extern "system" fn(i32) -> i32; // SetPreferredAppMode
     type Flush = extern "system" fn(); // FlushMenuThemes
     static UXTHEME: LazyLock<Option<(SetMode, Flush)>> = LazyLock::new(|| unsafe {
-        let m = LoadLibraryW(windows_sys::w!("uxtheme.dll"));
+        // from System32 only: by bare name the program's own folder is searched first
+        let m = LoadLibraryExW(windows_sys::w!("uxtheme.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if m.is_null() {
             return None;
         }

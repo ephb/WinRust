@@ -119,7 +119,9 @@ pub fn lang() -> Lang {
         11 => Lang::Ko,
         12 => Lang::Uk,
         _ => {
-            let l = file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(system_lang, |s| Lang::parse(&s));
+            // every local user may write this file: read without following a link, and an empty one is "not picked yet"
+            let text = file().and_then(|f| style::read_shared_in(f.parent()?, "lang.txt")).filter(|s| !s.trim().is_empty());
+            let l = text.map_or_else(system_lang, |s| Lang::parse(&s));
             LANG.store(l as u8, Relaxed);
             LANG_AT.store(now_ms(), Relaxed);
             l
@@ -167,13 +169,8 @@ pub fn reload_lang() {
 pub fn set_lang(l: Lang) -> bool {
     LANG.store(l as u8, Relaxed);
     LANG_AT.store(now_ms(), Relaxed);
-    let ok = match file() {
-        Some(f) => {
-            let _ = std::fs::create_dir_all(f.parent().unwrap());
-            std::fs::write(&f, l.code()).is_ok()
-        }
-        None => false,
-    };
+    // through the shared folder's handle, never by plain path: the installer writes this as administrator (see style::storage)
+    let ok = file().is_some_and(|f| f.parent().is_some_and(|dir| style::write_shared_in(dir, "lang.txt", l.code()).is_ok()));
     if ok {
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(windows_sys::Win32::UI::WindowsAndMessaging::HWND_BROADCAST, style::msg(), 0, 0) };
     }

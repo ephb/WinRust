@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn unwrapped_richedit_matches_logical_lines_even_on_long_lines() {
         unsafe {
-            LoadLibraryW(w("Msftedit.dll").as_ptr());
+            LoadLibraryW(w(&crate::richedit::msftedit()).as_ptr());
             let e = ctl(HWND_MESSAGE, "RICHEDIT50W", "", WS_VSCROLL | WS_HSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL) as u32, 0, 1);
             assert!(!e.is_null());
             place(e, 0, 0, 120, 120);

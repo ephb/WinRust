@@ -71,7 +71,7 @@ const FLAGS: &[(usize, &str, bool)] = &[
 ];
 
 fn appdata_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(PathBuf::from)
+    winrust_common::launch::roaming_app_data_dir()
 }
 
 fn read_opt_in(dir: &std::path::Path, name: &str) -> Option<u32> {
@@ -80,7 +80,7 @@ fn read_opt_in(dir: &std::path::Path, name: &str) -> Option<u32> {
 
 fn write_opt_in(dir: &std::path::Path, name: &str, v: u32) {
     let f = dir.join(name);
-    let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    let _ = if v == 0 { winrust_common::secure::user_remove_file(&f) } else { winrust_common::secure::user_write(&f, v.to_string().as_bytes()) };
 }
 
 pub(super) fn read_opt(name: &str) -> u32 {
@@ -166,7 +166,7 @@ pub(super) fn clock_format() -> ClockFormat {
 
 pub(super) fn set_clock_format(f: ClockFormat) {
     if let Some(d) = appdata_dir() {
-        let _ = std::fs::write(d.join("bar-clock.txt"), f.encode());
+        let _ = winrust_common::secure::user_write(&d.join("bar-clock.txt"), f.encode().as_ref());
     }
     reload_topbar(0);
 }
