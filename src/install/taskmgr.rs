@@ -29,35 +29,50 @@ pub(crate) fn tm_install() -> Result<(), String> {
         put(&d.join("debloat.exe"), &tm_dir().join("debloat.exe"))?; // the Speed page's optional groups (updaters, Defender, NTFS, hosts)
         // the search (and the bar's Start panel) lists Start Menu shortcuts only, so without one the task manager is invisible to them
         soft(t!("ярлык в меню Пуск не создан, поиск не увидит диспетчер", "Start menu shortcut was not created, search will not find the task manager", ja: "スタート メニューのショートカットを作成できませんでした。検索でタスク マネージャーが見つかりません", pt: "O atalho do menu Iniciar não foi criado; a pesquisa não encontrará o gerenciador de tarefas", zh: "开始菜单快捷方式未创建，搜索将找不到任务管理器", es: "no se creó el acceso directo del menú Inicio; la búsqueda no encontrará el administrador de tareas", de: "Die Startmenü-Verknüpfung wurde nicht erstellt, die Suche findet den Task-Manager nicht", fr: "le raccourci du menu Démarrer n’a pas été créé ; le Gestionnaire des tâches ne sera pas trouvé par la recherche", tr: "Başlat menüsü kısayolu oluşturulamadı; arama Görev Yöneticisi'ni bulamayacak", tw: "未建立「開始」功能表捷徑，搜尋將找不到工作管理員", uk: "ярлик у меню «Пуск» не створено, пошук не побачить диспетчер завдань"), shortcut(&start_lnk("Task manager"), &dst, ""));
-        // elevated start without a UAC prompt (the exe re-launches itself through this task), so it can end protected processes
-        soft(t!("задача rtaskmgr не создана, запуск от администратора будет через UAC", "rtaskmgr task was not created, launching as administrator will go through UAC", ja: "rtaskmgr タスクを作成できませんでした。管理者として起動すると UAC が表示されます", pt: "a tarefa rtaskmgr não foi criada; abrir como administrador passará pelo UAC", zh: "rtaskmgr 计划任务未创建，以管理员身份启动时会经过 UAC", es: "no se creó la tarea rtaskmgr; abrirlo como administrador pasará por el UAC", de: "Die Aufgabe rtaskmgr wurde nicht erstellt, der Start als Administrator läuft über die Benutzerkontensteuerung", fr: "la tâche rtaskmgr n’a pas été créée ; son lancement en tant qu’administrateur passera par l’UAC", tr: "rtaskmgr görevi oluşturulamadı; yönetici olarak açarken UAC devreye girecek", tw: "未建立 rtaskmgr 排程工作，以系統管理員身分啟動時將會經過 UAC 提示", uk: "завдання rtaskmgr не створено, запуск від імені адміністратора відбуватиметься через UAC"), user_task("rtaskmgr", &dst, "", true, crate::task::When::OnDemand));
+        // No task that starts it elevated without a UAC prompt: any program of the user's could run such a task and get a
+        // window with administrator rights to talk to. The task manager asks through UAC when it needs those rights. A
+        // task an older install made is removed.
+        let _ = crate::task::delete("rtaskmgr");
         run("reg", &["add", TM_KEY, "/v", "Debugger", "/t", "REG_SZ", "/d", &format!("\"{}\"", dst.display()), "/f"])
     })
 }
 
 pub(crate) fn tm_uninstall() -> Result<(), String> {
-    // first what the Speed page switched on (profile, shell blocks, debloat groups): it needs the exe and debloat.exe next to it.
-    // On failure everything stays, so uninstalling again retries.
     let exe = tm_dir().join("rtaskmgr-win32.exe");
-    if exe.is_file() {
-        let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
-        out(&exe.display().to_string(), &["--undo-speed"])?;
-    }
-    let _ = fs::remove_file(tm_dir().join("debloat.exe"));
-    let _ = fs::remove_file(start_lnk("Task manager"));
-    let _ = crate::task::delete("rtaskmgr");
-    // registry first: with the exe gone, taskmgr.exe would not start at all. Only our value: the key may hold
-    // other IFEO settings (e.g. mitigation policies) that are not ours to remove. The replacement found at install comes back.
-    match i18n::reg::get_text(TM_STATE, "Debugger") { // native read: reg.exe prints in the OEM code page
-        Some(old) => run("reg", &["add", TM_KEY, "/v", "Debugger", "/t", "REG_SZ", "/d", &old, "/f"])?,
-        None if tm_installed() => run("reg", &["delete", TM_KEY, "/v", "Debugger", "/f"])?,
-        None => {}
-    }
-    let _ = run("reg", &["delete", TM_STATE, "/f"]);
     let _ = run("taskkill", &["/f", "/im", "rtaskmgr-win32.exe"]);
-    let _ = fs::remove_file(tm_dir().join("rtaskmgr-win32.exe"));
-    cleaner_release(bar_dir().join("topbar.exe").is_file());
-    Ok(())
+    let _ = crate::task::delete("rtaskmgr");
+    // The registry first, whatever happens after: while the redirect stands, Ctrl+Shift+Esc depends on our exe, and a
+    // step below that fails must not leave it standing. Only our value: the key may hold other IFEO settings (e.g.
+    // mitigation policies) that are not ours to remove. The replacement found at install comes back.
+    let redirect = match i18n::reg::get_text(TM_STATE, "Debugger") { // native read: reg.exe prints in the OEM code page
+        Some(old) => run("reg", &["add", TM_KEY, "/v", "Debugger", "/t", "REG_SZ", "/d", &old, "/f"]),
+        None if tm_installed() => run("reg", &["delete", TM_KEY, "/v", "Debugger", "/f"]),
+        None => Ok(()),
+    };
+    if redirect.is_ok() {
+        let _ = run("reg", &["delete", TM_STATE, "/f"]);
+    }
+    let _ = fs::remove_file(start_lnk("Task manager"));
+    // Then what the Speed page switched on (profile, shell blocks, debloat groups): the exe undoes it, with debloat.exe
+    // next to it. An exe that cannot be started is replaced by the copy in this installer.
+    let undone = match if exe.is_file() { helper_or_payload(&exe, "Task manager.exe", &["debloat.exe"], &["--undo-speed"]) } else { Helper::Done } {
+        Helper::Done => Ok(()),
+        // neither copy starts: waiting for one would keep the uninstall from ever finishing
+        Helper::Broken(e) => {
+            soft("rtaskmgr-win32 --undo-speed", Err(e));
+            Ok(())
+        }
+        Helper::Failed(e) => Err(e),
+    };
+    // After a refused undo or a redirect that could not be taken back the files stay, so uninstalling again retries
+    // (`leftovers` keeps the component removable although Task Manager is Windows' own again).
+    let r = redirect.and(undone);
+    if r.is_ok() {
+        let _ = fs::remove_file(tm_dir().join("debloat.exe"));
+        let _ = fs::remove_file(&exe);
+        cleaner_release(bar_dir().join("topbar.exe").is_file());
+    }
+    r
 }
 
 /// The drives with files in the disk cleaner's quarantine: it keeps a non-empty list for each drive next to its exe.

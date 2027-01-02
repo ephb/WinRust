@@ -74,7 +74,7 @@ fn is_start_menu_lower(l: &str) -> bool {
 /// user's own (APPDATA), the two Start itself lists. The user's one is left out when APPDATA is not set.
 pub fn own_start_menus() -> Vec<String> {
     let mut bases = vec![crate::launch::program_data_dir()];
-    if let Some(a) = std::env::var_os("APPDATA").filter(|a| !a.is_empty()) {
+    if let Some(a) = crate::launch::roaming_app_data_dir() {
         bases.push(a.to_string_lossy().into_owned());
     }
     bases
@@ -240,8 +240,8 @@ pub use shell::*;
 #[cfg(feature = "apps")]
 pub(crate) fn start_menu_bases() -> Vec<std::path::PathBuf> {
     let mut bases = vec![std::path::PathBuf::from(crate::launch::program_data_dir())];
-    if let Some(b) = std::env::var_os("APPDATA") {
-        bases.push(std::path::PathBuf::from(b));
+    if let Some(b) = crate::launch::roaming_app_data_dir() {
+        bases.push(b);
     }
     bases
 }

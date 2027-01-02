@@ -42,7 +42,7 @@ impl Scope {
 
     pub fn folder_path(self) -> Option<PathBuf> {
         let base = match self {
-            Self::HkcuStartupFolder => std::env::var_os("APPDATA").map(PathBuf::from)?,
+            Self::HkcuStartupFolder => crate::launch::roaming_app_data_dir()?,
             Self::HklmStartupFolder => PathBuf::from(crate::launch::program_data_dir()),
             _ => return None,
         };

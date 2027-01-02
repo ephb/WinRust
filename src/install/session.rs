@@ -122,6 +122,11 @@ fn shell_sid(session: u32) -> Option<String> {
     best.map(|(_, _, sid)| sid)
 }
 
+/// What an install answers when nobody can be named as the signed-in user: nothing is changed then.
+pub(crate) fn no_user() -> String {
+    t!("не удалось определить пользователя сеанса", "could not determine the signed-in user", ja: "サインイン中のユーザーを特定できませんでした", pt: "não foi possível identificar o usuário conectado", zh: "无法确定登录用户", es: "no se pudo determinar el usuario que inició sesión", de: "Der angemeldete Benutzer konnte nicht ermittelt werden", fr: "impossible de déterminer l’utilisateur connecté", tr: "Oturum açmış kullanıcı belirlenemedi", tw: "無法判斷已登入的使用者", uk: "не вдалося визначити користувача сеансу").to_string()
+}
+
 fn detect() -> Result<Session, String> {
     unsafe {
         let mut session = 0u32;
@@ -131,12 +136,28 @@ fn detect() -> Result<Session, String> {
         let sid = wts_user(session).and_then(|a| name_sid(&a)).or_else(|| shell_sid(session));
         let token = process_sid(GetCurrentProcessId()).ok_or_else(|| t!("не удалось прочитать SID учётной записи установщика", "could not read the installer's own account SID", ja: "インストーラーのアカウント SID を読み取れませんでした", pt: "não foi possível ler o SID da conta do instalador", zh: "无法读取安装程序自身账户的 SID", es: "no se pudo leer el SID de la cuenta del propio instalador", de: "Die SID des Installationskontos konnte nicht gelesen werden", fr: "impossible de lire le SID du compte de l’installeur", tr: "Yükleyicinin kendi hesap SID’sini okuyamadı", tw: "無法讀取安裝程式自身帳戶的 SID", uk: "не вдалося прочитати SID облікового запису інсталятора").to_string())?;
         // Neither way worked: change nothing, since the elevated account may be another admin's (init_soft lets uninstall go on).
-        let sid = sid.ok_or_else(|| t!("не удалось определить пользователя сеанса", "could not determine the signed-in user", ja: "サインイン中のユーザーを特定できませんでした", pt: "não foi possível identificar o usuário conectado", zh: "无法确定登录用户", es: "no se pudo determinar el usuario que inició sesión", de: "Der angemeldete Benutzer konnte nicht ermittelt werden", fr: "impossible de déterminer l’utilisateur connecté", tr: "Oturum açmış kullanıcı belirlenemedi", tw: "無法判斷已登入的使用者", uk: "не вдалося визначити користувача сеансу").to_string())?;
+        let sid = sid.ok_or_else(no_user)?;
         if matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
             return Err(t!("оболочка сеанса запущена не от обычного пользователя (SYSTEM или служба)", "the session shell does not run as a normal user (SYSTEM or a service)", ja: "セッションのシェルが通常のユーザーとして実行されていません (SYSTEM またはサービス)", pt: "o shell da sessão não roda como um usuário comum (SYSTEM ou um serviço)", zh: "会话外壳未以普通用户身份运行（SYSTEM 或服务）", es: "el shell de la sesión no se ejecuta como un usuario normal (SYSTEM o un servicio)", de: "Die Sitzungs-Shell läuft nicht als normaler Benutzer (SYSTEM oder ein Dienst)", fr: "l’interpréteur de commandes de la session ne s’exécute pas sous un compte utilisateur normal (SYSTEM ou service)", tr: "Oturum kabuğu normal kullanıcı olarak çalışmıyor (SYSTEM veya bir hizmet)", tw: "工作階段殼層並非以一般使用者身分執行（而是 SYSTEM 或服務）", uk: "оболонка сеансу запущена не від звичайного користувача (SYSTEM або служба)").into());
         }
-        Ok(Session { other: sid != token, sid })
+        let other = sid != token;
+        // Another account's hive, tasks and profile are aimed at only when Windows itself names that account as the one
+        // signed in here (`reg::target_user_sid` holds every registry write to the same rule). The owner of a process
+        // that merely carries a shell's name is not enough.
+        if other && winrust_common::launch::session_user_sid().as_deref() != Some(sid.as_str()) {
+            return Err(no_user());
+        }
+        Ok(Session { other, sid })
     }
+}
+
+/// First thing in `main` of this elevated program. DLLs it loads by name come from System32 only, not from the folder
+/// it was started in (a Downloads folder). And WINRUST_SID as it was handed over is dropped: an elevated process gets
+/// its environment from whatever started it and from `HKCU\Environment`; `init` sets the variable again from what the
+/// session says.
+pub(crate) fn secure_start() {
+    winrust_common::secure::system_dlls_only();
+    unsafe { env::remove_var(i18n::reg::SID_ENV) };
 }
 
 /// Settles the target user once and, when it is not the elevated account, tells the children. An Err means: change nothing.
@@ -157,33 +178,30 @@ pub(crate) fn init_soft() {
     }
 }
 
-/// The SID scheduled tasks are registered for: the desktop user's (WINRUST_SID), else this process's own.
+/// The SID scheduled tasks are registered for: the desktop user's (the checked WINRUST_SID), else this process's own.
 pub(crate) fn task_sid() -> String {
-    env::var(i18n::reg::SID_ENV).ok().filter(|s| i18n::reg::valid_sid(s)).or_else(|| process_sid(std::process::id())).unwrap_or_default()
+    i18n::reg::target_user_sid().or_else(|| process_sid(std::process::id())).unwrap_or_default()
 }
 
-/// PowerShell: `$p` = this shell's CurrentUserCurrentHost profile of the target user (Documents may be redirected: the
-/// User Shell Folders value of that user's hive says where).
 /// Logon task (Limited) for the signed-in user: unlike a HKCU Run value it cannot land in an MSIX package's private registry copy.
 pub(crate) fn logon_task(name: &str, exe: &Path) -> bool {
-    user_task(name, exe, "", false, crate::task::When::Logon).is_ok()
+    user_task(name, exe, "", crate::task::When::Logon).is_ok()
 }
 
-/// A task for the desktop user (their interactive token).
-pub(crate) fn user_task(name: &str, exe: &Path, args: &str, highest: bool, when: crate::task::When) -> Result<(), String> {
+/// A task for the desktop user (their interactive token), always with normal rights: nothing of WinRust is started
+/// with administrator rights unless the user answers a UAC prompt for it.
+pub(crate) fn user_task(name: &str, exe: &Path, args: &str, when: crate::task::When) -> Result<(), String> {
     let sid = task_sid();
-    crate::task::Task { name, exe, args, user: Some(&sid), highest, when }.register()
+    crate::task::Task { name, exe, args, user: Some(&sid), highest: false, when }.register()
 }
 
-pub(crate) fn profile_path() -> String {
-    match env::var(i18n::reg::SID_ENV).ok().filter(|s| i18n::reg::valid_sid(s)) {
-        Some(sid) => format!(
-            r"$h=(Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}').ProfileImagePath; $d=(Get-ItemProperty 'Registry::HKEY_USERS\{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders').Personal; $d=[Environment]::ExpandEnvironmentVariables($d.Replace('%USERPROFILE%',$h)); $p=Join-Path $d ($(if($PSVersionTable.PSEdition -eq 'Core'){{'PowerShell'}}else{{'WindowsPowerShell'}}) + '\Microsoft.PowerShell_profile.ps1'); {PROFILE_GUARD}"
-        ),
-        None => "$p=$PROFILE;".into(),
-    }
+/// The profile folder of the desktop user, for the few files the installer keeps there: the signed-in user's when the
+/// session names one (also before `init` ran), else this process's own account's. From HKLM, where only an
+/// administrator writes, and only as a finished absolute path (`checks::profile_root`). None for SYSTEM and the
+/// service accounts. Whatever is done below it goes through `winrust_common::secure`: every folder there is the user's
+/// to replace with a link.
+pub(crate) fn user_profile() -> Option<PathBuf> {
+    let sid = SESSION.get_or_init(detect).as_ref().ok().map(|s| s.sid.clone()).or_else(|| process_sid(std::process::id())).filter(|s| i18n::reg::valid_sid(s))?;
+    let key = format!(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}");
+    super::checks::profile_root(&i18n::reg::get_text(&key, "ProfileImagePath")?)
 }
-
-/// Runs before the profile is read, written or deleted: the path comes from the signed-in user's own registry and
-/// folders, so a junction or a hardlink there must not lead the elevated write somewhere else.
-const PROFILE_GUARD: &str = r#"$rp=[IO.FileAttributes]::ReparsePoint; $x=Split-Path $p -Parent; while($x){$i=Get-Item -LiteralPath $x -Force -ErrorAction SilentlyContinue; if($i -and ($i.Attributes -band $rp)){throw "profile folder is a link: $x"}; $x=Split-Path $x -Parent}; $f=Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; if($f -and $f.LinkType){throw "profile file is a link: $p"};"#;

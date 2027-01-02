@@ -66,7 +66,7 @@ pub fn release() {
 /// Up to 100 files holding the phrase, recently changed files first (the list only grows while it runs). None: there is no service to list files (or it is too old).
 /// `alive` turning false (the user typed on) stops the reading; `found` gets the hits so far after each new one.
 pub fn search(query: &Query, alive: impl Fn() -> bool + Sync, found: impl Fn(&[String]) + Sync) -> Option<Vec<String>> {
-    let folder = query.folder.clone().or_else(|| std::env::var("USERPROFILE").ok())?;
+    let folder = query.folder.clone().or_else(|| crate::launch::profile_dir().map(|p| p.to_string_lossy().into_owned()))?;
     let drive = folder.chars().next()?.to_ascii_uppercase();
     let mut rules = search::excludes();
     // the profile's AppData is caches; a folder the user names is searched as asked

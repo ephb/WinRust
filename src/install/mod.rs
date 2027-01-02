@@ -1,18 +1,22 @@
 //! Install logic, shared by the window and the command line so both do exactly the same thing:
 //! process/registry helpers, the embedded payload, and one file per plugin with its install/uninstall pair.
 use crate::*;
+mod checks;
 mod explorer;
+mod helper;
 mod journal;
 mod put;
+mod rights;
 mod search;
 mod session;
 mod sid;
+mod spotify;
 mod taskmgr;
 mod tools;
 mod topbar;
 mod trial;
 mod wintools_links;
-pub(crate) use {explorer::*, journal::*, put::*, search::*, session::*, sid::*, taskmgr::*, tools::*, topbar::*, trial::*};
+pub(crate) use {explorer::*, helper::*, journal::*, put::*, rights::*, search::*, session::*, sid::*, spotify::*, taskmgr::*, tools::*, topbar::*, trial::*};
 
 pub(crate) fn out(prog: &str, args: &[&str]) -> Result<String, String> {
     // reg.exe: HKCU means the signed-in user's, not the elevated account's (see session.rs)
@@ -47,32 +51,49 @@ pub(crate) fn start_lnk(name: &str) -> PathBuf {
     program_data().join(format!(r"Microsoft\Windows\Start Menu\Programs\{name}.lnk"))
 }
 
+/// Windows PowerShell for the installer's own few scripts (shortcuts, the restore point). It runs with the installer's
+/// rights, so the commands it loads by themselves come only from the modules Windows ships: left to its defaults it
+/// also looks in `Documents\WindowsPowerShell\Modules` of the account, where any program of the user's can put one.
+pub(crate) fn powershell(script: &str) -> Result<(), String> {
+    let modules = format!(r"{}\WindowsPowerShell\v1.0\Modules", winrust_common::launch::system32_dir());
+    let o = Command::new(winrust_common::launch::system_program("powershell")).env("PSModulePath", modules).args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(0x0800_0000).output().map_err(|e| format!("powershell: {e}"))?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(format!("powershell: {}{}", String::from_utf8_lossy(&o.stdout).trim(), String::from_utf8_lossy(&o.stderr).trim()))
+    }
+}
+
 pub(crate) fn shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> {
-    run("powershell", &["-NoProfile", "-Command", &format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Arguments='{args}'; $s.Save()", lnk.display(), target.display())])
+    // every piece is a quoted PowerShell string of its own: an apostrophe in a path cannot end it
+    let q = |s: std::path::Display| checks::ps_quote(&s.to_string());
+    powershell(&format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut({}); $s.TargetPath={}; $s.Arguments={}; $s.Save()", q(lnk.display()), q(target.display()), checks::ps_quote(args)))
+}
+
+/// `%ProgramData%\plugin-launcher`: the install log and the overlay's shortcut. `%ProgramData%` lets every user make
+/// folders, and whoever made this one first would own it: the lines the installer appends, and the shortcut it later
+/// has opened, would go wherever that user points them. So the folder is made with its owner and permissions in one
+/// step, and one that is already there is taken over only when it is an administrators' folder closed to everybody
+/// else; any other is replaced (`MachineDir`). Checked before every use, not once: a process can run for hours.
+/// None when the folder cannot be made safe; nothing is written then.
+pub(crate) fn log_dir() -> Option<PathBuf> {
+    static CLEANED: AtomicBool = AtomicBool::new(false);
+    let parent = program_data();
+    let dir = winrust_common::secure::MachineDir { parent: &parent, name: "plugin-launcher", users_read: true, user_writable: &[] };
+    // the first time what is inside is gone through as well (links and files a user owns go); after that the folder's
+    // own state is what can still change
+    if !(CLEANED.load(Relaxed) && dir.trusted()) {
+        CLEANED.store(dir.harden().is_ok(), Relaxed);
+    }
+    CLEANED.load(Relaxed).then(|| dir.path())
 }
 
 pub(crate) fn log(s: &str) {
-    let d = program_data().join("plugin-launcher");
-    // SYSTEM and admins append here: a folder another user made first must not stay theirs (a link in place of the log
-    // would send the lines anywhere). A junction is removed, not followed: its target is somebody else's folder.
-    if fs::symlink_metadata(&d).is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = fs::remove_dir(&d);
-    }
-    let _ = fs::create_dir_all(&d);
-    static LOCK: std::sync::Once = std::sync::Once::new();
-    LOCK.call_once(|| {
-        let dir = d.display().to_string();
-        let _ = run("icacls", &[&dir, "/setowner", "*S-1-5-32-544", "/Q"]);
-        let _ = run("icacls", &[&dir, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/Q"]);
-    });
-    let file = d.join("install.log");
-    if fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
-        let _ = fs::remove_file(&file);
-    }
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let _ = writeln!(f, "[{t}] {s}"); // shortcut: unix seconds, no date formatting; upgrade if the log gets read by humans a lot
-    }
+    let Some(d) = log_dir() else { return };
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // shortcut: unix seconds, no date formatting; upgrade if the log gets read by humans a lot.
+    // Through the folder's handle: a link under the log's name is refused, not followed. Started anew above 8 MB.
+    let _ = winrust_common::secure::Dir::open_trusted(&d).and_then(|dir| dir.append("install.log", format!("[{t}] {s}\n").as_bytes(), 8 << 20));
 }
 
 pub(crate) fn reg_dword(key: &str, name: &str) -> Option<u32> {
@@ -86,14 +107,20 @@ pub(crate) fn reg_str(key: &str, name: &str) -> Option<String> {
 
 include!(concat!(env!("OUT_DIR"), "/payload.rs")); // PAYLOAD: the exes listed in payload.txt, embedded by build.rs
 
-/// Update without rebuilding the launcher: from a cargo `target\release` build an exe in the repository's `payload\`
-/// wins over the embedded copy (two levels up). Only that layout is trusted: a `payload\` next to the launcher could
-/// be a user's Downloads folder, and an installer started from there must never unpack the user's exes into Program
-/// Files and SYSTEM tasks.
+/// Update without rebuilding the launcher, for development: in a debug build started from cargo's `target\debug` or
+/// `target\release`, an exe in the repository's `payload\` (two levels up) wins over the embedded copy.
+///
+/// A release build never looks outside itself. A folder layout is no proof of anything: anybody can make a
+/// `target\release` with a `payload\` next to it, and a source checkout is writable by every program of its user. An
+/// installer started from there would unpack those exes, unchecked, into Program Files, the redirects and the logon
+/// tasks. What a release installs is what it was built with.
 pub(crate) fn disk_payload() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     let exe = env::current_exe().ok()?;
     let d = exe.parent()?;
-    d.ends_with(r"target\release").then(|| d.join(r"..\..\payload")).filter(|p| p.is_dir())
+    (d.ends_with(r"target\debug") || d.ends_with(r"target\release")).then(|| d.join(r"..\..\payload")).filter(|p| p.is_dir())
 }
 
 /// Unpacks the `need`ed bundled plugins, runs `f` on them, deletes them. The folder is under Program Files (admin-only writable),
@@ -126,7 +153,7 @@ pub(crate) fn program_files() -> PathBuf {
 pub(crate) fn checkpoint() -> Result<(), String> {
     // a stuck System Restore must not hold the whole install (#331); powershell is left to finish on its own
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(run("powershell", &["-NoProfile", "-Command", "Checkpoint-Computer -Description 'Plugin Launcher' -RestorePointType MODIFY_SETTINGS"])));
+    std::thread::spawn(move || tx.send(powershell("Checkpoint-Computer -Description 'Plugin Launcher' -RestorePointType MODIFY_SETTINGS")));
     rx.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or_else(|_| Err("Checkpoint-Computer: > 120 s".into()))
 }
 
@@ -136,13 +163,19 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
     let (inst, uninst) = p.actions.ok_or(t!("установка недоступна", "installation is not available", ja: "インストールは利用できません", pt: "a instalação não está disponível", zh: "安装不可用", es: "la instalación no está disponible", de: "Installation nicht verfügbar", fr: "l’installation n’est pas disponible", tr: "yükleme maalesef mevcut değil", tw: "安裝功能無法使用", uk: "установлення недоступне"))?;
     init().inspect_err(|e| log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", es: "{}: ERROR {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", uk: "{}: ПОМИЛКА {e}", p.name)))?; // before anything is written: no user, no install
     let was = (p.installed)(); // already installed = an update: a failure must not remove the working copy
+    drop_update_task(); // an older install's hourly SYSTEM updater must not replace files while this one works, or outlive a failure
     WARN.lock().unwrap().clear();
+    // the folder the programs share their settings in: an administrators' folder before any of them reads from it
+    soft(r"%ProgramData%\WinRust", winrust_common::style::harden_data_dir().map_err(|e| e.to_string()));
     // one per run is enough: Windows keeps at most one a day, and each try starts PowerShell
     static POINT: AtomicBool = AtomicBool::new(false);
     if !POINT.swap(true, Relaxed) {
         soft(t!("точка восстановления не создана", "restore point was not created", ja: "復元ポイントを作成できませんでした", pt: "o ponto de restauração não foi criado", zh: "未创建还原点", es: "no se creó el punto de restauración", de: "Wiederherstellungspunkt wurde nicht erstellt", fr: "le point de restauration n’a pas été créé", tr: "geri yükleme noktası oluşturulmadı", tw: "未建立還原點", uk: "точку відновлення не створено"), checkpoint());
     }
-    if let Err(e) = inst() {
+    let done = inst();
+    // whether it worked or not: an older install's no-prompt administrator tasks do not outlive this run
+    drop_standing_rights();
+    if let Err(e) = done {
         log(&tf!("{}: ОШИБКА {e}", "{}: ERROR {e}", ja: "{}: エラー {e}", pt: "{}: ERRO {e}", zh: "{}：错误 {e}", es: "{}: ERROR {e}", de: "{}: FEHLER {e}", fr: "{} : ERREUR {e}", tr: "{}: HATA {e}", tw: "{}：錯誤 {e}", uk: "{}: ПОМИЛКА {e}", p.name));
         if was {
             return Err(e);
@@ -154,7 +187,7 @@ pub(crate) fn install_plugin(i: usize) -> Result<String, String> {
         log(&format!("{}: {rollback}", p.name));
         return Err(format!("{e} ({rollback})"));
     }
-    updater_sync(); // first install: the WinRust-update task appears (a failure is a warning)
+    updater_settle(); // first install: the entry in "Installed apps" and the installer's own copy appear (a failure is a warning)
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, if was { t!("обновлён", "updated", ja: "更新済み", pt: "atualizado", zh: "已更新", es: "actualizado", de: "aktualisiert", fr: "mis à jour", tr: "güncellendi", tw: "已更新", uk: "оновлено") } else { t!("установлен", "installed", ja: "インストール済み", pt: "instalado", zh: "已安装", es: "instalado", de: "installiert", fr: "installé", tr: "yüklendi", tw: "已安裝", uk: "установлено") }, w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", es: " Advertencias: {} (consulta %ProgramData%\\plugin-launcher\\install.log).", de: " Warnungen: {} (siehe %ProgramData%\\plugin-launcher\\install.log).", fr: " Avertissements : {} (voir %ProgramData%\\plugin-launcher\\install.log).", tr: " Uyarılar: {} (bkz. %ProgramData%\\plugin-launcher\\install.log).", tw: " 警告：{}（請參閱 %ProgramData%\\plugin-launcher\\install.log）。", uk: " Попереджень: {} (див. %ProgramData%\\plugin-launcher\\install.log).", w.len()) };
@@ -166,8 +199,11 @@ pub(crate) fn uninstall_plugin(i: usize) -> Result<String, String> {
     let (_, uninst) = p.actions.ok_or(t!("удаление недоступно", "uninstall is not available", ja: "アンインストールは利用できません", pt: "a desinstalação não está disponível", zh: "卸载不可用", es: "la desinstalación no está disponible", de: "Deinstallation nicht verfügbar", fr: "la désinstallation n’est pas disponible", tr: "gerikaldırma'n mümkün değil", tw: "解除安裝功能無法使用", uk: "видалення недоступне"))?;
     WARN.lock().unwrap().clear();
     init_soft();
-    uninst().inspect_err(|e| log(&tf!("{}: ОШИБКА удаления {e}", "{}: uninstall ERROR {e}", ja: "{}: アンインストール エラー {e}", pt: "{}: ERRO ao desinstalar {e}", zh: "{}：卸载错误 {e}", es: "{}: ERROR al desinstalar {e}", de: "{}: FEHLER bei der Deinstallation {e}", fr: "{} : ERREUR de désinstallation {e}", tr: "{}: kaldırma HATASI {e}", tw: "{}：解除安裝錯誤 {e}", uk: "{}: ПОМИЛКА видалення {e}", p.name)))?;
-    updater_sync();
+    drop_update_task();
+    let done = uninst().inspect_err(|e| log(&tf!("{}: ОШИБКА удаления {e}", "{}: uninstall ERROR {e}", ja: "{}: アンインストール エラー {e}", pt: "{}: ERRO ao desinstalar {e}", zh: "{}：卸载错误 {e}", es: "{}: ERROR al desinstalar {e}", de: "{}: FEHLER bei der Deinstallation {e}", fr: "{} : ERREUR de désinstallation {e}", tr: "{}: kaldırma HATASI {e}", tw: "{}：解除安裝錯誤 {e}", uk: "{}: ПОМИЛКА видалення {e}", p.name)));
+    drop_standing_rights();
+    done?;
+    updater_settle();
     let w = WARN.lock().unwrap().clone();
     log(&format!("{}: {} {}", p.name, t!("удалён", "removed", ja: "削除済み", pt: "removido", zh: "已移除", es: "quitado", de: "entfernt", fr: "supprimé", tr: "kaldırıldı", tw: "已移除", uk: "видалено"), w.join(" | ")));
     let note = if w.is_empty() { String::new() } else { tf!(" Предупреждений: {} (см. %ProgramData%\\plugin-launcher\\install.log).", " Warnings: {} (see %ProgramData%\\plugin-launcher\\install.log).", ja: " 警告: {} 件 (%ProgramData%\\plugin-launcher\\install.log を参照)。", pt: " Avisos: {} (veja %ProgramData%\\plugin-launcher\\install.log).", zh: " 警告：{}（见 %ProgramData%\\plugin-launcher\\install.log）。", es: " Advertencias: {} (consulta %ProgramData%\\plugin-launcher\\install.log).", de: " Warnungen: {} (siehe %ProgramData%\\plugin-launcher\\install.log).", fr: " Avertissements : {} (voir %ProgramData%\\plugin-launcher\\install.log).", tr: " Uyarılar: {} (bkz. %ProgramData%\\plugin-launcher\\install.log).", tw: " 警告：{}（請參閱 %ProgramData%\\plugin-launcher\\install.log）。", uk: " Попереджень: {} (див. %ProgramData%\\plugin-launcher\\install.log).", w.len()) };
@@ -179,6 +215,9 @@ pub(crate) fn leftovers(name: &str) -> bool {
     let dir = match name {
         // its uninstall replays the journal; a folder alone proves nothing
         "rust-search" => return program_files().join(r"WinRust\journal\rust-search.txt").is_file(),
+        // Task Manager is Windows' own again, but what the Speed page switched on could not be undone yet
+        "rtaskmgr-win32" => return tm_dir().join("rtaskmgr-win32.exe").is_file(),
+        "view-bar-spotify" => return vbs_leftovers(),
         "topbar" => bar_dir(),
         "wiztree" => wz_dir(),
         "photoview" => pv_dir(),
@@ -195,9 +234,11 @@ pub(crate) fn leftovers(name: &str) -> bool {
 pub(crate) fn rollback() -> Result<String, String> {
     WARN.lock().unwrap().clear();
     init_soft();
+    drop_update_task();
     // reverse install order: rust-explorer (which switched Explorer off) goes before topbar, else the session is left with no panel and no shell
     let errs: Vec<String> = PLUGINS.iter().rev().filter(|p| (p.installed)() || leftovers(p.name)).filter_map(|p| p.actions.and_then(|a| a.1().err().map(|e| format!("{}: {e}", p.name)))).collect();
-    updater_sync(); // nothing left: the update task and the installer copy go too
+    drop_standing_rights();
+    updater_settle(); // nothing left: the installer copy and the entry in "Installed apps" go too
     let warnings = WARN.lock().unwrap().join(" | ");
     let note = if warnings.is_empty() { "" } else {
         log(&format!("rollback: {warnings}"));
